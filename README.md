@@ -1,13 +1,38 @@
-# hackathon_12thDec
+# AlgoZenith Hackathon Project
 
-Team repository for the 12th Dec Hackathon.
+> _One-line summary of the project — TBD._
 
-## Teammate Setup (Antigravity)
+## Problem
+_TBD — What problem are we solving and for whom?_
 
-1. Clone this repository and open the `hackathon_12thDec` folder as your active workspace in **Antigravity**.
-2. Antigravity automatically discovers:
-   - `AGENTS.md` — shared team workflow & anti-conflict rules
-   - `.agents/agents/` — 8 shared specialist agents (`planner`, `architect`, `build-error-resolver`, `code-reviewer`, `security-reviewer`, `e2e-runner`, `tdd-guide`, `database-reviewer`)
-   - `.agents/skills/` — 6 shared hackathon skills (`orch-build-mvp`, `blueprint`, `frontend-design-direction`, `make-interfaces-feel-better`, `frontend-slides`, `investor-materials`)
-   - `PROJECT_TRACKER.md` — shared milestones, tech stack, and API contracts
-3. Create your own feature branch (`git checkout -b feat/<your-area>`) and pull from `main` often.
+## Solution
+_TBD — How our project solves it and what makes it stand out._
+
+## Key Features
+- _Feature 1 — TBD_
+- _Feature 2 — TBD_
+- _Feature 3 — TBD_
+
+## Tech Stack
+- **Frontend:** _TBD_
+- **Backend:** _TBD_
+- **Database / Auth:** _TBD_
+- **AI / APIs:** _TBD_
+
+## Getting Started
+
+```bash
+# Clone the repository
+git clone https://github.com/soumik2441139/AlgoZenith_Hackathon.git
+cd AlgoZenith_Hackathon
+```
+
+_Setup and run instructions will be added once the project scaffold is ready._
+
+## Demo
+- **Live URL:** _TBD_
+
+## Team
+- _Teammate 1 — Role_
+- _Teammate 2 — Role_
+- _Teammate 3 — Role_
