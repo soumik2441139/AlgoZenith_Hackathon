@@ -1,5 +1,7 @@
 # Adversarial strategy registry
 
+Use [the versioned machine-readable registry](strategy-compatibility.v1.json) for AI-side validation and deterministic generation examples. Deployments can also confirm the active IDs and product aliases through `GET /capabilities`.
+
 The standalone request accepts an `id` and optional integer `priority` from −1,000 to 1,000. Larger priorities run first. Equal priorities preserve request order. There are no per-strategy parameters. For example, use `"strategies": [{"id": "all_negative", "priority": 20}]` with a problem schema and a seed in `POST /v1/generate-tests`.
 
 Product requests use `strategy_id`, integer `priority` with 1 first, display metadata, and empty `parameters`. For example, use `{"strategy_id":"all-negative-values","name":"Negative domain","description":"Test negative initialization","priority":1,"parameters":{}}`. The adapter translates known aliases and retains product-facing strategy IDs in case reports where a translated strategy generated the case.

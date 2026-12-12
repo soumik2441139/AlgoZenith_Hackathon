@@ -1,0 +1,217 @@
+{
+  "registry_version": "1.0.0",
+  "service_contract_version": "1.0.0",
+  "strategy_ids": [
+    "min",
+    "max",
+    "all_negative",
+    "zero",
+    "single",
+    "empty",
+    "all_equal",
+    "duplicates",
+    "increasing",
+    "decreasing",
+    "alternating",
+    "skewed",
+    "unsorted",
+    "overflow",
+    "binary_boundary",
+    "random"
+  ],
+  "aliases": {
+    "standalone": {},
+    "product": {
+      "all-negative-values": "all_negative",
+      "boundary-extrema": "max",
+      "single-element": "single",
+      "overflow-stress": "overflow",
+      "negative-balance": "alternating",
+      "unsorted-permutation": "unsorted",
+      "self-pair-trap": "duplicates",
+      "negative-complements": "alternating",
+      "duplicate-cluster": "duplicates",
+      "edge-indices": "binary_boundary",
+      "zero-duplicate-prefix": "duplicates",
+      "prefix-base-case": "binary_boundary",
+      "negative-values": "all_negative"
+    }
+  },
+  "strategies": {
+    "min": {
+      "applicability": "Prefer inclusive lower bounds and minimum allowed lengths.",
+      "parameters": {}
+    },
+    "max": {
+      "applicability": "Prefer inclusive upper bounds and maximum permitted sampled lengths.",
+      "parameters": {}
+    },
+    "all_negative": {
+      "applicability": "Prefer negative values; all-negative arrays require a feasible negative domain and compatible distinctness.",
+      "parameters": {}
+    },
+    "zero": {
+      "applicability": "Prefer zero where valid, or the nearest allowed bound.",
+      "parameters": {}
+    },
+    "single": {
+      "applicability": "Prefer length one when permitted, otherwise clamp to the legal size.",
+      "parameters": {}
+    },
+    "empty": {
+      "applicability": "Prefer minimum lengths; empty inputs require explicit permission by the layout.",
+      "parameters": {}
+    },
+    "all_equal": {
+      "applicability": "Prefer repeated values when distinctness permits.",
+      "parameters": {}
+    },
+    "duplicates": {
+      "applicability": "Prefer repeated array values when distinctness permits, with a matching target when feasible.",
+      "parameters": {}
+    },
+    "increasing": {
+      "applicability": "Prefer increasing bounded values, subject to range and ordering.",
+      "parameters": {}
+    },
+    "decreasing": {
+      "applicability": "Prefer reversed bounded values, subject to ordering.",
+      "parameters": {}
+    },
+    "alternating": {
+      "applicability": "Prefer alternating bounds, subject to distinctness and ordering.",
+      "parameters": {}
+    },
+    "skewed": {
+      "applicability": "Prefer many low values and one high value when possible.",
+      "parameters": {}
+    },
+    "unsorted": {
+      "applicability": "Prefer an inversion and a reachable Two Sum target where compatible with the constraints.",
+      "parameters": {}
+    },
+    "overflow": {
+      "applicability": "Prefer short arrays of large allowed values, without assuming that overflow is reachable.",
+      "parameters": {}
+    },
+    "binary_boundary": {
+      "applicability": "Prefer short arrays with a target at a legal edge value.",
+      "parameters": {}
+    },
+    "random": {
+      "applicability": "Draw seeded sizes and values from the allowed domains.",
+      "parameters": {}
+    }
+  },
+  "request": {
+    "standalone": {
+      "id_field": "id",
+      "priority_order": "descending",
+      "priority_default": 0,
+      "parameters": "field_not_supported"
+    },
+    "product": {
+      "id_field": "strategy_id",
+      "priority_order": "ascending",
+      "priority_default": 1,
+      "parameters": {
+        "type": "object",
+        "maxProperties": 0,
+        "default": {}
+      }
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": -1000,
+      "maximum": 1000
+    },
+    "strategy_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "max_strategies": 24
+  },
+  "generation": {
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "standalone_default": 0,
+      "product_default": 42
+    },
+    "reproducibility": "Use the same engine and Python version, formal problem, ordered strategy list and priorities, seed, and case count. Measured runtimes can vary.",
+    "max_sampled_array_elements": 2048,
+    "max_sampled_cases_per_product_request": 32,
+    "maximum_coverage": "Product array generation caps the declared upper length at 2048. The max strategy samples this allowed subset; it cannot demonstrate coverage above the cap or exhaustive coverage within it.",
+    "impossible_pattern": "Emit only valid input. The generator may use another valid pattern, discard a trial, deduplicate, or return fewer cases.",
+    "unknown_id": "Skip the unknown ID and surface a warning. Use the ordered defaults when no supported strategy remains.",
+    "parameters": "No strategy-specific parameters are supported. A standalone extra member or nonempty parameters on a supported product strategy causes a 422. Parameters on skipped unknown product IDs are ignored."
+  },
+  "examples": {
+    "standalone_generation": {
+      "method": "POST",
+      "path": "/v1/generate-tests",
+      "request": {
+        "problem": {
+          "id": "maximum-element",
+          "version": "1",
+          "fields": [
+            {
+              "kind": "int",
+              "name": "n",
+              "min": 1,
+              "max": 16
+            },
+            {
+              "kind": "array",
+              "name": "values",
+              "length_from": "n",
+              "min": -100,
+              "max": 100
+            }
+          ],
+          "comparator": "tokens"
+        },
+        "strategies": [
+          {
+            "id": "all_negative",
+            "priority": 20
+          },
+          {
+            "id": "random",
+            "priority": 1
+          }
+        ],
+        "seed": 42,
+        "count": 2
+      },
+      "response": {
+        "schema_version": "1",
+        "seed": 42,
+        "cases": [
+          {
+            "id": "case-8107a9bf41293a83",
+            "stdin": "1\n-100\n",
+            "strategy": "all_negative"
+          },
+          {
+            "id": "case-3e0763fda93ad434",
+            "stdin": "1\n89\n",
+            "strategy": "random"
+          }
+        ],
+        "warnings": []
+      },
+      "evidence": "deterministic generation only"
+    },
+    "product_strategy_item": {
+      "strategy_id": "all-negative-values",
+      "name": "All-negative values",
+      "description": "Prefer strictly negative values",
+      "priority": 1,
+      "source": "deterministic",
+      "parameters": {}
+    }
+  }
+}
