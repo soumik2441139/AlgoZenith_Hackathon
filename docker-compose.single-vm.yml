@@ -1,0 +1,19 @@
+# CodeDNA — Temporary Single-VM Restricted Demo Override
+#
+# Use ONLY when deploying on a single Azure Ubuntu VM under tight deadlines:
+#   - App containers (frontend, backend, ai-service) run via Docker Compose (NO Docker socket mounted).
+#   - validation-engine runs on the Ubuntu host (bound to Docker bridge / 0.0.0.0:8002 blocked by NSG
+#     from the internet) and launches isolated codedna-sandbox:local containers.
+#   - Put Caddy/Nginx with HTTPS + HTTP Basic Auth in front of port 8080; never allow open public access.
+#
+# Usage:
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml up --build -d
+
+services:
+  backend:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      VALIDATION_ENGINE_URL: ${VALIDATION_ENGINE_URL:-http://host.docker.internal:8002}
+      USE_MOCK_AI: "false"
+      USE_MOCK_VALIDATION: ${USE_MOCK_VALIDATION:-false}
