@@ -112,6 +112,38 @@ def test_fixtures_have_required_fields_and_expected_structure():
         assert len(p["hints"]) == 3
 
 
+def test_binary_search_boundary_counterexample_regression():
+    """Regression test for GitHub issue #1: 3 5 / 5 5 5 exposes early return (m=1 vs expected 0)."""
+    fixtures_path = REPO_ROOT / "fixtures" / "problems.json"
+    problems = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    prob = next(p for p in problems if p["problem_id"] == "binary-search-boundary")
+    ce = prob["known_counterexamples"][0]
+
+    assert ce["reduced_input"] == "3 5\n5 5 5"
+    assert ce["expected_output"] == "0"
+    assert ce["actual_output"] == "1"
+    assert ce["reduced_complexity"] == len(ce["reduced_input"])
+
+    # Source-level midpoint trace matching flawed_candidate: m = l + (r - l) // 2
+    lines = ce["reduced_input"].strip().splitlines()
+    n, k = map(int, lines[0].split())
+    arr = list(map(int, lines[1].split()))
+    assert len(arr) == n
+    l, r = 0, n - 1
+    found_idx = -1
+    while l <= r:
+        m = l + (r - l) // 2
+        if arr[m] == k:
+            found_idx = m
+            break
+        if arr[m] < k:
+            l = m + 1
+        else:
+            r = m - 1
+    assert str(found_idx) == ce["actual_output"]
+    assert str(arr.index(k)) == ce["expected_output"]
+
+
 def test_database_persists_across_engine_restart(tmp_path):
     db_file = tmp_path / "restart_test.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
