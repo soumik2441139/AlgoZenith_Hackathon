@@ -52,6 +52,8 @@ A detected mutant has at least one verified failure. An executable mutant compil
 
 ## Tests
 
+See the [release-gate runbook](RELEASE_GATE.md) for a reproducible Docker and Azure Linux verification procedure, real evidence requirements, and the shared fixture correction.
+
 ```text
 python -m pytest -q
 ```
