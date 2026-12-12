@@ -1,27 +1,59 @@
-# CodeDNA Production-Ready Docker Compose
-# Defaults strictly use REAL service adapters (USE_MOCK_*=false).
-# Soumik will wire the final ai-service/ and validation-engine/ containers on integration.
+# CodeDNA Production Docker Compose — Application Azure Linux VM
+#
+# Architecture:
+#   - App VM (this file): frontend (Nginx) + backend (FastAPI/SQLite) + ai-service (FastAPI)
+#   - Separate Private Worker VM: validation-engine host Python service + local Docker Engine
+#     running isolated C++17 containers (validation-engine/Dockerfile builds the sandbox image,
+#     NOT an API container; never mount /var/run/docker.sock into App VM containers).
+#
+# Defaults strictly disable mocks (USE_MOCK_AI=false, USE_MOCK_VALIDATION=false).
 
 services:
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: codedna-ai-service
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_HOST: 0.0.0.0
+      AI_SERVICE_PORT: 8001
+      AI_ENABLED: ${AI_ENABLED:-true}
+      USE_MOCK_AI: "false"
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-15.0}
+      AI_MAX_RETRIES: ${AI_MAX_RETRIES:-2}
+      AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-8}
+      AI_LOG_LEVEL: ${AI_LOG_LEVEL:-INFO}
+    expose:
+      - "8001"
+    networks:
+      - codedna-net
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
     container_name: codedna-backend
     restart: unless-stopped
+    depends_on:
+      ai-service:
+        condition: service_healthy
     environment:
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
-      VALIDATION_ENGINE_URL: ${VALIDATION_ENGINE_URL:-http://validation-engine:8002}
-      USE_MOCK_AI: ${USE_MOCK_AI:-false}
-      USE_MOCK_VALIDATION: ${USE_MOCK_VALIDATION:-false}
+      VALIDATION_ENGINE_URL: ${VALIDATION_ENGINE_URL:-http://10.0.2.10:8002}
+      USE_MOCK_AI: "false"
+      USE_MOCK_VALIDATION: "false"
       DATABASE_URL: ${DATABASE_URL:-sqlite:////data/codedna.db}
-      SERVICE_TIMEOUT_SECONDS: ${SERVICE_TIMEOUT_SECONDS:-15}
+      SERVICE_TIMEOUT_SECONDS: ${SERVICE_TIMEOUT_SECONDS:-150}
       MAX_SOURCE_BYTES: ${MAX_SOURCE_BYTES:-65536}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://your-codedna-domain.example}
     volumes:
       - codedna_sqlite_data:/data
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     networks:
       - codedna-net
 
@@ -34,35 +66,12 @@ services:
     container_name: codedna-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "${FRONTEND_PORT:-8080}:80"
     networks:
       - codedna-net
-
-  # Uncomment once Soumik's ai-service/Dockerfile and Raunak's validation-engine/Dockerfile are merged:
-  # ai-service:
-  #   build:
-  #     context: ./ai-service
-  #   container_name: codedna-ai-service
-  #   restart: unless-stopped
-  #   env_file:
-  #     - .env.prod
-  #   ports:
-  #     - "8001:8001"
-  #   networks:
-  #     - codedna-net
-  #
-  # validation-engine:
-  #   build:
-  #     context: ./validation-engine
-  #   container_name: codedna-validation-engine
-  #   restart: unless-stopped
-  #   # IMPORTANT: Keep internal-only in Azure/prod; never run privileged.
-  #   expose:
-  #     - "8002"
-  #   networks:
-  #     - codedna-net
 
 volumes:
   codedna_sqlite_data:
