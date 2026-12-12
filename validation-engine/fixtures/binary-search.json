@@ -1,0 +1,97 @@
+{
+  "id": "binary-search",
+  "statement": "Read n, a target, and then n distinct integers in ascending order. Print YES if the target appears and NO otherwise.",
+  "problem": {
+    "id": "binary-search",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "int",
+        "name": "target",
+        "min": -10,
+        "max": 10
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -10,
+        "max": 10,
+        "order": "sorted",
+        "distinct": true
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "binary_boundary",
+      "priority": 20
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "reference": {
+    "id": "binary-search-reference",
+    "language": "cpp17",
+    "source": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    std::cout << (std::binary_search(values.begin(), values.end(), target) ? \"YES\\n\" : \"NO\\n\");\n}\n"
+  },
+  "candidate": {
+    "id": "binary-search-candidate",
+    "language": "cpp17",
+    "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    int low = 0, high = n - 1;\n    while (low < high) {\n        int mid = low + (high - low) / 2;\n        if (values[mid] == target) {\n            std::cout << \"YES\\n\";\n            return 0;\n        }\n        if (values[mid] < target) low = mid + 1;\n        else high = mid - 1;\n    }\n    std::cout << \"NO\\n\";\n}\n"
+  },
+  "failure_categories": [
+    "off_by_one",
+    "incorrect_binary_search_boundaries"
+  ],
+  "samples": [
+    {
+      "stdin": "3 2\n1 2 3\n",
+      "expected_stdout": "YES\n",
+      "candidate_stdout": "YES\n"
+    },
+    {
+      "stdin": "4 7\n-1 0 3 4\n",
+      "expected_stdout": "NO\n",
+      "candidate_stdout": "NO\n"
+    }
+  ],
+  "counterexamples": [
+    {
+      "stdin": "4 7\n-6 -4 0 7\n",
+      "expected_stdout": "YES\n",
+      "candidate_stdout": "NO\n"
+    },
+    {
+      "stdin": "1 0\n0\n",
+      "expected_stdout": "YES\n",
+      "candidate_stdout": "NO\n"
+    }
+  ],
+  "additional_mutants": [
+    {
+      "category": "incorrect_comparison_operators",
+      "submission": {
+        "id": "binary-search-less-or-equal",
+        "language": "cpp17",
+        "source": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    auto next = std::lower_bound(values.begin(), values.end(), target);\n    std::cout << (next != values.end() && target <= *next ? \"YES\\n\" : \"NO\\n\");\n}\n"
+      },
+      "counterexamples": [
+        {
+          "stdin": "4 2\n-5 0 3 8\n",
+          "expected_stdout": "NO\n",
+          "candidate_stdout": "YES\n"
+        }
+      ]
+    }
+  ]
+}

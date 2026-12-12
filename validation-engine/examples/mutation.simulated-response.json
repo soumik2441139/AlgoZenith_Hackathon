@@ -1,0 +1,172 @@
+{
+  "schema_version": "1",
+  "problem": {
+    "id": "maximum-element",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -100,
+        "max": 100,
+        "order": "any",
+        "distinct": false
+      }
+    ],
+    "min_cases": 1,
+    "max_cases": 1,
+    "counted": false,
+    "comparator": "tokens"
+  },
+  "complete": true,
+  "replay": {
+    "engine_version": "1.0.0",
+    "problem_id": "maximum-element",
+    "problem_version": "1",
+    "reference_id": "maximum-element-reference",
+    "reference_source_sha256": "ede38f5df0bf4f1a79e4a1979ba35262369c5cfc3ce8b2ad6394ce691e56e732",
+    "submission_source_sha256": {
+      "maximum-element-candidate": "65ac4a8853d167bb717bbc83235886df3ba920765ffb1d22c843799ecf5fc85d"
+    },
+    "seed": 42,
+    "requested_strategies": [
+      {
+        "id": "all_negative",
+        "priority": 20
+      },
+      {
+        "id": "random",
+        "priority": 1
+      }
+    ],
+    "requested_count": 2,
+    "runner": "simulated-example",
+    "case_order": [
+      "case-8107a9bf41293a83",
+      "case-3e0763fda93ad434"
+    ],
+    "limits": {
+      "wall_seconds": 60.0,
+      "compile_seconds": 15.0,
+      "run_seconds": 4.0,
+      "reduction_seconds": 12.0,
+      "reduction_attempts": 16
+    }
+  },
+  "reference_compile": {
+    "status": "ok",
+    "stdout": "",
+    "stderr": "",
+    "duration_ms": 0,
+    "exit_code": null
+  },
+  "cases": [
+    {
+      "id": "case-8107a9bf41293a83",
+      "stdin": "1\n-100\n",
+      "strategy": "all_negative"
+    },
+    {
+      "id": "case-3e0763fda93ad434",
+      "stdin": "1\n89\n",
+      "strategy": "random"
+    }
+  ],
+  "reference_cases": {
+    "case-8107a9bf41293a83": {
+      "status": "ok",
+      "stdout": "-100\n",
+      "stderr": "",
+      "duration_ms": 0,
+      "exit_code": null
+    },
+    "case-3e0763fda93ad434": {
+      "status": "ok",
+      "stdout": "89\n",
+      "stderr": "",
+      "duration_ms": 0,
+      "exit_code": null
+    }
+  },
+  "mutants": [
+    {
+      "id": "maximum-element-candidate",
+      "status": "detected",
+      "compile": {
+        "status": "ok",
+        "stdout": "",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "detected_by": [
+        "case-8107a9bf41293a83"
+      ],
+      "cases": [
+        {
+          "case": {
+            "id": "case-8107a9bf41293a83",
+            "stdin": "1\n-100\n",
+            "strategy": "all_negative"
+          },
+          "outcome": "wrong_answer",
+          "reference": {
+            "status": "ok",
+            "stdout": "-100\n",
+            "stderr": "",
+            "duration_ms": 0,
+            "exit_code": null
+          },
+          "candidate": {
+            "status": "ok",
+            "stdout": "0\n",
+            "stderr": "",
+            "duration_ms": 0,
+            "exit_code": null
+          },
+          "description": "Expected '-100\\n' from the reference. The candidate printed '0\\n'."
+        },
+        {
+          "case": {
+            "id": "case-3e0763fda93ad434",
+            "stdin": "1\n89\n",
+            "strategy": "random"
+          },
+          "outcome": "match",
+          "reference": {
+            "status": "ok",
+            "stdout": "89\n",
+            "stderr": "",
+            "duration_ms": 0,
+            "exit_code": null
+          },
+          "candidate": {
+            "status": "ok",
+            "stdout": "89\n",
+            "stderr": "",
+            "duration_ms": 0,
+            "exit_code": null
+          },
+          "description": "The candidate and reference produced the same output tokens."
+        }
+      ]
+    }
+  ],
+  "supplied": 1,
+  "executable": 1,
+  "detected": 1,
+  "surviving": 0,
+  "compile_invalid": 0,
+  "inconclusive": 0,
+  "detection_rate": 1.0,
+  "test_effectiveness": 0.5,
+  "warnings": [],
+  "error": null
+}

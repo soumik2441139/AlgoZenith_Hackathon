@@ -1,0 +1,34 @@
+{
+  "problem": {
+    "id": "maximum-element",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -100,
+        "max": 100
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "all_negative",
+      "priority": 20
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "seed": 42,
+  "count": 2
+}

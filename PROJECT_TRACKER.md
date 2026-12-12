@@ -25,6 +25,8 @@
 
 - **Required env vars (see `.env.example`):** _TBD_
 - **Core endpoints:** _TBD_
+- **Validation engine proposal:** Loopback port `8002`, configurable via `CODEDNA_VALIDATION_PORT`. `CODEDNA_SANDBOX_IMAGE` selects the local runner image. The isolated test suite uses `CODEDNA_DOCKER_TESTS`.
+- **Validation engine routes:** `GET /health`, `GET /capabilities`, and `POST /v1/{validate-input,generate-tests,validate-solution,minimize-counterexample,evaluate-test-suite}`. Engine-local examples and OpenAPI are ready for team review.
 
 ## Milestones
 
@@ -38,3 +40,4 @@
 ## Decisions & Progress Log
 
 - **2026-12-11:** Initialized `hackathon_12thDec` repo with shared `.agents/` (8 agents, 6 skills), `AGENTS.md`, and `PROJECT_TRACKER.md`. Next action: define the hackathon idea, tech stack, and teammate folder split.
+- **2026-12-12:** Added the standalone validation engine on `feature/validation-engine`. Offline generation and simulated workflow verification run in this checkout. Live C++17 verification requires the local Linux Docker sandbox. The engine's v1 integration proposal is pending team review.
