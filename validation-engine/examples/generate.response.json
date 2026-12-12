@@ -1,0 +1,17 @@
+{
+  "schema_version": "1",
+  "seed": 42,
+  "cases": [
+    {
+      "id": "case-8107a9bf41293a83",
+      "stdin": "1\n-100\n",
+      "strategy": "all_negative"
+    },
+    {
+      "id": "case-3e0763fda93ad434",
+      "stdin": "1\n89\n",
+      "strategy": "random"
+    }
+  ],
+  "warnings": []
+}

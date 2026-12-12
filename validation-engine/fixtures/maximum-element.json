@@ -1,0 +1,76 @@
+{
+  "id": "maximum-element",
+  "statement": "Read n and then n signed integers. Print the largest value.",
+  "problem": {
+    "id": "maximum-element",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -100,
+        "max": 100
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "all_negative",
+      "priority": 20
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "reference": {
+    "id": "maximum-element-reference",
+    "language": "cpp17",
+    "source": "#include <algorithm>\n#include <iostream>\n#include <limits>\n\nint main() {\n    int n;\n    std::cin >> n;\n    int answer = std::numeric_limits<int>::min();\n    for (int i = 0, value; i < n; ++i) {\n        std::cin >> value;\n        answer = std::max(answer, value);\n    }\n    std::cout << answer << '\\n';\n}\n"
+  },
+  "candidate": {
+    "id": "maximum-element-candidate",
+    "language": "cpp17",
+    "source": "#include <algorithm>\n#include <iostream>\n\nint main() {\n    int n, answer = 0;\n    std::cin >> n;\n    for (int i = 0, value; i < n; ++i) {\n        std::cin >> value;\n        answer = std::max(answer, value);\n    }\n    std::cout << answer << '\\n';\n}\n"
+  },
+  "failure_categories": [
+    "incorrect_initialization",
+    "missing_edge_cases"
+  ],
+  "samples": [
+    {
+      "stdin": "4\n1 5 0 -3\n",
+      "expected_stdout": "5\n",
+      "candidate_stdout": "5\n"
+    },
+    {
+      "stdin": "1\n0\n",
+      "expected_stdout": "0\n",
+      "candidate_stdout": "0\n"
+    }
+  ],
+  "counterexamples": [
+    {
+      "stdin": "4\n-5 -8 -6 -20\n",
+      "expected_stdout": "-5\n",
+      "candidate_stdout": "0\n"
+    },
+    {
+      "stdin": "1\n-1\n",
+      "expected_stdout": "-1\n",
+      "candidate_stdout": "0\n"
+    }
+  ],
+  "reduction_example": {
+    "original": "4\n-5 -8 -6 -20\n",
+    "reduced": "1\n-1\n"
+  }
+}

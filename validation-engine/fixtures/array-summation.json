@@ -1,0 +1,86 @@
+{
+  "id": "array-summation",
+  "statement": "Read n and then n signed integers. Print their exact sum using enough precision for the specified bounds.",
+  "problem": {
+    "id": "array-summation",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -2000000000,
+        "max": 2000000000
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "overflow",
+      "priority": 20
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "reference": {
+    "id": "array-summation-reference",
+    "language": "cpp17",
+    "source": "#include <cstdint>\n#include <iostream>\n\nint main() {\n    int n;\n    std::cin >> n;\n    std::int64_t sum = 0;\n    for (int i = 0; i < n; ++i) {\n        std::int64_t value;\n        std::cin >> value;\n        sum += value;\n    }\n    std::cout << sum << '\\n';\n}\n"
+  },
+  "candidate": {
+    "id": "array-summation-candidate",
+    "language": "cpp17",
+    "source": "#include <cstdint>\n#include <iostream>\n\nint main() {\n    int n;\n    std::cin >> n;\n    std::uint32_t sum = 0;\n    for (int i = 0; i < n; ++i) {\n        std::int64_t value;\n        std::cin >> value;\n        sum += static_cast<std::uint32_t>(value);\n    }\n    // Model a 32-bit signed accumulator with defined wraparound.\n    std::int64_t signed_sum = sum;\n    if (sum >= (std::uint32_t{1} << 31)) {\n        signed_sum -= std::int64_t{1} << 32;\n    }\n    std::cout << signed_sum << '\\n';\n}\n"
+  },
+  "failure_categories": [
+    "integer_overflow"
+  ],
+  "samples": [
+    {
+      "stdin": "4\n1 2 3 4\n",
+      "expected_stdout": "10\n",
+      "candidate_stdout": "10\n"
+    },
+    {
+      "stdin": "2\n-3 2\n",
+      "expected_stdout": "-1\n",
+      "candidate_stdout": "-1\n"
+    }
+  ],
+  "counterexamples": [
+    {
+      "stdin": "2\n2000000000 2000000000\n",
+      "expected_stdout": "4000000000\n",
+      "candidate_stdout": "-294967296\n"
+    },
+    {
+      "stdin": "2\n-2000000000 -2000000000\n",
+      "expected_stdout": "-4000000000\n",
+      "candidate_stdout": "294967296\n"
+    }
+  ],
+  "performance_example": {
+    "category": "inefficient_algorithms",
+    "submission": {
+      "id": "array-summation-unit-steps",
+      "language": "cpp17",
+      "source": "#include <cstdint>\n#include <iostream>\n\nint main() {\n    int n;\n    std::cin >> n;\n    volatile std::int64_t total = 0;\n    for (int i = 0; i < n; ++i) {\n        std::int64_t value;\n        std::cin >> value;\n        for (; value > 0; --value) ++total;\n        for (; value < 0; ++value) --total;\n    }\n    std::cout << total << '\\n';\n}\n"
+    },
+    "stress_case": {
+      "stdin": "16\n2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000 2000000000\n",
+      "expected_stdout": "32000000000\n"
+    },
+    "operation_count": 32000000000,
+    "wall_budget_seconds": 4,
+    "notes": "This candidate computes the correct sum by adding or subtracting 1 for every unit of input magnitude. Its reported result depends on the configured timeout and the runtime. The stress case documents 32 billion volatile updates; report a timeout only when observed in isolation."
+  }
+}
