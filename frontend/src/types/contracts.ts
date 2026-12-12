@@ -1,0 +1,278 @@
+export type Verdict =
+  | 'no_failure_found'
+  | 'verified_failure_found'
+  | 'compilation_error'
+  | 'runtime_error'
+  | 'time_limit_exceeded'
+  | 'inconclusive'
+  | 'infrastructure_failure'
+  | 'partially_completed';
+
+export type TestVerdict =
+  | 'pass'
+  | 'fail'
+  | 'compilation_error'
+  | 'runtime_error'
+  | 'time_limit_exceeded'
+  | 'inconclusive'
+  | 'not_executed';
+
+export type CorrectionStatus = 'unresolved' | 'resolved' | 'reoccurred';
+export type ClassificationStatus = 'confirmed' | 'inferred' | 'manually_corrected';
+
+export interface SampleCase {
+  input: string;
+  output: string;
+  explanation?: string | null;
+}
+
+export interface TestStrategy {
+  strategy_id: string;
+  name: string;
+  description: string;
+  priority: number;
+  target_category?: string | null;
+  source?: string;
+}
+
+export interface MutantInput {
+  mutant_id: string;
+  name: string;
+  category: string;
+  source_code: string;
+}
+
+export interface ProblemSpec {
+  schema_version: string;
+  problem_id: string;
+  title: string;
+  difficulty: string;
+  category: string;
+  statement: string;
+  input_format: string;
+  output_format: string;
+  constraints: string[];
+  formal_schema: Record<string, unknown>;
+  sample_cases: SampleCase[];
+  default_strategies: TestStrategy[];
+  supported_languages: string[];
+  flawed_candidate?: string;
+  extra_mutants?: MutantInput[];
+  is_curated: boolean;
+}
+
+export interface Counterexample {
+  original_input: string;
+  reduced_input: string;
+  reduction_succeeded: boolean;
+  original_complexity?: number | null;
+  reduced_complexity?: number | null;
+  reduction_attempts?: number | null;
+  budget_exhausted?: boolean;
+  complexity_metric_name?: string | null;
+}
+
+export interface ExecutionResult {
+  test_id: string;
+  strategy_id: string;
+  input_data: string;
+  expected_output?: string | null;
+  actual_output?: string | null;
+  verdict: TestVerdict;
+  execution_status: string;
+  runtime_ms?: number | null;
+  memory_kb?: number | null;
+  diagnostics?: string | null;
+  counterexample?: Counterexample | null;
+}
+
+export interface SuspectedWeakness {
+  category: string;
+  description: string;
+  suggested_strategy_id?: string | null;
+  related_test_id?: string | null;
+  verification_status: string;
+}
+
+export interface AIAnalysis {
+  schema_version: string;
+  suspected_weaknesses: SuspectedWeakness[];
+  recommended_strategies: TestStrategy[];
+  verification_status: string;
+  provider?: string | null;
+  model?: string | null;
+  summary?: string | null;
+  diagnostics?: string | null;
+  data_source: string;
+  is_simulated: boolean;
+}
+
+export interface ProgressiveHint {
+  level: number;
+  title: string;
+  content: string;
+}
+
+export interface Explanation {
+  schema_version: string;
+  what_failed: string;
+  expected_behavior: string;
+  observed_behavior: string;
+  investigation_guidance: string;
+  progressive_hints: ProgressiveHint[];
+  exposing_input?: string | null;
+  inferred_assumption?: string | null;
+  suggested_category?: string | null;
+  verification_status: string;
+  data_source: string;
+  is_simulated: boolean;
+}
+
+export interface WorkflowStage {
+  stage: string;
+  label: string;
+  status: 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
+  detail?: string | null;
+}
+
+export interface MutantSummary {
+  mutant_id: string;
+  name: string;
+  category: string;
+  compile_status: 'compiled' | 'compilation_error';
+  detected: boolean;
+  detected_by_test_ids: string[];
+  status: 'detected' | 'surviving' | 'compilation_invalid';
+}
+
+export interface MatrixRow {
+  test_id: string;
+  strategy_id: string;
+  input_preview: string;
+  cells: Record<string, 'detected' | 'no_failure' | 'inconclusive' | 'not_executed'>;
+}
+
+export interface MutationReport {
+  schema_version: string;
+  total_mutants: number;
+  executable_mutants: number;
+  compilation_invalid_mutants: number;
+  detected_mutants: number;
+  surviving_mutants: number;
+  mutation_detection_rate: number;
+  tests_generated: number;
+  tests_executed: number;
+  mutants: MutantSummary[];
+  matrix: MatrixRow[];
+  diagnostics?: string | null;
+  is_simulated: boolean;
+  data_source: string;
+}
+
+export interface ValidationSession {
+  session_id: string;
+  submission_id?: string | null;
+  problem_id: string;
+  problem_title: string;
+  profile_id: string;
+  mode: 'programmer' | 'problem_setter';
+  workflow_status: string;
+  verdict?: Verdict | null;
+  config: Record<string, unknown>;
+  stages: WorkflowStage[];
+  service_status: Record<string, string>;
+  summary_metrics: {
+    tests_executed?: number;
+    tests_passed?: number;
+    tests_failed?: number;
+    tests_inconclusive?: number;
+    duration_ms?: number | null;
+    strategies_used?: string[];
+    seed?: number | null;
+    runtime_info?: string | null;
+    diagnostics?: string | null;
+    mutation_detection_rate?: number;
+    detected_mutants?: number;
+    executable_mutants?: number;
+    surviving_mutants?: number;
+  };
+  explanation?: Explanation | null;
+  error?: {
+    code: string;
+    message: string;
+    service: string;
+    retryable?: boolean;
+  } | null;
+  submission?: {
+    submission_id: string;
+    revision_number: number;
+    parent_submission_id?: string | null;
+    language: string;
+    label?: string | null;
+    source_code: string;
+    created_at?: string | null;
+  };
+  results?: ExecutionResult[];
+  ai_analysis?: AIAnalysis | null;
+  mutation_report?: MutationReport | null;
+  is_simulated: boolean;
+  data_source: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface MistakeRecord {
+  mistake_id: string;
+  fingerprint: string;
+  profile_id: string;
+  category: string;
+  problem_id: string;
+  submission_id: string;
+  session_id: string;
+  last_session_id: string;
+  affected_problems: string[];
+  counterexample_input?: string | null;
+  verified_behavior?: string | null;
+  inferred_explanation?: string | null;
+  hints: string[];
+  classification_status: ClassificationStatus;
+  correction_status: CorrectionStatus;
+  recurrence_count: number;
+  is_simulated: boolean;
+  first_observed_at?: string | null;
+  last_observed_at?: string | null;
+}
+
+export interface ServicesStatus {
+  backend: { status: string; mode: string };
+  ai_service: { status: string; mode: string; is_simulated?: boolean; configured_url?: string; error?: string };
+  validation_engine: { status: string; mode: string; is_simulated?: boolean; configured_url?: string; error?: string };
+  database: { status: string; engine: string };
+  config: {
+    use_mock_ai: boolean;
+    use_mock_validation: boolean;
+    service_timeout_seconds: number;
+    max_source_bytes: number;
+  };
+}
+
+export interface DashboardSummary {
+  total_sessions: number;
+  verified_failures_discovered: number;
+  total_tests_executed: number;
+  resolved_counterexamples: number;
+  recurring_mistake_categories: number;
+  avg_mutation_detection_rate?: number | null;
+  mistake_distribution: Array<{ category: string; count: number }>;
+  recent_sessions: ValidationSession[];
+  recent_counterexamples: Array<{
+    mistake_id: string;
+    session_id: string;
+    problem_id: string;
+    category: string;
+    counterexample_input?: string | null;
+    verified_behavior?: string | null;
+    correction_status: CorrectionStatus;
+    is_simulated: boolean;
+  }>;
+}

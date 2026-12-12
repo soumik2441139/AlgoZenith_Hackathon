@@ -1,0 +1,511 @@
+"""Core workflow orchestration: Programmer Mode, Problem Setter Mode, Mistake Memory."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+
+from backend.app.adapters.service_adapters import (
+    AIServiceAdapter,
+    ServiceUnavailableError,
+    ValidationEngineAdapter,
+)
+from backend.app.schemas.contracts import (
+    AIAnalysis,
+    Explanation,
+    ProgressiveHint,
+    RevalidateRequest,
+    SCHEMA_VERSION,
+    TestStrategy,
+    TestSuiteEvaluateRequest,
+    ValidationReport,
+    ValidationSessionRequest,
+    Verdict,
+    VerificationStatus,
+    WorkflowStage,
+    WorkflowState,
+)
+from database.db import DEFAULT_PROFILE_ID
+from database.models import (
+    AIAnalysisRecord,
+    MistakeEntity,
+    MutationReportRecord,
+    Problem,
+    SubmissionRecord,
+    TestResultRecord,
+    ValidationSession,
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _build_default_strategies(problem: Problem, mistake_categories: set[str]) -> list[TestStrategy]:
+    strategies: list[TestStrategy] = []
+    for idx, raw in enumerate(problem.default_strategies or []):
+        prio = raw.get("priority", idx + 1)
+        source = "deterministic"
+        if raw.get("target_category") in mistake_categories:
+            prio = max(0, prio - 1)
+            source = "mistake_memory"
+        strategies.append(
+            TestStrategy(
+                strategy_id=raw["strategy_id"],
+                name=raw["name"],
+                description=raw["description"],
+                priority=prio,
+                target_category=raw.get("target_category"),
+                source=source,
+            )
+        )
+    strategies.sort(key=lambda s: s.priority)
+    return strategies
+
+
+def _deterministic_explanation(problem: Problem, report: ValidationReport) -> Explanation:
+    failing = next((r for r in report.results if r.verdict.value in {"fail", "runtime_error", "time_limit_exceeded"}), None)
+    raw_hints = problem.hints or [
+        "Check the stated constraints against your data types and loop bounds.",
+        "Walk through the counterexample step by step.",
+        "Revise the faulty assumption and re-run validation.",
+    ]
+    hints = [
+        ProgressiveHint(level=1, title="Conceptual Check", content=raw_hints[0]),
+        ProgressiveHint(level=2, title="Target Assumption", content=raw_hints[1] if len(raw_hints) > 1 else raw_hints[0]),
+        ProgressiveHint(level=3, title="Reasoning Guidance", content=raw_hints[2] if len(raw_hints) > 2 else raw_hints[-1]),
+    ]
+    if failing:
+        exposing = (
+            failing.counterexample.reduced_input
+            if failing.counterexample and failing.counterexample.reduction_succeeded
+            else failing.input_data
+        )
+        return Explanation(
+            schema_version=SCHEMA_VERSION,
+            what_failed=f"Deterministic mismatch ({failing.verdict.value}) detected on strategy '{failing.strategy_id}'.",
+            expected_behavior=f"Expected: {failing.expected_output!r}",
+            observed_behavior=f"Actual: {failing.actual_output!r}",
+            investigation_guidance=(
+                "AI explanation service was unavailable. Showing verified deterministic evidence summary directly."
+            ),
+            progressive_hints=hints,
+            exposing_input=exposing,
+            inferred_assumption=None,
+            suggested_category=problem.category,
+            verification_status=VerificationStatus.verified_execution,
+            data_source="deterministic_fallback",
+            is_simulated=report.is_simulated,
+        )
+    return Explanation(
+        schema_version=SCHEMA_VERSION,
+        what_failed="No failure discovered across executed tests.",
+        expected_behavior="All executed test cases matched the reference output.",
+        observed_behavior=f"{report.tests_passed}/{report.tests_executed} passed.",
+        investigation_guidance="Passing a finite test suite does not prove universal correctness.",
+        progressive_hints=hints,
+        suggested_category=None,
+        verification_status=VerificationStatus.verified_execution,
+        data_source="deterministic_fallback",
+        is_simulated=report.is_simulated,
+    )
+
+
+def _mistake_fingerprint(profile_id: str, problem_id: str, category: str, is_simulated: bool = False) -> str:
+    mode = "mock" if is_simulated else "real"
+    raw = f"{profile_id}:{problem_id}:{category}:{mode}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def record_mistake_from_session(
+    db: Session,
+    session: ValidationSession,
+    problem: Problem,
+    submission_id: str,
+    report: ValidationReport,
+    explanation: Explanation,
+) -> MistakeEntity | None:
+    if report.verdict != Verdict.verified_failure_found:
+        return None
+    failing = next((r for r in report.results if r.verdict.value == "fail"), None)
+    if not failing:
+        return None
+
+    category = explanation.suggested_category or problem.category or "unclassified_failure"
+    fp = _mistake_fingerprint(session.profile_id, problem.problem_id, category, is_simulated=report.is_simulated)
+    exposing_input = (
+        failing.counterexample.reduced_input
+        if failing.counterexample and failing.counterexample.reduction_succeeded
+        else failing.input_data
+    )
+
+    existing = (
+        db.query(MistakeEntity)
+        .filter(MistakeEntity.profile_id == session.profile_id, MistakeEntity.fingerprint == fp)
+        .first()
+    )
+    now = _utcnow()
+    if existing:
+        # Deduplicate repeated processing of the exact same session
+        if existing.last_session_id == session.session_id:
+            return existing
+        existing.recurrence_count += 1
+        existing.last_session_id = session.session_id
+        existing.last_observed_at = now
+        if existing.correction_status == "resolved":
+            existing.correction_status = "reoccurred"
+        affected = list(existing.affected_problems or [])
+        if problem.problem_id not in affected:
+            affected.append(problem.problem_id)
+            existing.affected_problems = affected
+        existing.counterexample_input = exposing_input
+        existing.verified_behavior = f"Expected {failing.expected_output!r}, got {failing.actual_output!r}"
+        existing.is_simulated = existing.is_simulated or report.is_simulated
+        return existing
+
+    entity = MistakeEntity(
+        mistake_id=f"mst_{uuid.uuid4().hex[:10]}",
+        fingerprint=fp,
+        profile_id=session.profile_id,
+        category=category,
+        problem_id=problem.problem_id,
+        submission_id=submission_id,
+        session_id=session.session_id,
+        last_session_id=session.session_id,
+        affected_problems=[problem.problem_id],
+        counterexample_input=exposing_input,
+        verified_behavior=f"Expected {failing.expected_output!r}, got {failing.actual_output!r}",
+        inferred_explanation=explanation.inferred_assumption or explanation.what_failed,
+        hints=[h.content for h in explanation.progressive_hints],
+        classification_status="inferred",
+        correction_status="unresolved",
+        recurrence_count=1,
+        is_simulated=report.is_simulated,
+        first_observed_at=now,
+        last_observed_at=now,
+    )
+    db.add(entity)
+    return entity
+
+
+async def run_programmer_validation(
+    db: Session,
+    problem: Problem,
+    req: ValidationSessionRequest | RevalidateRequest,
+    ai_adapter: AIServiceAdapter,
+    validation_adapter: ValidationEngineAdapter,
+    parent_submission_id: str | None = None,
+) -> ValidationSession:
+    stages = [
+        WorkflowStage(stage="prepare", label="Preparing problem & submission", status="completed"),
+        WorkflowStage(stage="analyze", label="Analyzing assumptions (AI)", status="pending"),
+        WorkflowStage(stage="validate", label="Running adversarial validation", status="pending"),
+        WorkflowStage(stage="explain", label="Preparing evidence explanation", status="pending"),
+        WorkflowStage(stage="persist", label="Persisting report & mistake memory", status="pending"),
+    ]
+
+    revision_number = 1
+    if parent_submission_id:
+        parent = db.get(SubmissionRecord, parent_submission_id)
+        if parent:
+            revision_number = parent.revision_number + 1
+
+    submission = SubmissionRecord(
+        submission_id=f"sub_{uuid.uuid4().hex[:10]}",
+        problem_id=problem.problem_id,
+        profile_id=DEFAULT_PROFILE_ID,
+        parent_submission_id=parent_submission_id,
+        revision_number=revision_number,
+        language=req.language,
+        source_code=req.source_code,
+        label=getattr(req, "label", None) or f"Revision {revision_number}",
+    )
+    db.add(submission)
+
+    session = ValidationSession(
+        session_id=f"ses_{uuid.uuid4().hex[:10]}",
+        submission_id=submission.submission_id,
+        problem_id=problem.problem_id,
+        profile_id=DEFAULT_PROFILE_ID,
+        mode="programmer",
+        workflow_status=WorkflowState.analyzing.value,
+        config={
+            "test_count": req.test_count,
+            "seed": req.seed,
+            "ai_analysis_enabled": req.ai_analysis_enabled,
+            "mistake_prioritization_enabled": req.mistake_prioritization_enabled,
+            "minimization_enabled": req.minimization_enabled,
+        },
+        stages=[s.model_dump() for s in stages],
+        service_status={},
+        started_at=_utcnow(),
+    )
+    db.add(session)
+    db.flush()
+
+    is_real_pipeline = (not ai_adapter.cfg.use_mock_ai) or (not validation_adapter.cfg.use_mock_validation)
+    mistake_query = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
+    if is_real_pipeline:
+        # Never feed simulated mock mistakes as historical weaknesses into real AI or real validation.
+        mistake_query = mistake_query.filter(MistakeEntity.is_simulated.is_(False))
+    mistake_rows = (
+        mistake_query.order_by(desc(MistakeEntity.last_observed_at)).limit(20).all()
+        if req.mistake_prioritization_enabled
+        else []
+    )
+    mistake_categories = {m.category for m in mistake_rows}
+    mistake_context = [
+        {"category": m.category, "problem_id": m.problem_id, "recurrence_count": m.recurrence_count}
+        for m in mistake_rows
+    ]
+
+    # Step 2: Optional AI Analysis (with graceful fallback to deterministic strategies)
+    ai_analysis: AIAnalysis | None = None
+    ai_status = "skipped"
+    strategies = _build_default_strategies(problem, mistake_categories)
+    if req.ai_analysis_enabled:
+        try:
+            ai_analysis = await ai_adapter.analyze_submission(problem, req.source_code, mistake_context)
+            if ai_analysis.recommended_strategies:
+                strategies = ai_analysis.recommended_strategies
+            ai_status = "simulated" if ai_analysis.is_simulated else "ok"
+            stages[1].status = "completed"
+            stages[1].detail = ai_analysis.summary
+            db.add(
+                AIAnalysisRecord(
+                    session_id=session.session_id,
+                    analysis_type="assumption_analysis",
+                    provider=ai_analysis.provider,
+                    model=ai_analysis.model,
+                    verification_status=ai_analysis.verification_status.value,
+                    is_simulated=ai_analysis.is_simulated,
+                    payload=ai_analysis.model_dump(),
+                )
+            )
+        except ServiceUnavailableError as exc:
+            ai_status = "unavailable"
+            stages[1].status = "skipped"
+            stages[1].detail = f"Fallback to deterministic strategies ({exc.structured_error.code})"
+    else:
+        stages[1].status = "skipped"
+        stages[1].detail = "Disabled by user"
+
+    selected = getattr(req, "selected_strategies", None) or []
+    if selected:
+        filtered = [s for s in strategies if s.strategy_id in selected]
+        if filtered:
+            strategies = filtered
+
+    # Step 3: Validation Engine Execution
+    report = await validation_adapter.validate_solution(
+        problem=problem,
+        source_code=req.source_code,
+        strategies=strategies,
+        test_count=req.test_count,
+        seed=req.seed,
+        minimization_enabled=req.minimization_enabled,
+    )
+    engine_status = "unavailable" if report.verdict == Verdict.infrastructure_failure else ("simulated" if report.is_simulated else "ok")
+    if report.verdict == Verdict.infrastructure_failure:
+        stages[2].status = "failed"
+        stages[2].detail = report.error.message if report.error else "Validation engine unreachable"
+    else:
+        stages[2].status = "completed"
+        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} failed ({report.tests_executed} executed)"
+
+    for r in report.results:
+        db.add(
+            TestResultRecord(
+                session_id=session.session_id,
+                test_id=r.test_id,
+                strategy_id=r.strategy_id,
+                input_data=r.input_data,
+                expected_output=r.expected_output,
+                actual_output=r.actual_output,
+                verdict=r.verdict.value,
+                execution_status=r.execution_status,
+                runtime_ms=r.runtime_ms,
+                memory_kb=r.memory_kb,
+                diagnostics=r.diagnostics,
+                counterexample=r.counterexample.model_dump() if r.counterexample else None,
+            )
+        )
+
+    # Step 4: Explanation (AI with deterministic fallback)
+    explanation: Explanation
+    if report.verdict == Verdict.infrastructure_failure:
+        explanation = Explanation(
+            schema_version=SCHEMA_VERSION,
+            what_failed="Validation engine unavailable — no execution was performed.",
+            expected_behavior="Expected outputs require isolated execution against the reference solution.",
+            observed_behavior="No candidate execution results were produced.",
+            investigation_guidance="Check Service Status in Settings and reconnect the validation engine (or enable mock mode for local demos).",
+            progressive_hints=[],
+            verification_status=VerificationStatus.ai_hypothesis_unverified,
+            data_source="system",
+            is_simulated=False,
+        )
+        stages[3].status = "skipped"
+        stages[3].detail = "Skipped because validation engine was unavailable"
+    elif req.ai_analysis_enabled and ai_status != "unavailable":
+        try:
+            explanation = await ai_adapter.explain_report(problem, req.source_code, report)
+            stages[3].status = "completed"
+            stages[3].detail = "Prepared explanation & 3-level progressive hints"
+        except ServiceUnavailableError:
+            explanation = _deterministic_explanation(problem, report)
+            stages[3].status = "completed"
+            stages[3].detail = "Used deterministic evidence summary (AI explanation unavailable)"
+    else:
+        explanation = _deterministic_explanation(problem, report)
+        stages[3].status = "completed"
+        stages[3].detail = "Used deterministic evidence summary"
+
+    # Step 5: Persist session & eligible mistake records
+    session.verdict = report.verdict.value
+    session.is_simulated = report.is_simulated
+    session.data_source = report.data_source
+    session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
+    session.summary_metrics = {
+        "tests_executed": report.tests_executed,
+        "tests_passed": report.tests_passed,
+        "tests_failed": report.tests_failed,
+        "tests_inconclusive": report.tests_inconclusive,
+        "duration_ms": report.duration_ms,
+        "strategies_used": report.strategies_used,
+        "seed": report.seed,
+        "runtime_info": report.runtime_info,
+        "diagnostics": report.diagnostics,
+    }
+    session.explanation = explanation.model_dump()
+    session.error = report.error.model_dump() if report.error else None
+
+    if report.verdict == Verdict.infrastructure_failure:
+        session.workflow_status = WorkflowState.partially_completed.value if ai_analysis else WorkflowState.failed.value
+    elif ai_status == "unavailable":
+        session.workflow_status = WorkflowState.partially_completed.value
+    else:
+        session.workflow_status = WorkflowState.completed.value
+
+    record_mistake_from_session(db, session, problem, submission.submission_id, report, explanation)
+    stages[4].status = "completed"
+    stages[4].detail = "Saved to local SQLite database"
+    session.stages = [s.model_dump() for s in stages]
+    session.completed_at = _utcnow()
+
+    db.commit()
+    db.refresh(session)
+    return session
+
+
+async def run_problem_setter_evaluation(
+    db: Session,
+    problem: Problem,
+    req: TestSuiteEvaluateRequest,
+    ai_adapter: AIServiceAdapter,
+    validation_adapter: ValidationEngineAdapter,
+) -> ValidationSession:
+    reference_sol = req.reference_solution or problem.reference_solution
+    stages = [
+        WorkflowStage(stage="prepare", label="Validating spec & mutant list", status="completed"),
+        WorkflowStage(stage="analyze", label="Generating targeted strategies", status="pending"),
+        WorkflowStage(stage="validate", label="Evaluating mutants offline", status="pending"),
+        WorkflowStage(stage="persist", label="Persisting mutation report", status="pending"),
+    ]
+
+    session = ValidationSession(
+        session_id=f"ps_{uuid.uuid4().hex[:10]}",
+        submission_id=None,
+        problem_id=problem.problem_id,
+        profile_id=DEFAULT_PROFILE_ID,
+        mode="problem_setter",
+        workflow_status=WorkflowState.validating.value,
+        config={"test_count": req.test_count, "seed": req.seed, "mutant_count": len(req.mutants)},
+        stages=[s.model_dump() for s in stages],
+        service_status={},
+        started_at=_utcnow(),
+    )
+    db.add(session)
+    db.flush()
+
+    strategies = _build_default_strategies(problem, set())
+    ai_status = "skipped"
+    if req.ai_analysis_enabled:
+        try:
+            analysis = await ai_adapter.analyze_submission(problem, reference_sol, [])
+            if analysis.recommended_strategies:
+                strategies = analysis.recommended_strategies
+            ai_status = "simulated" if analysis.is_simulated else "ok"
+            stages[1].status = "completed"
+            stages[1].detail = f"{len(strategies)} strategy(ies) prepared"
+        except ServiceUnavailableError:
+            ai_status = "unavailable"
+            stages[1].status = "skipped"
+            stages[1].detail = "Fallback to deterministic strategies"
+    else:
+        stages[1].status = "skipped"
+
+    mutation_report = await validation_adapter.evaluate_test_suite(
+        problem=problem,
+        reference_solution=reference_sol,
+        mutants=req.mutants,
+        strategies=strategies,
+        test_count=req.test_count,
+        seed=req.seed,
+    )
+    stages[2].status = "completed"
+    stages[2].detail = (
+        f"Detected {mutation_report.detected_mutants}/{mutation_report.executable_mutants} executable mutants "
+        f"({mutation_report.mutation_detection_rate}%)"
+    )
+
+    db.add(
+        MutationReportRecord(
+            session_id=session.session_id,
+            total_mutants=mutation_report.total_mutants,
+            executable_mutants=mutation_report.executable_mutants,
+            compilation_invalid_mutants=mutation_report.compilation_invalid_mutants,
+            detected_mutants=mutation_report.detected_mutants,
+            surviving_mutants=mutation_report.surviving_mutants,
+            mutation_detection_rate=mutation_report.mutation_detection_rate,
+            tests_generated=mutation_report.tests_generated,
+            tests_executed=mutation_report.tests_executed,
+            mutants=[m.model_dump() for m in mutation_report.mutants],
+            matrix=[row.model_dump() for row in mutation_report.matrix],
+            diagnostics=mutation_report.diagnostics,
+            is_simulated=mutation_report.is_simulated,
+            data_source=mutation_report.data_source,
+        )
+    )
+
+    stages[3].status = "completed"
+    session.verdict = (
+        Verdict.no_failure_found.value
+        if mutation_report.surviving_mutants == 0
+        else Verdict.verified_failure_found.value
+    )
+    session.workflow_status = WorkflowState.completed.value
+    session.is_simulated = mutation_report.is_simulated
+    session.data_source = mutation_report.data_source
+    session.service_status = {
+        "ai_service": ai_status,
+        "validation_engine": "simulated" if mutation_report.is_simulated else "ok",
+    }
+    session.summary_metrics = {
+        "mutation_detection_rate": mutation_report.mutation_detection_rate,
+        "detected_mutants": mutation_report.detected_mutants,
+        "executable_mutants": mutation_report.executable_mutants,
+        "surviving_mutants": mutation_report.surviving_mutants,
+        "tests_executed": mutation_report.tests_executed,
+        "duration_ms": mutation_report.duration_ms,
+    }
+    session.stages = [s.model_dump() for s in stages]
+    session.completed_at = _utcnow()
+
+    db.commit()
+    db.refresh(session)
+    return session

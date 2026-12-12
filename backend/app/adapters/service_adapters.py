@@ -1,0 +1,238 @@
+"""Replaceable HTTPX adapters for AI Intelligence Service and Adversarial Validation Engine."""
+
+from __future__ import annotations
+
+import httpx
+
+from backend.app.config.settings import Settings
+from backend.app.mocks.mock_ai import MockAIServiceAdapter
+from backend.app.mocks.mock_validation import MockValidationEngineAdapter
+from backend.app.schemas.contracts import (
+    AIAnalysis,
+    Explanation,
+    MutantInput,
+    MutationReport,
+    StructuredError,
+    TestStrategy,
+    ValidationReport,
+    Verdict,
+)
+from database.models import Problem
+
+
+class ServiceUnavailableError(RuntimeError):
+    def __init__(self, structured_error: StructuredError):
+        super().__init__(structured_error.message)
+        self.structured_error = structured_error
+
+
+class AIServiceAdapter:
+    def __init__(self, cfg: Settings):
+        self.cfg = cfg
+        self.mock = MockAIServiceAdapter()
+
+    async def health(self) -> dict:
+        if self.cfg.use_mock_ai:
+            return await self.mock.health()
+        try:
+            async with httpx.AsyncClient(timeout=min(self.cfg.service_timeout_seconds, 5.0)) as client:
+                resp = await client.get(f"{self.cfg.ai_service_url.rstrip('/')}/health")
+                resp.raise_for_status()
+                data = resp.json()
+                return {"status": "ok", "mode": "real", "is_simulated": False, "details": data}
+        except Exception as exc:
+            return {
+                "status": "unavailable",
+                "mode": "real",
+                "is_simulated": False,
+                "error": str(exc),
+                "url": self.cfg.ai_service_url,
+            }
+
+    async def analyze_submission(
+        self,
+        problem: Problem,
+        source_code: str,
+        mistake_history: list[dict],
+    ) -> AIAnalysis:
+        if self.cfg.use_mock_ai:
+            return await self.mock.analyze_submission(problem, source_code, mistake_history)
+        payload = {
+            "problem_id": problem.problem_id,
+            "statement": problem.statement,
+            "constraints": problem.constraints,
+            "source_code": source_code,
+            "mistake_history": mistake_history,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
+                resp = await client.post(f"{self.cfg.ai_service_url.rstrip('/')}/api/v1/analyze", json=payload)
+                resp.raise_for_status()
+                return AIAnalysis.model_validate(resp.json())
+        except Exception as exc:
+            raise ServiceUnavailableError(
+                StructuredError(
+                    code="AI_SERVICE_UNAVAILABLE",
+                    message=f"AI service unavailable or returned invalid schema: {exc}",
+                    service="ai-service",
+                    retryable=True,
+                )
+            ) from exc
+
+    async def explain_report(
+        self,
+        problem: Problem,
+        source_code: str,
+        report: ValidationReport,
+    ) -> Explanation:
+        if self.cfg.use_mock_ai:
+            return await self.mock.explain_report(problem, source_code, report)
+        payload = {
+            "problem_id": problem.problem_id,
+            "statement": problem.statement,
+            "source_code": source_code,
+            "validation_report": report.model_dump(),
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
+                resp = await client.post(f"{self.cfg.ai_service_url.rstrip('/')}/api/v1/explain", json=payload)
+                resp.raise_for_status()
+                return Explanation.model_validate(resp.json())
+        except Exception as exc:
+            raise ServiceUnavailableError(
+                StructuredError(
+                    code="AI_EXPLANATION_UNAVAILABLE",
+                    message=f"AI explanation service unavailable: {exc}",
+                    service="ai-service",
+                    retryable=True,
+                )
+            ) from exc
+
+
+class ValidationEngineAdapter:
+    def __init__(self, cfg: Settings):
+        self.cfg = cfg
+        self.mock = MockValidationEngineAdapter()
+
+    async def health(self) -> dict:
+        if self.cfg.use_mock_validation:
+            return await self.mock.health()
+        try:
+            async with httpx.AsyncClient(timeout=min(self.cfg.service_timeout_seconds, 5.0)) as client:
+                resp = await client.get(f"{self.cfg.validation_engine_url.rstrip('/')}/health")
+                resp.raise_for_status()
+                data = resp.json()
+                return {"status": "ok", "mode": "real", "is_simulated": False, "details": data}
+        except Exception as exc:
+            return {
+                "status": "unavailable",
+                "mode": "real",
+                "is_simulated": False,
+                "error": str(exc),
+                "url": self.cfg.validation_engine_url,
+            }
+
+    async def validate_solution(
+        self,
+        problem: Problem,
+        source_code: str,
+        strategies: list[TestStrategy],
+        test_count: int = 30,
+        seed: int = 42,
+        minimization_enabled: bool = True,
+    ) -> ValidationReport:
+        if self.cfg.use_mock_validation:
+            return await self.mock.validate_solution(
+                problem=problem,
+                source_code=source_code,
+                strategies=strategies,
+                test_count=test_count,
+                seed=seed,
+                minimization_enabled=minimization_enabled,
+            )
+        payload = {
+            "problem_id": problem.problem_id,
+            "formal_schema": problem.formal_schema,
+            "constraints": problem.constraints,
+            "reference_solution": problem.reference_solution,
+            "candidate_solution": source_code,
+            "strategies": [s.model_dump() for s in strategies],
+            "test_count": test_count,
+            "seed": seed,
+            "minimization_enabled": minimization_enabled,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
+                resp = await client.post(
+                    f"{self.cfg.validation_engine_url.rstrip('/')}/api/v1/validate",
+                    json=payload,
+                )
+                resp.raise_for_status()
+                return ValidationReport.model_validate(resp.json())
+        except Exception as exc:
+            return ValidationReport(
+                verdict=Verdict.infrastructure_failure,
+                tests_executed=0,
+                tests_passed=0,
+                tests_failed=0,
+                tests_inconclusive=0,
+                results=[],
+                strategies_used=[s.strategy_id for s in strategies],
+                seed=seed,
+                runtime_info="unavailable",
+                diagnostics="Validation engine is unreachable. No execution results were fabricated.",
+                error=StructuredError(
+                    code="VALIDATION_ENGINE_UNAVAILABLE",
+                    message=f"Could not reach validation engine: {exc}",
+                    service="validation-engine",
+                    retryable=True,
+                ),
+                data_source="real",
+                is_simulated=False,
+            )
+
+    async def evaluate_test_suite(
+        self,
+        problem: Problem,
+        reference_solution: str,
+        mutants: list[MutantInput],
+        strategies: list[TestStrategy],
+        test_count: int = 25,
+        seed: int = 42,
+    ) -> MutationReport:
+        if self.cfg.use_mock_validation:
+            return await self.mock.evaluate_test_suite(
+                problem=problem,
+                reference_solution=reference_solution,
+                mutants=mutants,
+                strategies=strategies,
+                test_count=test_count,
+                seed=seed,
+            )
+        payload = {
+            "problem_id": problem.problem_id,
+            "formal_schema": problem.formal_schema,
+            "constraints": problem.constraints,
+            "reference_solution": reference_solution,
+            "mutants": [m.model_dump() for m in mutants],
+            "strategies": [s.model_dump() for s in strategies],
+            "test_count": test_count,
+            "seed": seed,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
+                resp = await client.post(
+                    f"{self.cfg.validation_engine_url.rstrip('/')}/api/v1/evaluate-suite",
+                    json=payload,
+                )
+                resp.raise_for_status()
+                return MutationReport.model_validate(resp.json())
+        except Exception as exc:
+            raise ServiceUnavailableError(
+                StructuredError(
+                    code="VALIDATION_ENGINE_UNAVAILABLE",
+                    message=f"Validation engine unavailable for mutation evaluation: {exc}",
+                    service="validation-engine",
+                    retryable=True,
+                )
+            ) from exc

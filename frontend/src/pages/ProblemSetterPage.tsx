@@ -1,0 +1,302 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Download,
+  Loader2,
+  Play,
+  Plus,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import { api } from '../services/api';
+import type { MutantInput, ValidationSession } from '../types/contracts';
+import { EmptyState, formatCategory, SimulatedBadge, Surface } from '../components/Badges';
+
+export function ProblemSetterPage() {
+  const queryClient = useQueryClient();
+  const { data: problems = [] } = useQuery({
+    queryKey: ['problems'],
+    queryFn: api.getProblems,
+  });
+
+  const [problemId, setProblemId] = useState('');
+  const [mutants, setMutants] = useState<MutantInput[]>([]);
+  const [testCount, setTestCount] = useState(25);
+  const [seed, setSeed] = useState(42);
+  const [session, setSession] = useState<ValidationSession | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!problemId && problems.length > 0) {
+      setProblemId(problems[0].problem_id);
+      setMutants(problems[0].extra_mutants || []);
+    }
+  }, [problems, problemId]);
+
+  const handleSelectProblem = (id: string) => {
+    setProblemId(id);
+    const next = problems.find((p) => p.problem_id === id);
+    setMutants(next?.extra_mutants || []);
+    setSession(null);
+    setErrorMsg(null);
+  };
+
+  const evaluateMutation = useMutation({
+    mutationFn: () =>
+      api.evaluateTestSuite({
+        problem_id: problemId,
+        mutants,
+        test_count: testCount,
+        seed,
+        ai_analysis_enabled: true,
+      }),
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      setSession(res);
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+    },
+    onError: (err: Error) => setErrorMsg(err.message),
+  });
+
+  const addCustomMutant = () => {
+    const id = `m_custom_${mutants.length + 1}`;
+    setMutants([
+      ...mutants,
+      {
+        mutant_id: id,
+        name: `Custom Mutant #${mutants.length + 1}`,
+        category: 'unclassified_failure',
+        source_code: '#include <iostream>\nusing namespace std;\nint main(){cout<<0<<\'\\n\';return 0;}',
+      },
+    ]);
+  };
+
+  const report = session?.mutation_report;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Controls */}
+        <Surface className="p-4 lg:col-span-5">
+          <h2 className="text-sm font-semibold text-ink">Test-Suite Evaluation Setup</h2>
+          <p className="mt-1 text-xs text-ink-muted">
+            Select a benchmark problem and evaluate generated adversarial tests against known incorrect solutions.
+          </p>
+
+          <label className="mt-4 block text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
+            Problem
+            <select
+              value={problemId}
+              onChange={(e) => handleSelectProblem(e.target.value)}
+              className="mt-1 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink"
+            >
+              {problems.map((p) => (
+                <option key={p.problem_id} value={p.problem_id}>
+                  {p.title} ({p.problem_id})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <label className="text-[11px] text-ink-muted">
+              Test Budget
+              <input
+                type="number"
+                min={5}
+                max={100}
+                value={testCount}
+                onChange={(e) => setTestCount(Number(e.target.value) || 25)}
+                className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
+              />
+            </label>
+            <label className="text-[11px] text-ink-muted">
+              Random Seed
+              <input
+                type="number"
+                min={0}
+                value={seed}
+                onChange={(e) => setSeed(Number(e.target.value) || 0)}
+                className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
+              />
+            </label>
+          </div>
+
+          <button
+            type="button"
+            disabled={evaluateMutation.isPending || mutants.length === 0}
+            onClick={() => evaluateMutation.mutate()}
+            className="ui-btn mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-engine/60 bg-engine px-4 py-2 text-xs font-semibold text-canvas hover:bg-engine/90 disabled:opacity-50"
+          >
+            {evaluateMutation.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" />
+            )}
+            Evaluate Test Suite Against {mutants.length} Mutants
+          </button>
+
+          {errorMsg && (
+            <div className="mt-3 flex items-center gap-2 rounded-md border border-fail/40 bg-fail/10 px-3 py-2 text-xs text-fail">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </Surface>
+
+        {/* Mutant list */}
+        <Surface className="p-4 lg:col-span-7">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-ink">Registered Mutants ({mutants.length})</h2>
+            <button
+              type="button"
+              onClick={addCustomMutant}
+              className="ui-btn inline-flex items-center gap-1 rounded border border-border-strong bg-elevated px-2.5 py-1 text-xs text-ink hover:bg-border"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Mutant
+            </button>
+          </div>
+
+          <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+            {mutants.map((m, idx) => (
+              <div key={m.mutant_id} className="rounded-md border border-border bg-elevated/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-ink">{m.name}</div>
+                    <div className="font-mono text-[10px] text-ink-subtle">
+                      {m.mutant_id} · {formatCategory(m.category)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${m.name}`}
+                    onClick={() => setMutants(mutants.filter((_, i) => i !== idx))}
+                    className="rounded p-1 text-ink-subtle hover:bg-fail/10 hover:text-fail"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <textarea
+                  value={m.source_code}
+                  onChange={(e) => {
+                    const next = [...mutants];
+                    next[idx] = { ...next[idx], source_code: e.target.value };
+                    setMutants(next);
+                  }}
+                  rows={2}
+                  className="mt-2 w-full rounded border border-border bg-canvas px-2 py-1 font-mono text-[11px] text-ink-muted focus:border-engine focus:outline-none"
+                />
+              </div>
+            ))}
+          </div>
+        </Surface>
+      </div>
+
+      {/* Results & Matrix */}
+      {!report ? (
+        <EmptyState
+          icon={<ShieldAlert className="h-8 w-8" />}
+          title="No mutation evaluation run yet"
+          description="Click Evaluate Test Suite to compute detection rate and inspect the test-to-mutant matrix."
+        />
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-ink">Mutation Detection Results</span>
+              <SimulatedBadge isSimulated={report.is_simulated} />
+            </div>
+            <div className="flex items-center gap-2">
+              {(['json', 'txt', 'md'] as const).map((fmt) => (
+                <a
+                  key={fmt}
+                  href={api.exportUrl(session.session_id, fmt)}
+                  className="ui-btn inline-flex items-center gap-1 rounded border border-border-strong bg-elevated px-2.5 py-1 text-[11px] font-medium uppercase text-ink hover:bg-border"
+                >
+                  <Download className="h-3 w-3" /> {fmt}
+                </a>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {[
+              { label: 'Detection Rate', value: `${report.mutation_detection_rate}%`, tone: 'text-engine' },
+              { label: 'Detected', value: report.detected_mutants, tone: 'text-pass' },
+              { label: 'Surviving', value: report.surviving_mutants, tone: report.surviving_mutants > 0 ? 'text-fail' : 'text-ink' },
+              { label: 'Executable', value: report.executable_mutants, tone: 'text-ink' },
+              { label: 'Compile Invalid', value: report.compilation_invalid_mutants, tone: 'text-warn' },
+            ].map((k) => (
+              <Surface key={k.label} className="p-3">
+                <div className="text-[11px] text-ink-muted">{k.label}</div>
+                <div className={`tabular-nums mt-1 font-mono text-xl font-semibold ${k.tone}`}>{k.value}</div>
+              </Surface>
+            ))}
+          </div>
+
+          {/* Test-to-Mutant Matrix */}
+          <Surface className="p-4">
+            <h3 className="mb-3 text-sm font-semibold text-ink">Test-to-Mutant Detection Matrix</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-[11px] uppercase tracking-wider text-ink-subtle">
+                    <th className="py-2 pr-3">Test Case</th>
+                    <th className="py-2 pr-3">Strategy</th>
+                    {report.mutants.map((m) => (
+                      <th key={m.mutant_id} className="px-2 py-2 text-center" title={m.name}>
+                        <div className="font-mono text-[10px] text-ink-muted">{m.mutant_id}</div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {report.matrix.map((row) => (
+                    <tr key={row.test_id} className="hover:bg-elevated/40">
+                      <td className="py-2 pr-3 font-mono text-[11px] text-engine">{row.test_id}</td>
+                      <td className="py-2 pr-3 text-[11px] text-ink-muted">{row.strategy_id}</td>
+                      {report.mutants.map((m) => {
+                        const cell = row.cells[m.mutant_id];
+                        return (
+                          <td key={m.mutant_id} className="px-2 py-2 text-center">
+                            {cell === 'detected' ? (
+                              <span
+                                title="Mutant killed by this test"
+                                className="inline-block rounded border border-fail/40 bg-fail/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-fail"
+                              >
+                                KILLED
+                              </span>
+                            ) : cell === 'not_executed' ? (
+                              <span
+                                title="Compilation invalid — not executed"
+                                className="inline-block rounded border border-warn/40 bg-warn/10 px-2 py-0.5 font-mono text-[10px] text-warn"
+                              >
+                                N/A
+                              </span>
+                            ) : (
+                              <span
+                                title="No discrepancy detected"
+                                className="inline-block rounded border border-border bg-elevated px-2 py-0.5 font-mono text-[10px] text-ink-subtle"
+                              >
+                                PASS
+                              </span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {report.diagnostics && (
+              <p className="mt-3 text-[11px] text-ink-subtle">{report.diagnostics}</p>
+            )}
+          </Surface>
+        </div>
+      )}
+    </div>
+  );
+}

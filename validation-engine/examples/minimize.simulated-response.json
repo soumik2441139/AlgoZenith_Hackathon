@@ -1,0 +1,170 @@
+{
+  "schema_version": "1",
+  "problem": {
+    "id": "maximum-element",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 1,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -100,
+        "max": 100,
+        "order": "any",
+        "distinct": false
+      }
+    ],
+    "min_cases": 1,
+    "max_cases": 1,
+    "counted": false,
+    "comparator": "tokens"
+  },
+  "candidate_id": "maximum-element-candidate",
+  "verdict": "verified_failure",
+  "complete": true,
+  "planned_cases": 1,
+  "replay": {
+    "engine_version": "1.0.0",
+    "problem_id": "maximum-element",
+    "problem_version": "1",
+    "reference_id": "maximum-element-reference",
+    "reference_source_sha256": "ede38f5df0bf4f1a79e4a1979ba35262369c5cfc3ce8b2ad6394ce691e56e732",
+    "submission_source_sha256": {
+      "maximum-element-candidate": "65ac4a8853d167bb717bbc83235886df3ba920765ffb1d22c843799ecf5fc85d"
+    },
+    "seed": 42,
+    "requested_strategies": [
+      {
+        "id": "all_negative",
+        "priority": 20
+      },
+      {
+        "id": "random",
+        "priority": 1
+      }
+    ],
+    "requested_count": 2,
+    "runner": "simulated-example",
+    "case_order": [
+      "case-1e48aec781827dc5"
+    ],
+    "limits": {
+      "wall_seconds": 60.0,
+      "compile_seconds": 15.0,
+      "run_seconds": 4.0,
+      "reduction_seconds": 12.0,
+      "reduction_attempts": 16
+    }
+  },
+  "cases": [
+    {
+      "case": {
+        "id": "case-1e48aec781827dc5",
+        "stdin": "4\n-5 -8 -6 -20\n",
+        "strategy": "provided"
+      },
+      "outcome": "wrong_answer",
+      "reference": {
+        "status": "ok",
+        "stdout": "-5\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "candidate": {
+        "status": "ok",
+        "stdout": "0\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "description": "Expected '-5\\n' from the reference. The candidate printed '0\\n'."
+    }
+  ],
+  "reference_compile": {
+    "status": "ok",
+    "stdout": "",
+    "stderr": "",
+    "duration_ms": 0,
+    "exit_code": null
+  },
+  "candidate_compile": {
+    "status": "ok",
+    "stdout": "",
+    "stderr": "",
+    "duration_ms": 0,
+    "exit_code": null
+  },
+  "counterexample": {
+    "original": {
+      "case": {
+        "id": "case-1e48aec781827dc5",
+        "stdin": "4\n-5 -8 -6 -20\n",
+        "strategy": "provided"
+      },
+      "outcome": "wrong_answer",
+      "reference": {
+        "status": "ok",
+        "stdout": "-5\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "candidate": {
+        "status": "ok",
+        "stdout": "0\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "description": "Expected '-5\\n' from the reference. The candidate printed '0\\n'."
+    },
+    "reduced": {
+      "case": {
+        "id": "case-cf1f2f9e36e5c80e",
+        "stdin": "1\n-1\n",
+        "strategy": "reduction"
+      },
+      "outcome": "wrong_answer",
+      "reference": {
+        "status": "ok",
+        "stdout": "-1\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "candidate": {
+        "status": "ok",
+        "stdout": "0\n",
+        "stderr": "",
+        "duration_ms": 0,
+        "exit_code": null
+      },
+      "description": "Expected '-1\\n' from the reference. The candidate printed '0\\n'."
+    },
+    "original_complexity": [
+      1,
+      4,
+      43,
+      0
+    ],
+    "reduced_complexity": [
+      1,
+      1,
+      2,
+      0
+    ],
+    "attempts": 4,
+    "duration_ms": 0,
+    "completed": true,
+    "stop_reason": "search_exhausted"
+  },
+  "warnings": [],
+  "error": null
+}

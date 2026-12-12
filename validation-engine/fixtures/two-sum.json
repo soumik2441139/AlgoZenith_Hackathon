@@ -1,0 +1,108 @@
+{
+  "id": "two-sum",
+  "statement": "Read n, a target, and then n integers in arbitrary order. Print YES if two distinct indices sum to the target and NO otherwise.",
+  "problem": {
+    "id": "two-sum",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 2,
+        "max": 12
+      },
+      {
+        "kind": "int",
+        "name": "target",
+        "min": 0,
+        "max": 24
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": 0,
+        "max": 12
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "unsorted",
+      "priority": 20
+    },
+    {
+      "id": "all_equal",
+      "priority": 10
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "reference": {
+    "id": "two-sum-reference",
+    "language": "cpp17",
+    "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    for (int i = 0; i < n; ++i) {\n        for (int j = i + 1; j < n; ++j) {\n            if (values[i] + values[j] == target) {\n                std::cout << \"YES\\n\";\n                return 0;\n            }\n        }\n    }\n    std::cout << \"NO\\n\";\n}\n"
+  },
+  "candidate": {
+    "id": "two-sum-candidate",
+    "language": "cpp17",
+    "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    int left = 0, right = n - 1;\n    while (left < right) {\n        int sum = values[left] + values[right];\n        if (sum == target) {\n            std::cout << \"YES\\n\";\n            return 0;\n        }\n        if (sum < target) ++left;\n        else --right;\n    }\n    std::cout << \"NO\\n\";\n}\n"
+  },
+  "failure_categories": [
+    "invalid_sortedness_assumptions"
+  ],
+  "samples": [
+    {
+      "stdin": "5 10\n1 2 3 4 6\n",
+      "expected_stdout": "YES\n",
+      "candidate_stdout": "YES\n"
+    },
+    {
+      "stdin": "3 4\n0 1 2\n",
+      "expected_stdout": "NO\n",
+      "candidate_stdout": "NO\n"
+    }
+  ],
+  "counterexamples": [
+    {
+      "stdin": "3 3\n9 1 2\n",
+      "expected_stdout": "YES\n",
+      "candidate_stdout": "NO\n"
+    }
+  ],
+  "additional_mutants": [
+    {
+      "category": "incorrect_greedy_assumptions",
+      "submission": {
+        "id": "two-sum-two-largest",
+        "language": "cpp17",
+        "source": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    std::sort(values.begin(), values.end());\n    std::cout << (values[n - 1] + values[n - 2] == target ? \"YES\\n\" : \"NO\\n\");\n}\n"
+      },
+      "counterexamples": [
+        {
+          "stdin": "3 3\n9 1 2\n",
+          "expected_stdout": "YES\n",
+          "candidate_stdout": "NO\n"
+        }
+      ]
+    },
+    {
+      "category": "mishandling_duplicates",
+      "submission": {
+        "id": "two-sum-distinct-values",
+        "language": "cpp17",
+        "source": "#include <iostream>\n#include <set>\n\nint main() {\n    int n, target;\n    std::cin >> n >> target;\n    std::set<int> unique_values;\n    for (int i = 0, value; i < n; ++i) {\n        std::cin >> value;\n        unique_values.insert(value);\n    }\n    for (int value : unique_values) {\n        int complement = target - value;\n        if (value != complement && unique_values.count(complement)) {\n            std::cout << \"YES\\n\";\n            return 0;\n        }\n    }\n    std::cout << \"NO\\n\";\n}\n"
+      },
+      "counterexamples": [
+        {
+          "stdin": "2 8\n4 4\n",
+          "expected_stdout": "YES\n",
+          "candidate_stdout": "NO\n"
+        }
+      ]
+    }
+  ]
+}

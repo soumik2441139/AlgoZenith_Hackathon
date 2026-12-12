@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.prod.example
 
 # Dependencies & builds
 node_modules/
@@ -12,6 +13,12 @@ build/
 venv/
 __pycache__/
 *.pyc
+*.db
+*.sqlite3
+.pytest_cache/
+e2e-screenshots/
+test-results/
+playwright-report/
 
 # OS / Editor noise
 .DS_Store

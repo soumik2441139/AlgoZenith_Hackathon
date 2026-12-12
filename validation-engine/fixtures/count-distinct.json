@@ -1,0 +1,71 @@
+{
+  "id": "count-distinct",
+  "statement": "Read n and then n integers in arbitrary order. Print the number of distinct values. The empty array has zero distinct values.",
+  "problem": {
+    "id": "count-distinct",
+    "version": "1",
+    "fields": [
+      {
+        "kind": "int",
+        "name": "n",
+        "min": 0,
+        "max": 16
+      },
+      {
+        "kind": "array",
+        "name": "values",
+        "length_from": "n",
+        "min": -10,
+        "max": 10
+      }
+    ],
+    "comparator": "tokens"
+  },
+  "strategies": [
+    {
+      "id": "all_equal",
+      "priority": 20
+    },
+    {
+      "id": "random",
+      "priority": 1
+    }
+  ],
+  "reference": {
+    "id": "count-distinct-reference",
+    "language": "cpp17",
+    "source": "#include <iostream>\n#include <set>\n\nint main() {\n    int n;\n    std::cin >> n;\n    std::set<int> distinct;\n    for (int i = 0, value; i < n; ++i) {\n        std::cin >> value;\n        distinct.insert(value);\n    }\n    std::cout << distinct.size() << '\\n';\n}\n"
+  },
+  "candidate": {
+    "id": "count-distinct-candidate",
+    "language": "cpp17",
+    "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n;\n    std::cin >> n;\n    std::vector<int> values(n);\n    for (int& value : values) std::cin >> value;\n    std::cout << values.size() << '\\n';\n}\n"
+  },
+  "failure_categories": [
+    "mishandling_duplicates"
+  ],
+  "samples": [
+    {
+      "stdin": "4\n-4 0 3 1\n",
+      "expected_stdout": "4\n",
+      "candidate_stdout": "4\n"
+    },
+    {
+      "stdin": "0\n",
+      "expected_stdout": "0\n",
+      "candidate_stdout": "0\n"
+    }
+  ],
+  "counterexamples": [
+    {
+      "stdin": "4\n5 5 5 5\n",
+      "expected_stdout": "1\n",
+      "candidate_stdout": "4\n"
+    },
+    {
+      "stdin": "5\n2 -1 2 -1 2\n",
+      "expected_stdout": "2\n",
+      "candidate_stdout": "5\n"
+    }
+  ]
+}

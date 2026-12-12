@@ -1,0 +1,473 @@
+[
+  {
+    "problem_id": "max-element-negative",
+    "title": "Maximum Element in Array",
+    "difficulty": "Easy",
+    "category": "incorrect_initialization",
+    "statement": "Given an array A of N integers (which may be negative, zero, or positive), output the maximum value present in A.",
+    "input_format": "Line 1: integer N (1 <= N <= 10^5). Line 2: N space-separated integers A[i] (-10^9 <= A[i] <= 10^9).",
+    "output_format": "A single integer representing max(A[0..N-1]).",
+    "constraints": [
+      "1 <= N <= 100000",
+      "-10^9 <= A[i] <= 10^9",
+      "Time limit: 1000 ms"
+    ],
+    "formal_schema": {
+      "type": "int_array",
+      "n_min": 1,
+      "n_max": 100000,
+      "val_min": -1000000000,
+      "val_max": 1000000000
+    },
+    "sample_cases": [
+      {
+        "input": "5\n1 4 2 9 3",
+        "output": "9",
+        "explanation": "All values are positive; 9 is the largest."
+      },
+      {
+        "input": "4\n-2 0 5 -1",
+        "output": "5",
+        "explanation": "Contains negative numbers, but 5 is positive and masks a 0-initialization bug."
+      }
+    ],
+    "reference_solution": "#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    long long mx;\n    cin >> mx;\n    for (int i = 1; i < n; ++i) {\n        long long x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int mx = 0; // BUG: fails when all elements are negative\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}\n",
+    "known_counterexamples": [
+      {
+        "original_input": "5\n-142 -58 -91 -12 -305",
+        "reduced_input": "1\n-1",
+        "expected_output": "-1",
+        "actual_output": "0",
+        "original_complexity": 22,
+        "reduced_complexity": 4,
+        "reduction_attempts": 7,
+        "strategy_id": "all-negative-values",
+        "description": "All elements strictly negative expose zero-initialization bug."
+      }
+    ],
+    "extra_mutants": [
+      {
+        "mutant_id": "m_init_zero",
+        "name": "Zero Initializer (mx = 0)",
+        "category": "incorrect_initialization",
+        "source_code": "#include <iostream>\nusing namespace std;\nint main(){int n,x,mx=0;cin>>n;for(int i=0;i<n;i++){cin>>x;if(x>mx)mx=x;}cout<<mx<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_skip_last",
+        "name": "Off-by-One Loop (i < n-1)",
+        "category": "off_by_one_error",
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;cin>>n;vector<int>a(n);for(int&x:a)cin>>x;int mx=a[0];for(int i=1;i<n-1;i++)if(a[i]>mx)mx=a[i];cout<<mx<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_init_neg100",
+        "name": "Magic Sentinel (-100)",
+        "category": "incorrect_initialization",
+        "source_code": "#include <iostream>\nusing namespace std;\nint main(){int n,x,mx=-100;cin>>n;for(int i=0;i<n;i++){cin>>x;if(x>mx)mx=x;}cout<<mx<<'\\n';}"
+      }
+    ],
+    "default_strategies": [
+      {
+        "strategy_id": "all-negative-values",
+        "name": "All-Negative Domain",
+        "description": "Generate arrays where every element is strictly below zero to expose sentinel initialization bugs.",
+        "priority": 1,
+        "target_category": "incorrect_initialization"
+      },
+      {
+        "strategy_id": "boundary-extrema",
+        "name": "Constraint Extrema",
+        "description": "Include -10^9 and +10^9 at first and last indices to test boundaries and off-by-one loops.",
+        "priority": 2,
+        "target_category": "off_by_one_error"
+      },
+      {
+        "strategy_id": "single-element",
+        "name": "Single-Element Base Case",
+        "description": "Test N = 1 with negative, zero, and positive values.",
+        "priority": 3,
+        "target_category": "missing_edge_cases"
+      }
+    ],
+    "hints": [
+      "What value does your accumulator hold before reading the very first element of the array?",
+      "Consider an input where every single element in the array is strictly less than 0.",
+      "Initialize your maximum variable from the first input element (or the true lower bound) rather than 0."
+    ]
+  },
+  {
+    "problem_id": "array-sum-overflow",
+    "title": "Total Array Sum",
+    "difficulty": "Easy",
+    "category": "integer_overflow",
+    "statement": "Given an array A of N integers, compute and print the exact sum of all elements in A.",
+    "input_format": "Line 1: integer N (1 <= N <= 10^5). Line 2: N space-separated integers A[i] (-10^9 <= A[i] <= 10^9).",
+    "output_format": "A single 64-bit integer equal to sum(A[0..N-1]).",
+    "constraints": [
+      "1 <= N <= 100000",
+      "-10^9 <= A[i] <= 10^9",
+      "Time limit: 1000 ms"
+    ],
+    "formal_schema": {
+      "type": "int_array",
+      "n_min": 1,
+      "n_max": 100000,
+      "val_min": -1000000000,
+      "val_max": 1000000000
+    },
+    "sample_cases": [
+      {
+        "input": "4\n10 20 30 40",
+        "output": "100",
+        "explanation": "Small positive values fit easily inside a 32-bit signed integer."
+      },
+      {
+        "input": "3\n-5 15 -2",
+        "output": "8",
+        "explanation": "Mixed small values do not trigger overflow."
+      }
+    ],
+    "reference_solution": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    long long sum = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int sum = 0; // BUG: 32-bit signed integer overflows past ~2.14e9\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}\n",
+    "known_counterexamples": [
+      {
+        "original_input": "5\n1000000000 1000000000 1000000000 500000000 100000000",
+        "reduced_input": "3\n1000000000 1000000000 200000000",
+        "expected_output": "2200000000",
+        "actual_output": "-2094967296",
+        "original_complexity": 56,
+        "reduced_complexity": 34,
+        "reduction_attempts": 9,
+        "strategy_id": "overflow-stress",
+        "description": "Sum exceeds 2^31 - 1 and wraps around in 32-bit signed int."
+      }
+    ],
+    "extra_mutants": [
+      {
+        "mutant_id": "m_int32_sum",
+        "name": "32-bit Signed Accumulator",
+        "category": "integer_overflow",
+        "source_code": "#include <iostream>\nusing namespace std;\nint main(){int n,x,s=0;cin>>n;for(int i=0;i<n;i++){cin>>x;s+=x;}cout<<s<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_skip_first",
+        "name": "Skips First Element",
+        "category": "off_by_one_error",
+        "source_code": "#include <iostream>\nusing namespace std;\nint main(){int n;long long x,s=0;cin>>n;for(int i=0;i<n;i++){cin>>x;if(i>0)s+=x;}cout<<s<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_abs_sum",
+        "name": "Sums Absolute Values",
+        "category": "incorrect_initialization",
+        "source_code": "#include <iostream>\n#include <cmath>\nusing namespace std;\nint main(){int n;long long x,s=0;cin>>n;for(int i=0;i<n;i++){cin>>x;s+=llabs(x);}cout<<s<<'\\n';}"
+      }
+    ],
+    "default_strategies": [
+      {
+        "strategy_id": "overflow-stress",
+        "name": "64-bit Overflow Stress",
+        "description": "Construct large positive and negative arrays whose total exceeds 2^31 - 1.",
+        "priority": 1,
+        "target_category": "integer_overflow"
+      },
+      {
+        "strategy_id": "negative-balance",
+        "name": "Negative Cancellation",
+        "description": "Mix large negatives and positives where intermediate prefix sums overflow even if final sum fits.",
+        "priority": 2,
+        "target_category": "integer_overflow"
+      },
+      {
+        "strategy_id": "boundary-extrema",
+        "name": "Small Boundary Cases",
+        "description": "Single element and zero-valued arrays.",
+        "priority": 3,
+        "target_category": "missing_edge_cases"
+      }
+    ],
+    "hints": [
+      "Calculate the maximum possible value of N * max(A[i]) from the stated constraints.",
+      "Does your accumulator data type have enough range to store sums larger than 2,147,483,647?",
+      "Switch the running sum (and read type if needed) to 64-bit signed integer (`long long`)."
+    ]
+  },
+  {
+    "problem_id": "two-sum-unsorted",
+    "title": "Two Sum Existence",
+    "difficulty": "Medium",
+    "category": "invalid_sortedness_assumption",
+    "statement": "Given an unsorted array A of N integers and a target T, output YES if there exist two distinct indices i < j such that A[i] + A[j] == T, otherwise output NO.",
+    "input_format": "Line 1: integers N T (2 <= N <= 10^5, -10^9 <= T <= 10^9). Line 2: N space-separated integers A[i] (-10^9 <= A[i] <= 10^9).",
+    "output_format": "YES or NO.",
+    "constraints": [
+      "2 <= N <= 100000",
+      "-10^9 <= A[i], T <= 10^9",
+      "Array A is NOT guaranteed to be sorted",
+      "Time limit: 1000 ms"
+    ],
+    "formal_schema": {
+      "type": "int_array_with_target",
+      "n_min": 2,
+      "n_max": 100000,
+      "val_min": -1000000000,
+      "val_max": 1000000000
+    },
+    "sample_cases": [
+      {
+        "input": "4 9\n2 7 11 15",
+        "output": "YES",
+        "explanation": "2 + 7 = 9. Note that this sample happens to be sorted!"
+      },
+      {
+        "input": "3 6\n1 2 4",
+        "output": "YES",
+        "explanation": "2 + 4 = 6. Also happens to be sorted."
+      }
+    ],
+    "reference_solution": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    unordered_set<long long> seen;\n    bool found = false;\n    for (int i = 0; i < n; ++i) {\n        long long x;\n        cin >> x;\n        if (seen.count(t - x)) found = true;\n        seen.insert(x);\n    }\n    cout << (found ? \"YES\" : \"NO\") << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    // BUG: applies two-pointers without sorting the input array\n    int l = 0, r = n - 1;\n    while (l < r) {\n        long long s = a[l] + a[r];\n        if (s == t) { cout << \"YES\\n\"; return 0; }\n        if (s < t) l++;\n        else r--;\n    }\n    cout << \"NO\\n\";\n    return 0;\n}\n",
+    "known_counterexamples": [
+      {
+        "original_input": "6 10\n15 8 1 9 20 3",
+        "reduced_input": "3 10\n15 2 8",
+        "expected_output": "YES",
+        "actual_output": "NO",
+        "original_complexity": 24,
+        "reduced_complexity": 13,
+        "reduction_attempts": 11,
+        "strategy_id": "unsorted-permutation",
+        "description": "Unsorted input breaks the monotonicity assumption of two-pointers."
+      }
+    ],
+    "extra_mutants": [
+      {
+        "mutant_id": "m_two_ptr_unsorted",
+        "name": "Two-Pointers Without Sorting",
+        "category": "invalid_sortedness_assumption",
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long t;cin>>n>>t;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1;while(l<r){long long s=a[l]+a[r];if(s==t){cout<<\"YES\\n\";return 0;}if(s<t)l++;else r--;}cout<<\"NO\\n\";}"
+      },
+      {
+        "mutant_id": "m_reuse_self",
+        "name": "Reuses Same Index (i == j)",
+        "category": "duplicate_handling",
+        "source_code": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\nint main(){int n;long long t;cin>>n>>t;unordered_set<long long>s;bool ok=false;for(int i=0;i<n;i++){long long x;cin>>x;s.insert(x);if(s.count(t-x))ok=true;}cout<<(ok?\"YES\":\"NO\")<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_no_neg",
+        "name": "Ignores Negative Complements",
+        "category": "missing_edge_cases",
+        "source_code": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\nint main(){int n;long long t;cin>>n>>t;unordered_set<long long>s;bool ok=false;for(int i=0;i<n;i++){long long x;cin>>x;if(x>=0&&s.count(t-x))ok=true;s.insert(x);}cout<<(ok?\"YES\":\"NO\")<<'\\n';}"
+      }
+    ],
+    "default_strategies": [
+      {
+        "strategy_id": "unsorted-permutation",
+        "name": "Unsorted Permutations",
+        "description": "Shuffle valid pairs into non-monotonic orders to break unsorted two-pointer assumptions.",
+        "priority": 1,
+        "target_category": "invalid_sortedness_assumption"
+      },
+      {
+        "strategy_id": "self-pair-trap",
+        "name": "Half-Target Duplicate Trap",
+        "description": "Provide a single element equal to T/2 to expose implementations that reuse index i == j.",
+        "priority": 2,
+        "target_category": "duplicate_handling"
+      },
+      {
+        "strategy_id": "negative-complements",
+        "name": "Negative Complement Pairs",
+        "description": "Generate targets formed by negative values.",
+        "priority": 3,
+        "target_category": "missing_edge_cases"
+      }
+    ],
+    "hints": [
+      "What precondition must hold for moving `l++` or `r--` to never discard a valid pair?",
+      "Check the problem constraints: does the input guarantee that array A is sorted?",
+      "Either sort the array before two-pointers or track previously seen elements in a hash set."
+    ]
+  },
+  {
+    "problem_id": "binary-search-boundary",
+    "title": "Binary Search First Occurrence",
+    "difficulty": "Medium",
+    "category": "binary_search_boundary_error",
+    "statement": "Given a sorted non-decreasing array A of N integers and a target K, output the 0-based index of the FIRST occurrence of K in A, or -1 if K is not present.",
+    "input_format": "Line 1: integers N K (1 <= N <= 10^5). Line 2: N sorted non-decreasing integers A[i].",
+    "output_format": "0-based index of the first occurrence of K, or -1.",
+    "constraints": [
+      "1 <= N <= 100000",
+      "-10^9 <= A[i], K <= 10^9",
+      "A[0] <= A[1] <= ... <= A[N-1]",
+      "Time limit: 1000 ms"
+    ],
+    "formal_schema": {
+      "type": "sorted_int_array_with_target",
+      "n_min": 1,
+      "n_max": 100000,
+      "val_min": -1000000000,
+      "val_max": 1000000000
+    },
+    "sample_cases": [
+      {
+        "input": "5 3\n1 2 3 4 5",
+        "output": "2",
+        "explanation": "Distinct elements; 3 is at index 2."
+      },
+      {
+        "input": "4 10\n1 2 3 4",
+        "output": "-1",
+        "explanation": "Target is absent."
+      }
+    ],
+    "reference_solution": "#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    auto it = lower_bound(a.begin(), a.end(), k);\n    if (it != a.end() && *it == k) cout << (it - a.begin()) << '\\n';\n    else cout << -1 << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    int l = 0, r = n - 1;\n    while (l <= r) {\n        int m = l + (r - l) / 2;\n        if (a[m] == k) { cout << m << '\\n'; return 0; } // BUG: returns arbitrary occurrence, not first\n        if (a[m] < k) l = m + 1;\n        else r = m - 1;\n    }\n    cout << -1 << '\\n';\n    return 0;\n}\n",
+    "known_counterexamples": [
+      {
+        "original_input": "7 5\n1 3 5 5 5 7 9",
+        "reduced_input": "3 5\n5 5 5",
+        "expected_output": "0",
+        "actual_output": "1",
+        "original_complexity": 20,
+        "reduced_complexity": 9,
+        "reduction_attempts": 8,
+        "strategy_id": "duplicate-cluster",
+        "description": "Duplicate targets expose early return instead of lower-bound narrowing."
+      }
+    ],
+    "extra_mutants": [
+      {
+        "mutant_id": "m_any_occurrence",
+        "name": "Returns Any Matching Index",
+        "category": "binary_search_boundary_error",
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1;while(l<=r){int m=(l+r)/2;if(a[m]==k){cout<<m<<'\\n';return 0;}if(a[m]<k)l=m+1;else r=m-1;}cout<<-1<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_miss_last",
+        "name": "Exclusive Upper Bound (l < r)",
+        "category": "off_by_one_error",
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1;while(l<r){int m=(l+r)/2;if(a[m]<k)l=m+1;else r=m;}cout<<(a[l]==k?l:-1)<<'\\n';}"
+      }
+    ],
+    "default_strategies": [
+      {
+        "strategy_id": "duplicate-cluster",
+        "name": "Duplicate Runs",
+        "description": "Generate sorted arrays with repeated target values to test lower-bound narrowing.",
+        "priority": 1,
+        "target_category": "binary_search_boundary_error"
+      },
+      {
+        "strategy_id": "edge-indices",
+        "name": "First & Last Index Targets",
+        "description": "Place target exclusively at index 0 or index N-1.",
+        "priority": 2,
+        "target_category": "off_by_one_error"
+      },
+      {
+        "strategy_id": "single-element",
+        "name": "Single-Element Array",
+        "description": "Test N = 1 matching and non-matching cases.",
+        "priority": 3,
+        "target_category": "missing_edge_cases"
+      }
+    ],
+    "hints": [
+      "When `a[m] == k`, is index `m` guaranteed to be the smallest index holding `k`?",
+      "Test what your loop returns when the array contains multiple consecutive copies of `k`.",
+      "Record `ans = m` and continue searching the left half (`r = m - 1`) to find the first occurrence."
+    ]
+  },
+  {
+    "problem_id": "subarray-duplicates",
+    "title": "Count Subarrays with Sum K",
+    "difficulty": "Medium",
+    "category": "duplicate_handling",
+    "statement": "Given an array A of N integers (which may include zeros and negative numbers) and an integer K, count the number of contiguous subarrays whose sum equals K.",
+    "input_format": "Line 1: integers N K (1 <= N <= 10^5). Line 2: N space-separated integers A[i] (-10^4 <= A[i] <= 10^4).",
+    "output_format": "A single 64-bit integer count of contiguous subarrays summing to K.",
+    "constraints": [
+      "1 <= N <= 100000",
+      "-10^4 <= A[i] <= 10^4",
+      "Elements may be zero or negative",
+      "Time limit: 1000 ms"
+    ],
+    "formal_schema": {
+      "type": "int_array_with_target",
+      "n_min": 1,
+      "n_max": 100000,
+      "val_min": -10000,
+      "val_max": 10000
+    },
+    "sample_cases": [
+      {
+        "input": "3 2\n1 1 1",
+        "output": "2",
+        "explanation": "Subarrays [0..1] and [1..2] sum to 2."
+      },
+      {
+        "input": "3 3\n1 2 3",
+        "output": "2",
+        "explanation": "Subarrays [0..1] and [2..2] sum to 3."
+      }
+    ],
+    "reference_solution": "#include <iostream>\n#include <unordered_map>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    unordered_map<long long, long long> freq;\n    freq[0] = 1;\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (freq.count(prefix - k)) ans += freq[prefix - k];\n        freq[prefix]++;\n    }\n    cout << ans << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    // BUG: uses a set instead of a frequency map, ignoring duplicate prefix sums\n    unordered_set<long long> seen;\n    seen.insert(0);\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (seen.count(prefix - k)) ans++;\n        seen.insert(prefix);\n    }\n    cout << ans << '\\n';\n    return 0;\n}\n",
+    "known_counterexamples": [
+      {
+        "original_input": "5 0\n0 0 0 1 -1",
+        "reduced_input": "2 0\n0 0",
+        "expected_output": "3",
+        "actual_output": "2",
+        "original_complexity": 16,
+        "reduced_complexity": 8,
+        "reduction_attempts": 10,
+        "strategy_id": "zero-duplicate-prefix",
+        "description": "Repeated prefix sums (caused by zeros) are undercounted by a set."
+      }
+    ],
+    "extra_mutants": [
+      {
+        "mutant_id": "m_set_instead_of_map",
+        "name": "Set Instead of Frequency Map",
+        "category": "duplicate_handling",
+        "source_code": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;unordered_set<long long>s;s.insert(0);long long p=0,ans=0;for(int i=0;i<n;i++){long long x;cin>>x;p+=x;if(s.count(p-k))ans++;s.insert(p);}cout<<ans<<'\\n';}"
+      },
+      {
+        "mutant_id": "m_missing_empty_prefix",
+        "name": "Forgets freq[0] = 1 Base Case",
+        "category": "incorrect_base_case",
+        "source_code": "#include <iostream>\n#include <unordered_map>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;unordered_map<long long,long long>f;long long p=0,ans=0;for(int i=0;i<n;i++){long long x;cin>>x;p+=x;if(f.count(p-k))ans+=f[p-k];f[p]++;}cout<<ans<<'\\n';}"
+      }
+    ],
+    "default_strategies": [
+      {
+        "strategy_id": "zero-duplicate-prefix",
+        "name": "Zero & Duplicate Prefix Runs",
+        "description": "Inject repeated zeros and cancelling pairs to force identical prefix sums.",
+        "priority": 1,
+        "target_category": "duplicate_handling"
+      },
+      {
+        "strategy_id": "prefix-base-case",
+        "name": "Full-Prefix Match",
+        "description": "Test subarrays starting at index 0 to expose missing empty-prefix initialization.",
+        "priority": 2,
+        "target_category": "incorrect_base_case"
+      },
+      {
+        "strategy_id": "negative-values",
+        "name": "Negative Window Breaker",
+        "description": "Include negative numbers to break sliding-window assumptions.",
+        "priority": 3,
+        "target_category": "incorrect_greedy_assumption"
+      }
+    ],
+    "hints": [
+      "Can the same prefix sum value occur at more than one earlier index when zeros or negatives are present?",
+      "If you track previous prefix sums in a set instead of counting frequencies, what happens to subarrays ending at the current index?",
+      "Replace `unordered_set` with `unordered_map<long long, long long>` initialized with `freq[0] = 1`."
+    ]
+  }
+]

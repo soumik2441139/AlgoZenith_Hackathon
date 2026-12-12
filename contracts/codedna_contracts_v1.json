@@ -1,0 +1,121 @@
+{
+  "schema_version": "1.0.0",
+  "project": "CodeDNA",
+  "description": "Shared versioned REST/JSON integration contracts between frontend/, backend/, ai-service/, and validation-engine/.",
+  "enums": {
+    "WorkflowStatus": [
+      "created",
+      "queued",
+      "analyzing",
+      "validating",
+      "explaining",
+      "persisting",
+      "completed",
+      "partially_completed",
+      "failed",
+      "cancelled"
+    ],
+    "Verdict": [
+      "no_failure_found",
+      "verified_failure_found",
+      "compilation_error",
+      "runtime_error",
+      "time_limit_exceeded",
+      "inconclusive",
+      "infrastructure_failure",
+      "partially_completed"
+    ],
+    "TestVerdict": [
+      "pass",
+      "fail",
+      "compilation_error",
+      "runtime_error",
+      "time_limit_exceeded",
+      "inconclusive",
+      "not_executed"
+    ],
+    "VerificationStatus": [
+      "verified_execution",
+      "ai_hypothesis_unverified",
+      "inferred_from_evidence",
+      "simulated_mock"
+    ],
+    "MistakeCategory": [
+      "integer_overflow",
+      "incorrect_initialization",
+      "off_by_one_error",
+      "missing_edge_cases",
+      "invalid_sortedness_assumption",
+      "incorrect_greedy_assumption",
+      "duplicate_handling",
+      "binary_search_boundary_error",
+      "time_complexity_issue",
+      "incorrect_base_case",
+      "unclassified_failure"
+    ],
+    "ClassificationStatus": [
+      "confirmed",
+      "inferred",
+      "manually_corrected"
+    ],
+    "CorrectionStatus": [
+      "unresolved",
+      "resolved",
+      "reoccurred"
+    ]
+  },
+  "schemas": {
+    "ProblemSpec": {
+      "required": ["problem_id", "title", "statement", "input_format", "output_format", "constraints", "sample_cases"],
+      "optional": ["difficulty", "category", "formal_schema", "default_strategies", "supported_languages", "schema_version"]
+    },
+    "Submission": {
+      "required": ["submission_id", "problem_id", "profile_id", "source_code", "language", "revision_number", "created_at"],
+      "optional": ["parent_submission_id", "label"]
+    },
+    "TestStrategy": {
+      "required": ["strategy_id", "name", "description", "priority"],
+      "optional": ["target_category", "source", "parameters"]
+    },
+    "TestCase": {
+      "required": ["test_id", "input_data", "strategy_id"],
+      "optional": ["expected_output", "description", "complexity_metric"]
+    },
+    "ExecutionResult": {
+      "required": ["test_id", "input_data", "verdict", "strategy_id", "execution_status"],
+      "optional": ["expected_output", "actual_output", "runtime_ms", "memory_kb", "diagnostics", "counterexample"]
+    },
+    "Counterexample": {
+      "required": ["original_input", "reduced_input", "reduction_succeeded"],
+      "optional": ["original_complexity", "reduced_complexity", "reduction_attempts", "budget_exhausted", "complexity_metric_name"]
+    },
+    "ValidationReport": {
+      "required": ["schema_version", "verdict", "tests_executed", "tests_passed", "tests_failed", "tests_inconclusive", "results", "data_source", "is_simulated"],
+      "optional": ["duration_ms", "strategies_used", "seed", "runtime_info", "diagnostics", "error"]
+    },
+    "MutationReport": {
+      "required": ["schema_version", "total_mutants", "executable_mutants", "compilation_invalid_mutants", "detected_mutants", "surviving_mutants", "mutation_detection_rate", "tests_generated", "tests_executed", "mutants", "matrix", "data_source", "is_simulated"],
+      "optional": ["duration_ms", "diagnostics"]
+    },
+    "AIAnalysis": {
+      "required": ["schema_version", "suspected_weaknesses", "recommended_strategies", "verification_status", "data_source", "is_simulated"],
+      "optional": ["provider", "model", "summary", "diagnostics"]
+    },
+    "Explanation": {
+      "required": ["schema_version", "what_failed", "expected_behavior", "observed_behavior", "investigation_guidance", "progressive_hints", "verification_status", "data_source", "is_simulated"],
+      "optional": ["exposing_input", "inferred_assumption", "suggested_category"]
+    },
+    "MistakeRecord": {
+      "required": ["mistake_id", "fingerprint", "profile_id", "category", "problem_id", "submission_id", "session_id", "classification_status", "correction_status", "recurrence_count", "first_observed_at", "last_observed_at"],
+      "optional": ["counterexample_input", "verified_behavior", "inferred_explanation", "hints", "is_simulated"]
+    },
+    "StructuredError": {
+      "required": ["code", "message", "service"],
+      "optional": ["retryable", "details", "timestamp"]
+    },
+    "WorkflowStatus": {
+      "required": ["session_id", "status", "stages"],
+      "optional": ["started_at", "completed_at", "error"]
+    }
+  }
+}
