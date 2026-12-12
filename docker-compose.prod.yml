@@ -1,0 +1,73 @@
+# CodeDNA Production-Ready Docker Compose
+# Defaults strictly use REAL service adapters (USE_MOCK_*=false).
+# Soumik will wire the final ai-service/ and validation-engine/ containers on integration.
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: codedna-backend
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
+      VALIDATION_ENGINE_URL: ${VALIDATION_ENGINE_URL:-http://validation-engine:8002}
+      USE_MOCK_AI: ${USE_MOCK_AI:-false}
+      USE_MOCK_VALIDATION: ${USE_MOCK_VALIDATION:-false}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/codedna.db}
+      SERVICE_TIMEOUT_SECONDS: ${SERVICE_TIMEOUT_SECONDS:-15}
+      MAX_SOURCE_BYTES: ${MAX_SOURCE_BYTES:-65536}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
+    volumes:
+      - codedna_sqlite_data:/data
+    ports:
+      - "8000:8000"
+    networks:
+      - codedna-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+    container_name: codedna-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    networks:
+      - codedna-net
+
+  # Uncomment once Soumik's ai-service/Dockerfile and Raunak's validation-engine/Dockerfile are merged:
+  # ai-service:
+  #   build:
+  #     context: ./ai-service
+  #   container_name: codedna-ai-service
+  #   restart: unless-stopped
+  #   env_file:
+  #     - .env.prod
+  #   ports:
+  #     - "8001:8001"
+  #   networks:
+  #     - codedna-net
+  #
+  # validation-engine:
+  #   build:
+  #     context: ./validation-engine
+  #   container_name: codedna-validation-engine
+  #   restart: unless-stopped
+  #   # IMPORTANT: Keep internal-only in Azure/prod; never run privileged.
+  #   expose:
+  #     - "8002"
+  #   networks:
+  #     - codedna-net
+
+volumes:
+  codedna_sqlite_data:
+    driver: local
+
+networks:
+  codedna-net:
+    driver: bridge
