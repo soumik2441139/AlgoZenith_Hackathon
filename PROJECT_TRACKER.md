@@ -1,15 +1,15 @@
-# Project Tracker: Hackathon 12th Dec
+# Project Tracker: CodeDNA (Hackathon 12th Dec — Holocron)
 
 - **Mode:** Hackathon (Demo-first, time-boxed)
-- **Project Name:** _TBD_
-- **One-Line Goal:** _TBD — fill in problem, target user, and core demo outcome_
-- **Current Phase:** Phase 1 — Idea, Research & Scope Lock
-- **Tech Stack:** _TBD (e.g. Frontend + Backend + DB/Auth + AI/APIs + Deploy)_
+- **Project Name:** CodeDNA — Adversarial Coding Intelligence
+- **One-Line Goal:** Challenge programmer solutions with targeted adversarial tests, isolated C++17 validation, counterexample shrinking, and persistent mistake memory.
+- **Current Phase:** Phase 3 — Core MVP Happy Path (Mock-integrated full stack ready; awaiting live `ai-service/` and `validation-engine/` wiring)
+- **Tech Stack:** Frontend: React + TypeScript + Vite + Tailwind + Monaco + Recharts | Backend: Python + FastAPI + Pydantic + SQLAlchemy | DB: SQLite | AI Service: `localhost:8001` (`soumik`) | Validation Engine: `localhost:8002` (`raunak`)
 - **Team Ownership:**
-  - Frontend (`frontend/`): _TBD_
-  - Backend (`backend/`): _TBD_
-  - AI / Integrations / Pitch: _TBD_
-- **Links / Ports:** Local: _TBD_ | Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git | Live URL: _TBD_
+  - Frontend / Backend / Database (`frontend/`, `backend/`, `database/`): Sagnik (`sagnik`)
+  - AI Intelligence Service (`ai-service/`): Soumik (`soumik`)
+  - Adversarial Validation Engine (`validation-engine/`): Raunak (`raunak`)
+- **Links / Ports:** Frontend `http://localhost:5173` | Backend `http://localhost:8000` | AI `http://localhost:8001` | Validation Engine `http://localhost:8002` | Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git
 
 ## Active Team Agents & Skills (`.agents/`)
 

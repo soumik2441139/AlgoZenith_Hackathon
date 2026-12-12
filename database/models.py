@@ -1,0 +1,198 @@
+"""SQLAlchemy relational models for CodeDNA local-first SQLite database."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import declarative_base, relationship
+
+Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Profile(Base):
+    __tablename__ = "profiles"
+
+    profile_id = Column(String(64), primary_key=True)
+    display_name = Column(String(120), nullable=False)
+    preferences = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    submissions = relationship("SubmissionRecord", back_populates="profile")
+    mistakes = relationship("MistakeEntity", back_populates="profile")
+
+
+class Problem(Base):
+    __tablename__ = "problems"
+
+    problem_id = Column(String(80), primary_key=True)
+    title = Column(String(200), nullable=False)
+    difficulty = Column(String(32), nullable=False, default="Medium")
+    category = Column(String(64), nullable=False, default="unclassified_failure")
+    statement = Column(Text, nullable=False)
+    input_format = Column(Text, nullable=False)
+    output_format = Column(Text, nullable=False)
+    constraints = Column(JSON, nullable=False, default=list)
+    formal_schema = Column(JSON, nullable=False, default=dict)
+    sample_cases = Column(JSON, nullable=False, default=list)
+    default_strategies = Column(JSON, nullable=False, default=list)
+    hints = Column(JSON, nullable=False, default=list)
+    reference_solution = Column(Text, nullable=False)
+    flawed_candidate = Column(Text, nullable=False, default="")
+    known_counterexamples = Column(JSON, nullable=False, default=list)
+    extra_mutants = Column(JSON, nullable=False, default=list)
+    supported_languages = Column(JSON, nullable=False, default=lambda: ["cpp17"])
+    is_curated = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    submissions = relationship("SubmissionRecord", back_populates="problem")
+
+
+class SubmissionRecord(Base):
+    __tablename__ = "submissions"
+
+    submission_id = Column(String(64), primary_key=True)
+    problem_id = Column(String(80), ForeignKey("problems.problem_id"), nullable=False, index=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    parent_submission_id = Column(String(64), ForeignKey("submissions.submission_id"), nullable=True)
+    revision_number = Column(Integer, nullable=False, default=1)
+    language = Column(String(32), nullable=False, default="cpp17")
+    source_code = Column(Text, nullable=False)
+    label = Column(String(120), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    problem = relationship("Problem", back_populates="submissions")
+    profile = relationship("Profile", back_populates="submissions")
+    sessions = relationship("ValidationSession", back_populates="submission")
+
+
+class ValidationSession(Base):
+    __tablename__ = "validation_sessions"
+
+    session_id = Column(String(64), primary_key=True)
+    submission_id = Column(String(64), ForeignKey("submissions.submission_id"), nullable=True, index=True)
+    problem_id = Column(String(80), ForeignKey("problems.problem_id"), nullable=False, index=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    mode = Column(String(32), nullable=False, default="programmer")  # programmer | problem_setter
+    workflow_status = Column(String(32), nullable=False, default="created", index=True)
+    verdict = Column(String(40), nullable=True, index=True)
+    config = Column(JSON, nullable=False, default=dict)
+    stages = Column(JSON, nullable=False, default=list)
+    service_status = Column(JSON, nullable=False, default=dict)
+    summary_metrics = Column(JSON, nullable=False, default=dict)
+    explanation = Column(JSON, nullable=True)
+    error = Column(JSON, nullable=True)
+    is_simulated = Column(Boolean, nullable=False, default=False)
+    data_source = Column(String(32), nullable=False, default="mock")
+    started_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    submission = relationship("SubmissionRecord", back_populates="sessions")
+    test_results = relationship("TestResultRecord", back_populates="session", cascade="all, delete-orphan")
+    ai_analyses = relationship("AIAnalysisRecord", back_populates="session", cascade="all, delete-orphan")
+    mutation_report = relationship("MutationReportRecord", back_populates="session", uselist=False, cascade="all, delete-orphan")
+
+
+class TestResultRecord(Base):
+    __tablename__ = "test_results"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), ForeignKey("validation_sessions.session_id"), nullable=False, index=True)
+    test_id = Column(String(64), nullable=False)
+    strategy_id = Column(String(80), nullable=False)
+    input_data = Column(Text, nullable=False)
+    expected_output = Column(Text, nullable=True)
+    actual_output = Column(Text, nullable=True)
+    verdict = Column(String(40), nullable=False)
+    execution_status = Column(String(40), nullable=False)
+    runtime_ms = Column(Float, nullable=True)
+    memory_kb = Column(Integer, nullable=True)
+    diagnostics = Column(Text, nullable=True)
+    counterexample = Column(JSON, nullable=True)
+
+
+    session = relationship("ValidationSession", back_populates="test_results")
+
+
+class AIAnalysisRecord(Base):
+    __tablename__ = "ai_analyses"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), ForeignKey("validation_sessions.session_id"), nullable=False, index=True)
+    analysis_type = Column(String(40), nullable=False)  # assumption_analysis | explanation
+    provider = Column(String(64), nullable=True)
+    model = Column(String(80), nullable=True)
+    verification_status = Column(String(40), nullable=False)
+    is_simulated = Column(Boolean, nullable=False, default=False)
+    payload = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    session = relationship("ValidationSession", back_populates="ai_analyses")
+
+
+class MistakeEntity(Base):
+    __tablename__ = "mistake_records"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "fingerprint", name="uq_profile_fingerprint"),
+        Index("ix_mistake_profile_category", "profile_id", "category"),
+    )
+
+    mistake_id = Column(String(64), primary_key=True)
+    fingerprint = Column(String(128), nullable=False)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False)
+    category = Column(String(64), nullable=False)
+    problem_id = Column(String(80), ForeignKey("problems.problem_id"), nullable=False)
+    submission_id = Column(String(64), ForeignKey("submissions.submission_id"), nullable=False)
+    session_id = Column(String(64), ForeignKey("validation_sessions.session_id"), nullable=False)
+    last_session_id = Column(String(64), nullable=False)
+    affected_problems = Column(JSON, nullable=False, default=list)
+    counterexample_input = Column(Text, nullable=True)
+    verified_behavior = Column(Text, nullable=True)
+    inferred_explanation = Column(Text, nullable=True)
+    hints = Column(JSON, nullable=False, default=list)
+    classification_status = Column(String(32), nullable=False, default="inferred")
+    correction_status = Column(String(32), nullable=False, default="unresolved")
+    recurrence_count = Column(Integer, nullable=False, default=1)
+    is_simulated = Column(Boolean, nullable=False, default=False)
+    first_observed_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_observed_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    profile = relationship("Profile", back_populates="mistakes")
+
+
+class MutationReportRecord(Base):
+    __tablename__ = "mutation_reports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), ForeignKey("validation_sessions.session_id"), nullable=False, unique=True)
+    total_mutants = Column(Integer, nullable=False, default=0)
+    executable_mutants = Column(Integer, nullable=False, default=0)
+    compilation_invalid_mutants = Column(Integer, nullable=False, default=0)
+    detected_mutants = Column(Integer, nullable=False, default=0)
+    surviving_mutants = Column(Integer, nullable=False, default=0)
+    mutation_detection_rate = Column(Float, nullable=False, default=0.0)
+    tests_generated = Column(Integer, nullable=False, default=0)
+    tests_executed = Column(Integer, nullable=False, default=0)
+    mutants = Column(JSON, nullable=False, default=list)
+    matrix = Column(JSON, nullable=False, default=list)
+    diagnostics = Column(Text, nullable=True)
+    is_simulated = Column(Boolean, nullable=False, default=False)
+    data_source = Column(String(32), nullable=False, default="mock")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    session = relationship("ValidationSession", back_populates="mutation_report")

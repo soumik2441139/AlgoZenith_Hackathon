@@ -1,0 +1,111 @@
+"""Database engine, session factory, initialization, and fixture seeding."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Generator
+
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+
+from database.models import Base, Problem, Profile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = REPO_ROOT / "database" / "codedna.db"
+FIXTURES_PATH = REPO_ROOT / "fixtures" / "problems.json"
+
+DEFAULT_PROFILE_ID = "local-programmer"
+
+
+def _resolve_db_url(db_url: str | None = None) -> str:
+    url = db_url or os.getenv("DATABASE_URL")
+    if url:
+        return url
+    DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+
+
+def create_db_engine(db_url: str | None = None):
+    resolved = _resolve_db_url(db_url)
+    if resolved.startswith("sqlite:///"):
+        raw_path = resolved.replace("sqlite:///", "", 1)
+        if raw_path and raw_path != ":memory:":
+            Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
+    connect_args = {"check_same_thread": False} if resolved.startswith("sqlite") else {}
+    engine = create_engine(resolved, connect_args=connect_args, future=True)
+
+    if resolved.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    return engine
+
+
+engine = create_db_engine()
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+
+
+def init_db(target_engine=None) -> None:
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    with sessionmaker(bind=eng, future=True)() as db:
+        seed_defaults(db)
+
+
+def seed_defaults(db: Session) -> None:
+    profile = db.get(Profile, DEFAULT_PROFILE_ID)
+    if not profile:
+        db.add(
+            Profile(
+                profile_id=DEFAULT_PROFILE_ID,
+                display_name="Local Programmer",
+                preferences={
+                    "ai_analysis_enabled": True,
+                    "mistake_prioritization_enabled": True,
+                    "minimization_enabled": True,
+                    "default_test_count": 30,
+                },
+            )
+        )
+
+    if FIXTURES_PATH.exists():
+        problems_data = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
+        for item in problems_data:
+            existing = db.get(Problem, item["problem_id"])
+            if not existing:
+                db.add(
+                    Problem(
+                        problem_id=item["problem_id"],
+                        title=item["title"],
+                        difficulty=item.get("difficulty", "Medium"),
+                        category=item.get("category", "unclassified_failure"),
+                        statement=item["statement"],
+                        input_format=item["input_format"],
+                        output_format=item["output_format"],
+                        constraints=item.get("constraints", []),
+                        formal_schema=item.get("formal_schema", {}),
+                        sample_cases=item.get("sample_cases", []),
+                        default_strategies=item.get("default_strategies", []),
+                        hints=item.get("hints", []),
+                        reference_solution=item["reference_solution"],
+                        flawed_candidate=item.get("flawed_candidate", ""),
+                        known_counterexamples=item.get("known_counterexamples", []),
+                        extra_mutants=item.get("extra_mutants", []),
+                        supported_languages=["cpp17"],
+                        is_curated=True,
+                    )
+                )
+    db.commit()
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
