@@ -120,6 +120,33 @@ class TestProductCompatibility(unittest.TestCase):
         self.assertEqual([h["level"] for h in body["progressive_hints"]], [1, 2, 3])
         self.assertEqual(body["verification_status"], "inferred_from_evidence")
 
+    def test_standalone_accepts_both_1_0_and_1_0_0_schema_versions(self) -> None:
+        from fixtures.benchmarks import candidate_zero_init_max, problem_max_element
+
+        client = self._client()
+        for ver in ("1.0", "1.0.0"):
+            r = client.post(
+                "/v1/analyze",
+                json={
+                    "schema_version": ver,
+                    "request_id": f"req-ver-{ver}",
+                    "problem": problem_max_element().model_dump(),
+                    "candidate": candidate_zero_init_max().model_dump(),
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+
+        r_bad = client.post(
+            "/v1/analyze",
+            json={
+                "schema_version": "2.0.0",
+                "request_id": "req-ver-bad",
+                "problem": problem_max_element().model_dump(),
+                "candidate": candidate_zero_init_max().model_dump(),
+            },
+        )
+        self.assertEqual(r_bad.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

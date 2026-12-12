@@ -19,10 +19,10 @@ def utc_now_iso() -> str:
 
 
 def validate_schema_version(value: str) -> str:
-    """Validate that schema_version is a supported 1.x version."""
+    """Validate that schema_version is a supported 1.x or 1.x.y version."""
     parts = value.strip().split(".")
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
-        raise ValueError(f"Invalid schema_version '{value}'. Expected '<major>.<minor>'.")
+    if len(parts) not in {2, 3} or not all(p.isdigit() for p in parts):
+        raise ValueError(f"Invalid schema_version '{value}'. Expected '<major>.<minor>' or '<major>.<minor>.<patch>'.")
     if parts[0] != SUPPORTED_MAJOR_VERSION:
         raise ValueError(
             f"Unsupported schema_version '{value}'. Supported major version is {SUPPORTED_MAJOR_VERSION}.x."

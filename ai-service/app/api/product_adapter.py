@@ -413,6 +413,16 @@ async def product_analyze(
             )
         )
 
+    diag_notes = list(internal_res.warnings)
+    if (
+        internal_res.problem_understanding.max_input_size is not None
+        and internal_res.problem_understanding.max_input_size > 2048
+    ):
+        diag_notes.append(
+            f"Note: formal n_max={internal_res.problem_understanding.max_input_size}, "
+            "while the validation engine currently samples array lengths up to 2048."
+        )
+
     return ProductAIAnalysis(
         schema_version=PRODUCT_SCHEMA_VERSION,
         suspected_weaknesses=weaknesses,
@@ -425,7 +435,7 @@ async def product_analyze(
             f"{len(recommended)} constraint-valid adversarial strategy(ies) "
             f"(source={internal_res.analysis_source.value})."
         ),
-        diagnostics="; ".join(internal_res.warnings) if internal_res.warnings else None,
+        diagnostics="; ".join(diag_notes) if diag_notes else None,
         data_source=data_source,
         is_simulated=is_mock,
     )
