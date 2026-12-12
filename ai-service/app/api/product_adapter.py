@@ -1,0 +1,553 @@
+"""Thin Product Compatibility Adapter for Sagnik's Backend and Raunak's Validation Engine.
+
+Exposes:
+  - POST /api/v1/analyze  (returns Sagnik's AIAnalysis v1.0.0 schema)
+  - POST /api/v1/explain  (returns Sagnik's Explanation v1.0.0 schema)
+
+Maps internal canonical strategies and mistake categories to the exact product-facing
+strategy IDs supported by Raunak's validation-engine (`STRATEGIES.md`) and Sagnik's
+`backend/app/schemas/contracts.py` without modifying standalone `/v1/*` routes.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.explanations import generate_deterministic_hints
+from app.intelligence import IntelligencePipeline
+from app.schemas import (
+    AnalysisSource,
+    AnalyzeRequest,
+    FailureKind,
+    MistakeCategory,
+    MistakeRecord,
+    MistakeStatus,
+    ProblemSpec,
+    ResourceLimits,
+    Submission,
+    VerificationStatus,
+)
+
+product_router = APIRouter(prefix="/api/v1", tags=["product-compatibility"])
+
+PRODUCT_SCHEMA_VERSION = "1.0.0"
+
+# Canonical ai-service strategy kind -> (Raunak/Sagnik product strategy_id, display name, description)
+KIND_TO_PRODUCT_STRATEGY: dict[str, tuple[str, str, str]] = {
+    "array.negative_only": (
+        "all-negative-values",
+        "All-Negative Domain",
+        "Generate strictly negative arrays to expose zero-initialization assumptions.",
+    ),
+    "array.overflow_sum": (
+        "overflow-stress",
+        "64-bit Overflow Stress",
+        "Generate large-magnitude arrays whose aggregate exceeds 32-bit signed int bounds.",
+    ),
+    "array.extreme_values": (
+        "boundary-extrema",
+        "Boundary Extrema",
+        "Test maximum and minimum permitted domain values.",
+    ),
+    "array.min_size": (
+        "single-element",
+        "Single Element Boundary",
+        "Test minimum permitted array length (e.g., n = 1).",
+    ),
+    "array.unsorted": (
+        "unsorted-permutation",
+        "Unsorted Permutation",
+        "Generate unsorted arrays with inversions to expose missing sorting prerequisites.",
+    ),
+    "array.decreasing": (
+        "unsorted-permutation",
+        "Unsorted / Reverse Order",
+        "Generate descending arrays to expose ascending-order assumptions.",
+    ),
+    "array.duplicate_heavy": (
+        "duplicate-cluster",
+        "Duplicate Value Cluster",
+        "Generate repeated elements to expose uniqueness assumptions and tie-breaking bugs.",
+    ),
+    "array.all_equal": (
+        "duplicate-cluster",
+        "All-Equal Elements",
+        "Generate identical elements to test strict-inequality and duplicate handling.",
+    ),
+    "array.alternating_high_low": (
+        "negative-balance",
+        "Alternating High/Low Values",
+        "Alternate extreme values to challenge local greedy assumptions.",
+    ),
+    "search.boundary_positions": (
+        "edge-indices",
+        "Boundary Index Positions",
+        "Place target at index 0, index n-1, or single-element boundary.",
+    ),
+    "search.missing_target": (
+        "edge-indices",
+        "Missing Boundary Target",
+        "Probe targets outside or between array elements.",
+    ),
+    "search.repeated_target": (
+        "duplicate-cluster",
+        "Repeated Target Cluster",
+        "Repeat target value to test first/last occurrence binary search boundaries.",
+    ),
+    "array.max_size": (
+        "boundary-extrema",
+        "Maximum Size Stress",
+        "Exercise upper-bound array sizes within engine limits.",
+    ),
+    "complexity.worst_case": (
+        "boundary-extrema",
+        "Worst-Case Boundary Stress",
+        "Exercise upper-bound input patterns for complexity limits.",
+    ),
+    "array.zero_heavy": (
+        "zero-duplicate-prefix",
+        "Zero-Heavy / Duplicate Prefix",
+        "Include zero-dominated sequences to expose zero/prefix edge cases.",
+    ),
+    "array.increasing": (
+        "edge-indices",
+        "Monotonic Increasing",
+        "Test sorted ascending boundary behavior.",
+    ),
+    "array.skewed_values": (
+        "boundary-extrema",
+        "Skewed Outlier Values",
+        "Mix small values with domain extrema.",
+    ),
+}
+
+# Canonical MistakeCategory -> Sagnik's contracts.py MistakeCategory string
+CATEGORY_TO_PRODUCT: dict[MistakeCategory, str] = {
+    MistakeCategory.INTEGER_OVERFLOW: "integer_overflow",
+    MistakeCategory.INCORRECT_INITIALIZATION: "incorrect_initialization",
+    MistakeCategory.OFF_BY_ONE: "off_by_one_error",
+    MistakeCategory.MISSING_EDGE_CASE: "missing_edge_cases",
+    MistakeCategory.MISSING_SORTING_PREREQUISITE: "invalid_sortedness_assumption",
+    MistakeCategory.INCORRECT_GREEDY: "incorrect_greedy_assumption",
+    MistakeCategory.DUPLICATE_HANDLING: "duplicate_handling",
+    MistakeCategory.BINARY_SEARCH_BOUNDARY: "binary_search_boundary_error",
+    MistakeCategory.TIME_COMPLEXITY: "time_complexity_issue",
+    MistakeCategory.INVALID_BASE_CASE: "incorrect_base_case",
+    MistakeCategory.INCORRECT_RECURRENCE: "unclassified_failure",
+    MistakeCategory.STATEMENT_MISINTERPRETATION: "unclassified_failure",
+    MistakeCategory.UNKNOWN: "unclassified_failure",
+}
+
+PRODUCT_TO_CANONICAL_CATEGORY: dict[str, MistakeCategory] = {
+    v: k for k, v in CATEGORY_TO_PRODUCT.items() if k != MistakeCategory.UNKNOWN
+}
+
+
+# --- Product Request / Response Models (aligned with Sagnik's backend/app/schemas/contracts.py) ---
+
+class ProductAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    problem_id: str = Field(..., min_length=1, max_length=128)
+    statement: str = Field(..., min_length=1, max_length=32768)
+    constraints: list[str] = Field(default_factory=list, max_length=50)
+    source_code: str = Field(..., min_length=1, max_length=65536)
+    mistake_history: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+
+
+class ProductSuspectedWeakness(BaseModel):
+    category: str
+    description: str
+    suggested_strategy_id: str | None = None
+    related_test_id: str | None = None
+    verification_status: Literal[
+        "verified_execution",
+        "ai_hypothesis_unverified",
+        "inferred_from_evidence",
+        "simulated_mock",
+    ] = "ai_hypothesis_unverified"
+
+
+class ProductTestStrategy(BaseModel):
+    strategy_id: str
+    name: str
+    description: str
+    priority: int = 1
+    target_category: str | None = None
+    source: str = "deterministic"
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProductAIAnalysis(BaseModel):
+    schema_version: str = PRODUCT_SCHEMA_VERSION
+    suspected_weaknesses: list[ProductSuspectedWeakness] = Field(default_factory=list)
+    recommended_strategies: list[ProductTestStrategy] = Field(default_factory=list)
+    verification_status: Literal[
+        "verified_execution",
+        "ai_hypothesis_unverified",
+        "inferred_from_evidence",
+        "simulated_mock",
+    ] = "ai_hypothesis_unverified"
+    provider: str | None = None
+    model: str | None = None
+    summary: str | None = None
+    diagnostics: str | None = None
+    data_source: str = "real"
+    is_simulated: bool = False
+
+
+class ProductExplainRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    problem_id: str = Field(..., min_length=1, max_length=128)
+    statement: str = Field(..., min_length=1, max_length=32768)
+    source_code: str = Field(..., min_length=1, max_length=65536)
+    validation_report: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProductProgressiveHint(BaseModel):
+    level: int = Field(..., ge=1, le=3)
+    title: str
+    content: str
+
+
+class ProductExplanation(BaseModel):
+    schema_version: str = PRODUCT_SCHEMA_VERSION
+    what_failed: str
+    expected_behavior: str
+    observed_behavior: str
+    investigation_guidance: str
+    progressive_hints: list[ProductProgressiveHint] = Field(default_factory=list)
+    exposing_input: str | None = None
+    inferred_assumption: str | None = None
+    suggested_category: str | None = None
+    verification_status: Literal[
+        "verified_execution",
+        "ai_hypothesis_unverified",
+        "inferred_from_evidence",
+        "simulated_mock",
+    ] = "inferred_from_evidence"
+    data_source: str = "deterministic_fallback"
+    is_simulated: bool = False
+
+
+def _parse_int_literal(token: str) -> int | None:
+    cleaned = token.strip().replace(",", "").replace(" ", "")
+    m = re.fullmatch(r"(-?)10\^(\d+)", cleaned)
+    if m:
+        sign = -1 if m.group(1) == "-" else 1
+        return sign * (10 ** int(m.group(2)))
+    try:
+        return int(cleaned)
+    except ValueError:
+        return None
+
+
+def _constraints_to_input_schema(problem_id: str, statement: str, constraints: list[str]) -> dict[str, Any]:
+    """Translate product prose constraints list into formal JSON Schema bounds."""
+    n_min, n_max = 1, 100000
+    val_min, val_max = -1000000000, 1000000000
+    joined = f"{problem_id} {statement} " + " ".join(constraints)
+    lower = joined.lower()
+
+    for c in constraints:
+        m = re.search(r"(-?10\^\d+|-?\d[\d,]*)\s*<=\s*([a-zA-Z_][a-zA-Z0-9_\[\]]*)\s*<=\s*(-?10\^\d+|-?\d[\d,]*)", c)
+        if not m:
+            continue
+        lo = _parse_int_literal(m.group(1))
+        var = m.group(2).lower()
+        hi = _parse_int_literal(m.group(3))
+        if lo is None or hi is None:
+            continue
+        if var in {"n", "len", "size", "length"}:
+            n_min, n_max = lo, hi
+        elif "[" in var or var in {"a", "arr", "val", "values", "x", "nums"}:
+            val_min, val_max = lo, hi
+
+    unique_items = "distinct" in lower and "not distinct" not in lower and "duplicate" not in lower
+    x_sorted = (
+        True
+        if ("sorted" in lower and "unsorted" not in lower and "not necessarily sorted" not in lower)
+        else False
+    )
+
+    return {
+        "type": "object",
+        "required": ["n", "values"],
+        "properties": {
+            "n": {"type": "integer", "minimum": n_min, "maximum": n_max},
+            "values": {
+                "type": "array",
+                "minItems": n_min,
+                "maxItems": n_max,
+                "uniqueItems": unique_items,
+                "x-sorted": x_sorted,
+                "items": {"type": "integer", "minimum": val_min, "maximum": val_max},
+            },
+        },
+    }
+
+
+def _get_pipeline(request: Request) -> IntelligencePipeline:
+    return request.app.state.pipeline
+
+
+@product_router.post("/analyze", response_model=ProductAIAnalysis)
+async def product_analyze(
+    req: ProductAnalyzeRequest,
+    pipeline: IntelligencePipeline = Depends(_get_pipeline),
+) -> ProductAIAnalysis:
+    """Product-compatible analysis endpoint for Sagnik's AIServiceAdapter."""
+    input_schema = _constraints_to_input_schema(req.problem_id, req.statement, req.constraints)
+    problem = ProblemSpec(
+        problem_id=req.problem_id,
+        revision="1",
+        title=req.problem_id.replace("-", " ").title(),
+        statement=req.statement,
+        input_format="; ".join(req.constraints) or "Standard competitive programming input",
+        output_format="Standard competitive programming output",
+        parser_id="array.product.v1",
+        validator_id=f"{req.problem_id}.v1",
+        input_schema=input_schema,
+        limits=ResourceLimits(time_ms=1000, memory_mb=256, output_bytes=65536),
+    )
+    submission = Submission(
+        submission_id=f"prod-sub-{req.problem_id}",
+        problem_id=req.problem_id,
+        source=req.source_code,
+    )
+
+    # Translate Sagnik's mistake_history dicts into MistakeRecord objects
+    records: list[MistakeRecord] = []
+    hist_cats: set[str] = set()
+    for idx, item in enumerate(req.mistake_history):
+        cat_str = str(item.get("category") or "unclassified_failure")
+        hist_cats.add(cat_str)
+        canonical_cat = PRODUCT_TO_CANONICAL_CATEGORY.get(cat_str, MistakeCategory.UNKNOWN)
+        records.append(
+            MistakeRecord(
+                mistake_id=str(item.get("mistake_id") or f"hist-{idx}"),
+                programmer_id=str(item.get("profile_id") or "default"),
+                problem_id=str(item.get("problem_id") or req.problem_id),
+                submission_id=f"hist-sub-{idx}",
+                report_id=f"hist-rep-{idx}",
+                counterexample_ids=["hist-ce"],
+                observed_failure_kind=FailureKind.OUTPUT_MISMATCH,
+                status=MistakeStatus.OPEN,
+                created_at="2026-12-12T00:00:00Z",
+                suspected_pattern=cat_str,
+                mistake_category=canonical_cat,
+                classification_status=VerificationStatus.INFERRED_ROOT_CAUSE,
+                recurrence_count=max(1, int(item.get("recurrence_count") or 1)),
+            )
+        )
+
+    internal_res = await pipeline.analyze(
+        AnalyzeRequest(
+            request_id=f"prod-analyze-{req.problem_id}",
+            problem=problem,
+            candidate=submission,
+            relevant_mistakes=records,
+        )
+    )
+
+    is_mock = internal_res.analysis_source == AnalysisSource.MOCK
+    ver_status: Literal["ai_hypothesis_unverified", "simulated_mock"] = (
+        "simulated_mock" if is_mock else "ai_hypothesis_unverified"
+    )
+    data_source = (
+        "mock"
+        if is_mock
+        else "deterministic_fallback"
+        if internal_res.analysis_source == AnalysisSource.RULE_BASED
+        else "real"
+    )
+
+    weaknesses: list[ProductSuspectedWeakness] = []
+    for asm in internal_res.assumptions:
+        prod_strat_id = KIND_TO_PRODUCT_STRATEGY.get(
+            asm.suggested_strategy_kind, ("boundary-extrema", "", "")
+        )[0]
+        weaknesses.append(
+            ProductSuspectedWeakness(
+                category=CATEGORY_TO_PRODUCT.get(asm.mistake_category, "unclassified_failure"),
+                description=asm.description,
+                suggested_strategy_id=prod_strat_id,
+                verification_status=ver_status,
+            )
+        )
+
+    # Map ranked strategies to Raunak's exact product strategy IDs (priority 1 = highest, empty parameters)
+    recommended: list[ProductTestStrategy] = []
+    seen_prod_ids: set[str] = set()
+    for strat in internal_res.strategies:
+        prod_id, name, default_desc = KIND_TO_PRODUCT_STRATEGY.get(
+            strat.kind, ("boundary-extrema", "Boundary Extrema", strat.rationale)
+        )
+        if prod_id in seen_prod_ids:
+            continue
+        seen_prod_ids.add(prod_id)
+        target_cat = (
+            CATEGORY_TO_PRODUCT.get(strat.mistake_category, "unclassified_failure")
+            if strat.mistake_category
+            else None
+        )
+        source = (
+            "mistake_memory"
+            if target_cat and target_cat in hist_cats
+            else ("ai" if strat.origin.value == "ai" else "deterministic")
+        )
+        recommended.append(
+            ProductTestStrategy(
+                strategy_id=prod_id,
+                name=name,
+                description=strat.rationale or default_desc,
+                priority=len(recommended) + 1,  # 1 = highest priority per Raunak & Sagnik contract
+                target_category=target_cat,
+                source=source,
+                parameters={},  # Raunak's product adapter requires empty parameters
+            )
+        )
+
+    return ProductAIAnalysis(
+        schema_version=PRODUCT_SCHEMA_VERSION,
+        suspected_weaknesses=weaknesses,
+        recommended_strategies=recommended,
+        verification_status=ver_status,
+        provider=internal_res.provider,
+        model=internal_res.model,
+        summary=(
+            f"Identified {len(weaknesses)} suspected weakness(es) and prioritized "
+            f"{len(recommended)} constraint-valid adversarial strategy(ies) "
+            f"(source={internal_res.analysis_source.value})."
+        ),
+        diagnostics="; ".join(internal_res.warnings) if internal_res.warnings else None,
+        data_source=data_source,
+        is_simulated=is_mock,
+    )
+
+
+@product_router.post("/explain", response_model=ProductExplanation)
+async def product_explain(
+    req: ProductExplainRequest,
+    pipeline: IntelligencePipeline = Depends(_get_pipeline),
+) -> ProductExplanation:
+    """Product-compatible explanation endpoint for Sagnik's AIServiceAdapter."""
+    report = req.validation_report or {}
+    verdict = str(report.get("verdict") or "inconclusive")
+    results = report.get("results") if isinstance(report.get("results"), list) else []
+    report_is_sim = bool(report.get("is_simulated", False))
+
+    failing = next(
+        (
+            r
+            for r in results
+            if isinstance(r, dict)
+            and str(r.get("verdict", "")) in {"fail", "runtime_error", "time_limit_exceeded"}
+        ),
+        None,
+    )
+
+    # Inconclusive / compile / infrastructure failure
+    if verdict in {"inconclusive", "infrastructure_failure", "compilation_error"}:
+        return ProductExplanation(
+            schema_version=PRODUCT_SCHEMA_VERSION,
+            what_failed=f"Validation ended with verdict '{verdict}'; no verified execution counterexample was established.",
+            expected_behavior="Clean compilation and valid reference execution are required before diagnosing logic failures.",
+            observed_behavior=str(report.get("diagnostics") or f"Verdict reported as '{verdict}'."),
+            investigation_guidance="Inspect compiler or engine diagnostics before modifying algorithmic logic.",
+            progressive_hints=[],
+            exposing_input=None,
+            inferred_assumption=None,
+            suggested_category="unclassified_failure",
+            verification_status="simulated_mock" if report_is_sim else "inferred_from_evidence",
+            data_source="deterministic_fallback",
+            is_simulated=report_is_sim,
+        )
+
+    # No failure found
+    if verdict == "no_failure_found" or failing is None:
+        passed = report.get("tests_passed", 0)
+        executed = report.get("tests_executed", 0)
+        return ProductExplanation(
+            schema_version=PRODUCT_SCHEMA_VERSION,
+            what_failed="No failing test was observed in the executed adversarial suite.",
+            expected_behavior="Matches reference output on all executed valid test cases.",
+            observed_behavior=f"{passed}/{executed} executed tests matched the reference output.",
+            investigation_guidance=(
+                "Passing a finite adversarial suite increases confidence but does NOT prove mathematical correctness."
+            ),
+            progressive_hints=[],
+            exposing_input=None,
+            inferred_assumption=None,
+            suggested_category=None,
+            verification_status="simulated_mock" if report_is_sim else "inferred_from_evidence",
+            data_source="deterministic_fallback",
+            is_simulated=report_is_sim,
+        )
+
+    # Failing counterexample present
+    ce = failing.get("counterexample") if isinstance(failing.get("counterexample"), dict) else None
+    exposing_input = str(
+        (ce.get("reduced_input") if ce and ce.get("reduced_input") else failing.get("input_data")) or ""
+    )
+    expected_out = str(failing.get("expected_output") or "<not supplied>")
+    actual_out = str(failing.get("actual_output") or "<not supplied>")
+    strat_id = str(failing.get("strategy_id") or "unknown")
+    case_verdict = str(failing.get("verdict") or "fail")
+
+    # Infer category from strategy_id + problem_id
+    strat_to_cat = {
+        "all-negative-values": MistakeCategory.INCORRECT_INITIALIZATION,
+        "negative-values": MistakeCategory.INCORRECT_INITIALIZATION,
+        "overflow-stress": MistakeCategory.INTEGER_OVERFLOW,
+        "unsorted-permutation": MistakeCategory.MISSING_SORTING_PREREQUISITE,
+        "edge-indices": MistakeCategory.BINARY_SEARCH_BOUNDARY,
+        "duplicate-cluster": MistakeCategory.DUPLICATE_HANDLING,
+        "zero-duplicate-prefix": MistakeCategory.DUPLICATE_HANDLING,
+        "single-element": MistakeCategory.MISSING_EDGE_CASE,
+    }
+    inferred_cat = strat_to_cat.get(strat_id, MistakeCategory.UNKNOWN)
+    failure_kind = (
+        FailureKind.TIME_LIMIT
+        if case_verdict == "time_limit_exceeded"
+        else FailureKind.RUNTIME_ERROR
+        if case_verdict == "runtime_error"
+        else FailureKind.OUTPUT_MISMATCH
+    )
+
+    det_hints = generate_deterministic_hints(
+        category=inferred_cat,
+        failure_kind=failure_kind,
+        reduced_stdin=exposing_input,
+        expected_stdout=expected_out,
+        actual_stdout=actual_out,
+    )
+    titles = {1: "Conceptual Check", 2: "Evidence Connection", 3: "Directional Guidance"}
+    prod_hints = [
+        ProductProgressiveHint(level=h.level, title=titles[h.level], content=h.text)
+        for h in det_hints
+    ]
+
+    prod_cat = CATEGORY_TO_PRODUCT.get(inferred_cat, "unclassified_failure")
+    return ProductExplanation(
+        schema_version=PRODUCT_SCHEMA_VERSION,
+        what_failed=f"Observed '{case_verdict}' on strategy '{strat_id}' (test '{failing.get('test_id', 'unknown')}').",
+        expected_behavior=f"Expected reference output: {expected_out!r}",
+        observed_behavior=f"Observed candidate output: {actual_out!r} (verdict={case_verdict})",
+        investigation_guidance=(
+            f"Trace your solution on the reduced exposing input under strategy '{strat_id}' "
+            f"and verify whether your implementation assumes a property not guaranteed by the constraints."
+        ),
+        progressive_hints=prod_hints,
+        exposing_input=exposing_input,
+        inferred_assumption=f"Inferred hypothesis ({prod_cat.replace('_', ' ')}): candidate behavior diverges on '{strat_id}' inputs.",
+        suggested_category=prod_cat,
+        verification_status="simulated_mock" if report_is_sim else "inferred_from_evidence",
+        data_source="deterministic_fallback",
+        is_simulated=report_is_sim,
+    )

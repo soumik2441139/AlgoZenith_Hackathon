@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import router
+from app.api import product_router, router
 from app.config import Settings, get_settings
 from app.intelligence import IntelligencePipeline
 from app.providers import BaseAIProvider
@@ -103,6 +103,7 @@ def create_app(
         return JSONResponse(status_code=500, content={"error": err_payload.model_dump()})
 
     app.include_router(router)
+    app.include_router(product_router)
     return app
 
 
