@@ -58,6 +58,20 @@ def test_mock_and_real_mistake_fingerprints_are_isolated():
     assert fp_mock != fp_real
 
 
+def test_real_dashboard_summary_separates_simulated_counts():
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    with TestClient(app) as client:
+        summary = client.get("/api/v1/dashboard/summary").json()
+        assert "verified_failures_real" in summary
+        assert "simulated_failures" in summary
+        assert "real_mistakes" in summary
+        assert "simulated_mistakes" in summary
+        assert summary["verified_failures_real"] + summary["simulated_failures"] == summary["verified_failures_discovered"]
+        assert summary["real_mistakes"] + summary["simulated_mistakes"] >= 0
+
+
 def test_learner_api_does_not_expose_reference_solutions():
     from fastapi.testclient import TestClient
     from backend.app.main import app

@@ -247,12 +247,13 @@ async def run_programmer_validation(
     db.add(session)
     db.flush()
 
+    is_real_pipeline = (not ai_adapter.cfg.use_mock_ai) or (not validation_adapter.cfg.use_mock_validation)
+    mistake_query = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
+    if is_real_pipeline:
+        # Never feed simulated mock mistakes as historical weaknesses into real AI or real validation.
+        mistake_query = mistake_query.filter(MistakeEntity.is_simulated.is_(False))
     mistake_rows = (
-        db.query(MistakeEntity)
-        .filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
-        .order_by(desc(MistakeEntity.last_observed_at))
-        .limit(20)
-        .all()
+        mistake_query.order_by(desc(MistakeEntity.last_observed_at)).limit(20).all()
         if req.mistake_prioritization_enabled
         else []
     )

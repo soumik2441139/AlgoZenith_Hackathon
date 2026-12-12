@@ -232,8 +232,16 @@ Response (`200 OK` — must validate against `MutationReport`):
 
 ---
 
-## 5. Switching From Mock Mode to Real Services (3-Service Startup)
+## 5. Service Mode Matrix & Switching to Real Services
 
+| Mode Combination | `USE_MOCK_AI` | `USE_MOCK_VALIDATION` | Result Behavior |
+| :--- | :--- | :--- | :--- |
+| Mock + Mock (default) | `true` | `true` | Fully standalone local demo; all results labeled `Simulated Mock Data`. |
+| Real AI + Mock Validation | `false` | `true` | Live AI analysis/hints (`8001`); simulated execution labeled `Simulated Mock Data`. Simulated mistakes are excluded from real AI personalization. |
+| Mock AI + Real Validation | `true` | `false` | Simulated AI hypotheses; real isolated C++17 execution (`8002`). |
+| Real AI + Real Validation | `false` | `false` | Full live CodeDNA pipeline; fails closed with `infrastructure_failure` if `8002` is unreachable, falls back deterministically if `8001` is unreachable. |
+
+### 3-Service Startup Procedure
 1. Start **AI Service** (`localhost:8001`) and verify `GET http://localhost:8001/health`.
 2. Start **Validation Engine** (`localhost:8002`) and verify `GET http://localhost:8002/health`.
 3. Create `.env` from `.env.example` and set:
