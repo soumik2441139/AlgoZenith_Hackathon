@@ -147,6 +147,19 @@ class TestProductCompatibility(unittest.TestCase):
         )
         self.assertEqual(r_bad.status_code, 422)
 
+    def test_matches_raunak_machine_readable_strategy_compatibility_json(self) -> None:
+        import json
+        from pathlib import Path
+        from app.api.product_adapter import KIND_TO_PRODUCT_STRATEGY
+
+        spec_path = Path(__file__).resolve().parents[2] / "validation-engine" / "strategy-compatibility.v1.json"
+        if not spec_path.exists():
+            self.skipTest("validation-engine/strategy-compatibility.v1.json not present in standalone checkout.")
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        allowed = set(spec["strategy_ids"]) | set(spec["aliases"]["product"].keys())
+        for kind, (prod_id, _, _) in KIND_TO_PRODUCT_STRATEGY.items():
+            self.assertIn(prod_id, allowed, f"AI strategy '{kind}' -> '{prod_id}' is not in Raunak's spec.")
+
 
 if __name__ == "__main__":
     unittest.main()
