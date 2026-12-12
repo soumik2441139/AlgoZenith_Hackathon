@@ -7,6 +7,7 @@ import random
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
+from itertools import takewhile
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -94,6 +95,7 @@ class ProblemSpec(InputModel):
     max_cases: Annotated[int, Field(ge=1, le=MAX_CASES)] = 1
     counted: bool = False
     comparator: Literal["tokens"] = "tokens"
+    group_initial_integers: bool = False
 
     @model_validator(mode="after")
     def check_layout(self) -> ProblemSpec:
@@ -226,9 +228,13 @@ def make_case(problem: ProblemSpec, rows: Rows, strategy: str) -> TestCase:
         raise ValueError("incorrect number of input rows")
     lines = [str(len(rows))] if problem.counted else []
     names = {field.name for field in problem.fields}
+    prefix_size = 0
+    if problem.group_initial_integers:
+        prefix_size = sum(1 for _ in takewhile(lambda field: isinstance(field, IntField), problem.fields))
     for row in rows:
         if row.keys() != names:
             raise ValueError("input fields do not match the problem specification")
+        row_start = len(lines)
         for field in problem.fields:
             value = row[field.name]
             if isinstance(field, ArrayField):
@@ -245,6 +251,9 @@ def make_case(problem: ProblemSpec, rows: Rows, strategy: str) -> TestCase:
                     raise ValueError(f"{field.name}: expected a string")
                 if value:
                     lines.append(value)
+        if prefix_size > 1:
+            prefix_end = row_start + prefix_size
+            lines[row_start:prefix_end] = [" ".join(lines[row_start:prefix_end])]
     stdin = "\n".join(lines) + "\n"
     if parse_input(problem, stdin) != rows:
         raise ValueError("input values changed during serialization")
@@ -284,7 +293,7 @@ def _number(low: int, high: int, strategy: str, variant: int, rng: random.Random
         return high
     if strategy == "all_negative" and low < 0:
         return low if variant == 0 else rng.randint(low, min(high, -1))
-    if strategy in {"zero", "single", "empty", "all_equal"}:
+    if strategy in {"zero", "single", "empty", "all_equal", "duplicates"}:
         return _clamp(0 if variant == 0 else variant, low, high)
     return rng.randint(low, high)
 
@@ -365,12 +374,24 @@ def _row(
                 for _ in range(length)
             )
     target = next((field for field in problem.fields if isinstance(field, IntField) and field.name == "target" and field.name not in bounds), None)
-    values = next((value for value in row.values() if isinstance(value, list) and value), [])
+    array = next((field for field in problem.fields if isinstance(field, ArrayField) and row[field.name]), None)
+    values = row[array.name] if array is not None else []
+    assert isinstance(values, list)
     if target is not None and values:
         if strategy == "binary_boundary":
             row[target.name] = _clamp(values[-1 if variant % 2 == 0 else 0], target.min, target.max)
-        elif strategy == "unsorted" and len(values) >= 3 and variant <= 1:
-            row[target.name] = _clamp(values[1] + values[2], target.min, target.max)
+        elif strategy == "duplicates" and values.count(values[0]) > 1 and target.min <= values[0] <= target.max:
+            row[target.name] = values[0]
+        elif strategy == "unsorted" and array is not None and len(values) >= 3 and variant <= 1:
+            pair_sum = values[1] + values[2]
+            if array.order != "sorted" and not array.distinct and array.min < array.max:
+                minimum = max(2 * array.min, target.min)
+                maximum = min(2 * (array.max - 1), target.max)
+                if minimum <= maximum:
+                    pair_sum = _clamp(1 - variant, minimum, maximum)
+                    midpoint = pair_sum // 2
+                    values[:3] = [array.max, midpoint, pair_sum - midpoint]
+            row[target.name] = _clamp(pair_sum, target.min, target.max)
     return row
 
 

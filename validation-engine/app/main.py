@@ -12,6 +12,11 @@ from .models import (
     ErrorEnvelope, GeneratedTests, GenerateRequest, InputRequest, InputResponse, MinimizeRequest, MutationReport,
     MutationRequest, StructuredError, ValidationReport, ValidationRequest,
 )
+from .product_contract import (
+    PRODUCT_STRATEGY_ALIASES, ProductError, ProductMutationReport, ProductMutationRequest,
+    ProductValidationReport, ProductValidationRequest, product_error, product_mutation_report,
+    product_validation_report, to_mutation_request, to_validation_request,
+)
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 POST_ERRORS = {
@@ -22,7 +27,17 @@ POST_ERRORS = {
 WORKFLOW_ERRORS = {**POST_ERRORS, 503: {"model": ErrorEnvelope, "description": "Workflow capacity in use"}}
 
 
-def error_response(status: int, code: str, message: str, *, retryable=False, fields=None):
+class ProductErrorEnvelope(ErrorEnvelope):
+    error: ProductError
+
+
+PRODUCT_ERRORS = {status: {**details, "model": ProductErrorEnvelope} for status, details in WORKFLOW_ERRORS.items()}
+
+
+def error_response(status: int, code: str, message: str, *, retryable=False, fields=None, product=False):
+    if product:
+        error = product_error(code, message, retryable=retryable, details={"fields": fields or []})
+        return JSONResponse(status_code=status, content={"error": error.model_dump(mode="json")})
     error = StructuredError(code=code, message=message, retryable=retryable, fields=fields or [])
     return JSONResponse(status_code=status, content={"error": error.model_dump()})
 
@@ -36,8 +51,10 @@ class BoundedJSON:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
+        product = scope.get("path", "").startswith("/api/v1/")
         if headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            await error_response(415, "json_required", "Send application/json.")(scope, receive, send)
+            response = error_response(415, "json_required", "Send application/json.", product=product)
+            await response(scope, receive, send)
             return
         data = bytearray()
         while True:
@@ -46,7 +63,8 @@ class BoundedJSON:
                 return
             body = message.get("body", b"")
             if len(data) + len(body) > MAX_BODY_BYTES:
-                await error_response(413, "body_too_large", "Request exceeds 2 MiB.")(scope, receive, send)
+                response = error_response(413, "body_too_large", "Request exceeds 2 MiB.", product=product)
+                await response(scope, receive, send)
                 return
             data.extend(body)
             if not message.get("more_body", False):
@@ -72,17 +90,24 @@ def create_app(runner: Runner | None = None) -> FastAPI:
     api.add_middleware(BoundedJSON)
 
     @api.exception_handler(RequestValidationError)
-    async def invalid_request(_request: Request, exc: RequestValidationError):
+    async def invalid_request(request: Request, exc: RequestValidationError):
         fields = [{"path": list(error["loc"]), "type": error["type"]} for error in exc.errors()]
-        return error_response(422, "invalid_request", "Request schema validation failed.", fields=fields)
+        return error_response(422, "invalid_request", "Request schema validation failed.", fields=fields,
+                              product=request.url.path.startswith("/api/v1/"))
 
     @api.exception_handler(ValueError)
-    async def invalid_input(_request: Request, exc: ValueError):
-        return error_response(422, "invalid_input", str(exc))
+    async def invalid_input(request: Request, exc: ValueError):
+        product = request.url.path.startswith("/api/v1/")
+        if product:
+            message = "The formal schema, strategy, or submission exceeds the supported contract."
+        else:
+            message = str(exc)
+        return error_response(422, "invalid_input", message, product=product)
 
-    def limited(semaphore, operation, *args, **kwargs):
+    def limited(semaphore, operation, *args, product=False, **kwargs):
         if not semaphore.acquire(blocking=False):
-            return error_response(503, "engine_busy", "Workflow capacity is in use.", retryable=True)
+            return error_response(503, "engine_busy", "Workflow capacity is in use.",
+                                  retryable=True, product=product)
         try:
             return operation(*args, **kwargs)
         finally:
@@ -96,7 +121,7 @@ def create_app(runner: Runner | None = None) -> FastAPI:
     def capabilities():
         return {"schema_version": "1", "languages": ["cpp17"], "comparator": "tokens",
                 "strategies": sorted(SUPPORTED_STRATEGIES), "max_concurrent_workflows": 1,
-                "max_concurrent_generators": 2}
+                "max_concurrent_generators": 2, "product_strategy_aliases": PRODUCT_STRATEGY_ALIASES}
 
     @api.post("/v1/validate-input", response_model=InputResponse, responses=POST_ERRORS)
     def validate_input(request: InputRequest):
@@ -118,6 +143,25 @@ def create_app(runner: Runner | None = None) -> FastAPI:
     @api.post("/v1/evaluate-test-suite", response_model=MutationReport, responses=WORKFLOW_ERRORS)
     def evaluate_test_suite(request: MutationRequest):
         return limited(worker, engine.mutation, request)
+
+    def product_validate_operation(request):
+        report = engine.validate(to_validation_request(request))
+        return product_validation_report(report, request)
+
+    def product_mutation_operation(request):
+        report = engine.mutation(to_mutation_request(request))
+        if not report.complete:
+            error = report.error or StructuredError(code="mutation_incomplete", message="Mutation evaluation was incomplete.")
+            return error_response(503, error.code, error.message, retryable=error.retryable, product=True)
+        return product_mutation_report(report, request)
+
+    @api.post("/api/v1/validate", response_model=ProductValidationReport, responses=PRODUCT_ERRORS)
+    def product_validate(request: ProductValidationRequest):
+        return limited(worker, product_validate_operation, request, product=True)
+
+    @api.post("/api/v1/evaluate-suite", response_model=ProductMutationReport, responses=PRODUCT_ERRORS)
+    def product_evaluate_suite(request: ProductMutationRequest):
+        return limited(worker, product_mutation_operation, request, product=True)
 
     return api
 

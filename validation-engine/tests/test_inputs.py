@@ -110,3 +110,27 @@ def test_reductions_preserve_dependent_lengths_and_constraints():
         assert parse_input(problem, make_case(problem, variant, "reduction").stdin) == variant
         assert complexity(variant) < complexity(rows)
     assert list(reductions(problem, rows, stop=lambda: True)) == []
+
+
+def test_targeted_cases_follow_compatible_targets_and_scalar_line_layout():
+    specification = {
+        "id": "targeted-array",
+        "fields": [
+            {"kind": "int", "name": "n", "min": 1, "max": 12},
+            {"kind": "int", "name": "target", "min": -100, "max": 100},
+            {"kind": "array", "name": "values", "length_from": "n", "min": -100, "max": 100},
+        ],
+    }
+    expanded = ProblemSpec.model_validate(specification)
+    grouped = ProblemSpec.model_validate({**specification, "group_initial_integers": True})
+    cases, _ = generate_tests(grouped, [Strategy(id="unsorted")], seed=42, count=1)
+    row = parse_input(grouped, cases[0].stdin)[0]
+    assert row["values"][0] > row["values"][1]
+    assert row["values"][1] + row["values"][2] == row["target"]
+    assert cases[0].stdin.splitlines()[0] == f"{row['n']} {row['target']}"
+    assert make_case(expanded, [row], "unsorted").stdin.splitlines()[:2] == [str(row["n"]), str(row["target"])]
+
+    cases, _ = generate_tests(grouped, [Strategy(id="duplicates")], seed=42, count=1)
+    row = parse_input(grouped, cases[0].stdin)[0]
+    assert len(row["values"]) >= 3
+    assert row["values"].count(row["target"]) >= 3

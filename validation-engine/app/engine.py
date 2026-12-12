@@ -88,7 +88,11 @@ class _Work:
     def __init__(self, runner: Runner, limits: Limits):
         self.runner = runner
         self.limits = limits
-        self.deadline = monotonic() + limits.wall_seconds
+        self.started = monotonic()
+        self.deadline = self.started + limits.wall_seconds
+
+    def elapsed_ms(self) -> int:
+        return round((monotonic() - self.started) * 1000)
 
     def compile(self, submission: Submission) -> tuple[bytes | None, ExecutionResult | None]:
         if self.deadline - monotonic() < self.limits.compile_seconds:
@@ -118,6 +122,11 @@ class Engine:
 
     def validate(self, request: ValidationRequest, stdin: str | None = None) -> ValidationReport:
         work = _Work(self.runner, request.limits)
+        report = self._validate(work, request, stdin)
+        report.duration_ms = work.elapsed_ms()
+        return report
+
+    def _validate(self, work: _Work, request: ValidationRequest, stdin: str | None) -> ValidationReport:
         suite = generate(request) if stdin is None else GeneratedTests(
             seed=request.seed, warnings=[],
             cases=[make_case(request.problem, parse_input(request.problem, stdin), "provided")],
@@ -147,6 +156,8 @@ class Engine:
                 report.error = _budget_error()
                 break
             report.cases.append(evidence)
+            if report.first_failure_ms is None and evidence.outcome in VERIFIED:
+                report.first_failure_ms = work.elapsed_ms()
             if evidence.outcome == "infrastructure_error":
                 report.error = _sandbox_error()
                 break
@@ -276,6 +287,7 @@ class Engine:
         return MutationReport(
             problem=request.problem, reference_compile=result, cases=suite.cases,
             reference_cases=reference_cases, replay=replay,
+            duration_ms=work.elapsed_ms(),
             complete=error is None and inconclusive == 0, mutants=mutants,
             supplied=len(mutants), executable=executable, detected=detected, surviving=surviving,
             compile_invalid=invalid, inconclusive=inconclusive,

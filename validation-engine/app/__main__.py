@@ -52,6 +52,11 @@ def main() -> int:
                       choices=["all", *(p.stem for p in sorted(FIXTURES.glob("*.json")))])
     for command in ("generate", "validate", "mutate"):
         subcommands.add_parser(command).add_argument("request", type=Path)
+    benchmark = subcommands.add_parser("benchmark", help="Run Sagnik's shared benchmark catalog")
+    benchmark.add_argument("catalog", type=Path)
+    benchmark.add_argument("--seed", type=int, default=42)
+    benchmark.add_argument("--count", type=int, default=8)
+    benchmark.add_argument("--wall-seconds", type=float, default=120)
     args = parser.parse_args()
     if args.command == "serve":
         import uvicorn
@@ -60,6 +65,14 @@ def main() -> int:
 
     engine = Engine(DockerRunner())
     try:
+        if args.command == "benchmark":
+            from .benchmark import benchmark_catalog
+
+            rows = benchmark_catalog(args.catalog, engine, args.seed, args.count, args.wall_seconds)
+            print(json.dumps(rows, indent=2))
+            return 0 if rows and all(
+                row["validation"]["complete"] and row["mutation"]["complete"] for row in rows
+            ) else 1
         if args.command == "demo":
             rows = standalone_demo(args.fixture, engine)
             print(json.dumps(rows, indent=2, default=lambda model: model.model_dump(mode="json")))

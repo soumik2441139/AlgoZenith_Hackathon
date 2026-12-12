@@ -27,6 +27,7 @@
 - **Core endpoints:** _TBD_
 - **Validation engine proposal:** Loopback port `8002`, configurable via `CODEDNA_VALIDATION_PORT`. `CODEDNA_SANDBOX_IMAGE` selects the local runner image. The isolated test suite uses `CODEDNA_DOCKER_TESTS`.
 - **Validation engine routes:** `GET /health`, `GET /capabilities`, and `POST /v1/{validate-input,generate-tests,validate-solution,minimize-counterexample,evaluate-test-suite}`. Engine-local examples and OpenAPI are ready for team review.
+- **Product validation adapter:** `POST /api/v1/validate` and `POST /api/v1/evaluate-suite` match the backend at `ea1276c`. Set `CODEDNA_PRODUCT_WALL_SECONDS` on the engine and a longer `SERVICE_TIMEOUT_SECONDS` on the backend for live mutation runs.
 
 ## Milestones
 
@@ -41,3 +42,4 @@
 
 - **2026-12-11:** Initialized `hackathon_12thDec` repo with shared `.agents/` (8 agents, 6 skills), `AGENTS.md`, and `PROJECT_TRACKER.md`. Next action: define the hackathon idea, tech stack, and teammate folder split.
 - **2026-12-12:** Added the standalone validation engine on `feature/validation-engine`. Offline generation and simulated workflow verification run in this checkout. Live C++17 verification requires the local Linux Docker sandbox. The engine's v1 integration proposal is pending team review.
+- **2026-12-12:** Fast-forwarded the standalone engine to `raunak`, added the product compatibility adapter, and verified real HTTP fail-closed behavior with Sagnik's backend. A Linux Docker installation is still needed to verify C++ execution and record mutation and reduction evidence.

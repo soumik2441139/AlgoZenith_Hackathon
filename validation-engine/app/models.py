@@ -148,6 +148,8 @@ class ValidationReport(Model):
     verdict: Verdict
     complete: bool
     planned_cases: int
+    first_failure_ms: int | None = None
+    duration_ms: int | None = None
     replay: Replay
     cases: list[CaseEvidence] = Field(default_factory=list)
     reference_compile: ExecutionResult | None = None
@@ -169,6 +171,7 @@ class MutationReport(Model):
     schema_version: Literal["1"] = "1"
     problem: ProblemSpec
     complete: bool
+    duration_ms: int | None = None
     replay: Replay
     reference_compile: ExecutionResult | None
     cases: list[TestCase]
