@@ -1,45 +1,39 @@
-# Project Tracker: CodeDNA (Hackathon 12th Dec — Holocron)
+# Project Tracker: CodeDNA (Holocron Hackathon)
 
-- **Mode:** Hackathon (Demo-first, time-boxed)
+- **Mode:** Hackathon (Demo-first, evidence-grounded, fail-closed)
 - **Project Name:** CodeDNA — Adversarial Coding Intelligence
-- **One-Line Goal:** Challenge programmer solutions with targeted adversarial tests, isolated C++17 validation, counterexample shrinking, and persistent mistake memory.
-- **Current Phase:** Phase 3 — Core MVP Happy Path (Mock-integrated full stack ready; awaiting live `ai-service/` and `validation-engine/` wiring)
-- **Tech Stack:** Frontend: React + TypeScript + Vite + Tailwind + Monaco + Recharts | Backend: Python + FastAPI + Pydantic + SQLAlchemy | DB: SQLite | AI Service: `localhost:8001` (`soumik`) | Validation Engine: `localhost:8002` (`raunak`)
+- **Tagline:** *Don't let AI solve your problem. Let it challenge your solution.*
+- **Philosophy:** AI hypothesizes. Our engine verifies. The programmer learns.
+- **Current Phase:** Master Integration (`integration/codedna-rc1`) — all 3 subsystems merged (`sagnik` `8d93862`, `raunak` `613b9ef`, `soumik` `db1f69f`); awaiting Docker sandbox verification & live AI key verification before `main` merge.
+- **Tech Stack:**
+  - **Frontend (`frontend/`):** React 18, TypeScript, Vite, Tailwind CSS, Nginx (port `5173` dev / `8080` prod)
+  - **Backend (`backend/`, `database/`):** Python, FastAPI, Pydantic v2, SQLAlchemy + SQLite (port `8000`)
+  - **AI Intelligence Service (`ai-service/`):** Python, FastAPI, Pydantic v2, HTTPX OpenAI-compatible provider + Mock + Deterministic Fallback (port `8001`)
+  - **Adversarial Validation Engine (`validation-engine/`):** Python, FastAPI, Pydantic v2, isolated Docker C++17 sandbox (port `8002`)
 - **Team Ownership:**
-  - Frontend / Backend / Database (`frontend/`, `backend/`, `database/`): Sagnik (`sagnik`)
-  - AI Intelligence Service (`ai-service/`): Soumik (`soumik`)
-  - Adversarial Validation Engine (`validation-engine/`): Raunak (`raunak`)
-- **Links / Ports:** Frontend `http://localhost:5173` | Backend `http://localhost:8000` | AI `http://localhost:8001` | Validation Engine `http://localhost:8002` | Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git
-
-## Active Team Agents & Skills (`.agents/`)
-
-| Type | Name | Status | When to Use |
-| :--- | :--- | :--- | :--- |
-| Agent | `planner`, `architect` | Active | Phase 1–2 scope, API contracts & DB schema |
-| Skill | `orch-build-mvp`, `blueprint` | Active | Phase 1–3 rapid MVP blueprint & feature slices |
-| Skill | `frontend-design-direction`, `make-interfaces-feel-better` | Queued | Phase 3–4 polished UI (no generic AI slop) |
-| Agent | `build-error-resolver`, `e2e-runner`, `code-reviewer`, `security-reviewer`, `tdd-guide`, `database-reviewer` | Queued | Phase 3–5 bug fixes, E2E checks & pre-deploy review |
-| Skill | `frontend-slides`, `investor-materials` | Queued | Phase 6 pitch deck & judge storyline |
+  - **Soumik (`soumik`):** `ai-service/`, master architecture, `main` integration, and Microsoft Azure deployment.
+  - **Raunak (`raunak`):** `validation-engine/`, deterministic adversarial generation, isolated C++17 execution, minimization, and mutation testing.
+  - **Sagnik (`sagnik`):** `frontend/`, `backend/`, `database/`, canonical `contracts/codedna_contracts_v1.json`, `fixtures/problems.json`, and product orchestration.
+- **Links / Ports:** Local: Frontend `5173`, Backend `8000`, AI `8001`, Validation `8002` | Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git | Live URL: _Pending Azure deployment authorization_
 
 ## Shared API & Env Contract
 
-- **Required env vars (see `.env.example`):** _TBD_
-- **Core endpoints:** _TBD_
-- **Validation engine proposal:** Loopback port `8002`, configurable via `CODEDNA_VALIDATION_PORT`. `CODEDNA_SANDBOX_IMAGE` selects the local runner image. The isolated test suite uses `CODEDNA_DOCKER_TESTS`.
-- **Validation engine routes:** `GET /health`, `GET /capabilities`, and `POST /v1/{validate-input,generate-tests,validate-solution,minimize-counterexample,evaluate-test-suite}`. Engine-local examples and OpenAPI are ready for team review.
-- **Product validation adapter:** `POST /api/v1/validate` and `POST /api/v1/evaluate-suite` match the backend at `ea1276c`. Set `CODEDNA_PRODUCT_WALL_SECONDS` on the engine and a longer `SERVICE_TIMEOUT_SECONDS` on the backend for live mutation runs.
+- **Canonical Contract Source of Truth:** `contracts/codedna_contracts_v1.json` (`schema_version = "1.0.0"`) and `fixtures/problems.json` (5 curated C++17 benchmarks; `binary-search-boundary` reduced fixture corrected to `3 5 / 5 5 5` in `8d93862`, pending Docker sandbox replay for Issue #1).
+- **Required env vars:** See `.env.example`, `.env.prod.example`, and `ai-service/.env.example` (zero secrets committed).
+- **Service Endpoints:**
+  - Backend (`8000`): `/api/v1/health`, `/api/v1/services/status`, `/api/v1/problems`, `/api/v1/sessions`, `/api/v1/test-suites/evaluate`, `/api/v1/mistakes`
+  - AI Service (`8001`): `GET /health`, `GET /capabilities`, `POST /api/v1/analyze`, `POST /api/v1/explain`, plus standalone `/v1/*`
+  - Validation Engine (`8002`): `GET /health`, `GET /capabilities`, `POST /api/v1/validate`, `POST /api/v1/evaluate-suite`, plus standalone `/v1/*`
 
 ## Milestones
 
-- [ ] **Phase 1 — Idea, Research & Scope Lock:** Lock 1 killer demo flow + max 3 core features (try `/grill-me`)
-- [ ] **Phase 2 — Stack, Repo & Schema Setup:** Scaffold folders, DB/Auth/env, verify local dev server boots
-- [ ] **Phase 3 — Core MVP Happy Path:** Primary user journey working end-to-end with real data/API calls
-- [ ] **Phase 4 — UI Polish & Live QA:** Polish UI and verify end-to-end flows
-- [ ] **Phase 5 — Live Cloud Deploy:** Deploy live URL and smoke-test on a clean browser
-- [ ] **Phase 6 — Pitch Slides & 60s Demo Video:** Finalize pitch deck and live/recorded demo walkthrough
+- [x] **Phase 1 — Idea, Research & Scope Lock:** Locked CodeDNA (Problem Statement IV) with 5 shared C++17 benchmarks.
+- [x] **Phase 2 — Independent Subsystem Implementations:** Completed `frontend/`+`backend/`+`database/` (`sagnik`), `validation-engine/` (`raunak`), and `ai-service/` (`soumik`).
+- [x] **Phase 3 — Master Integration Branch (`integration/codedna-rc1`):** Merged all three branches cleanly with zero code conflicts; reconciled contracts, production Compose, README, and Azure deployment guide.
+- [ ] **Phase 4 — Live Release Gate Verification:** Run Docker C++17 sandbox suite (`validation-engine/RELEASE_GATE.md`), verify Issue #1 (`3 5 / 5 5 5`), and run opt-in live LLM provider check with local `AI_API_KEY`.
+- [ ] **Phase 5 — Controlled `main` Merge & Azure Deployment:** Soumik reviews PRs into `main` and deploys App VM + Private Worker VM on Microsoft Azure.
 
 ## Decisions & Progress Log
 
-- **2026-12-11:** Initialized `hackathon_12thDec` repo with shared `.agents/` (8 agents, 6 skills), `AGENTS.md`, and `PROJECT_TRACKER.md`. Next action: define the hackathon idea, tech stack, and teammate folder split.
-- **2026-12-12:** Added the standalone validation engine on `feature/validation-engine`. Offline generation and simulated workflow verification run in this checkout. Live C++17 verification requires the local Linux Docker sandbox. The engine's v1 integration proposal is pending team review.
-- **2026-12-12:** Fast-forwarded the standalone engine to `raunak`, added the product compatibility adapter, and verified real HTTP fail-closed behavior with Sagnik's backend. A Linux Docker installation is still needed to verify C++ execution and record mutation and reduction evidence.
+- **2026-12-12 (Master Integration):** Created `integration/codedna-rc1` from `origin/main` (`4f4ab30`) and merged `origin/sagnik` (`8d93862`), `origin/raunak` (`613b9ef`), and `soumik` (`db1f69f`). Only `PROJECT_TRACKER.md` required merge reconciliation.
+- **2026-12-12 (Subsystem Deliveries):** Sagnik delivered product UI/backend/SQLite/Playwright E2E + Issue #1 binary-search fixture fix (`8d93862`); Raunak delivered standalone & product-compatible validation engine + `RELEASE_GATE.md` (`613b9ef`); Soumik delivered standalone & product-compatible AI Intelligence Service + Azure Dockerfile (`db1f69f`).
