@@ -1,15 +1,16 @@
 # Project Tracker: Hackathon 12th Dec
 
 - **Mode:** Hackathon (Demo-first, time-boxed)
-- **Project Name:** _TBD_
-- **One-Line Goal:** _TBD — fill in problem, target user, and core demo outcome_
-- **Current Phase:** Phase 1 — Idea, Research & Scope Lock
-- **Tech Stack:** _TBD (e.g. Frontend + Backend + DB/Auth + AI/APIs + Deploy)_
+- **Project Name:** CodeDNA
+- **One-Line Goal:** Challenge competitive-programming solutions with constraint-valid adversarial tests, reproducible execution evidence, and minimized counterexamples.
+- **Current Phase:** AI Intelligence Service (`ai-service/`) implemented, tested, reviewed, and ready for PR on `soumik`; awaiting validation-engine and backend integration.
+- **Tech Stack:** Proposed: React/TypeScript/Vite/Tailwind frontend; Python/FastAPI/Pydantic services; SQLite; isolated C++17 execution; Pytest/Vitest/Playwright. No dependencies installed or pinned yet.
 - **Team Ownership:**
-  - Frontend (`frontend/`): _TBD_
-  - Backend (`backend/`): _TBD_
-  - AI / Integrations / Pitch: _TBD_
-- **Links / Ports:** Local: _TBD_ | Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git | Live URL: _TBD_
+  - Soumik (`soumik`): `ai-service/`, AI intelligence and architecture.
+  - Raunak (`raunak`): `validation-engine/`, deterministic adversarial validation and isolated execution.
+  - Sagnik (`sagnik`): `frontend/`, `backend/`, `database/`, product and integration.
+  - Shared contracts and fixtures: coordinated team review required before adoption.
+- **Links / Ports:** No running services. Proposed loopback ports: frontend 5173, backend 8000, AI 8001, validation 8002. Repo: https://github.com/soumik2441139/AlgoZenith_Hackathon.git | Live URL: none.
 
 ## Active Team Agents & Skills (`.agents/`)
 
@@ -23,8 +24,10 @@
 
 ## Shared API & Env Contract
 
-- **Required env vars (see `.env.example`):** _TBD_
-- **Core endpoints:** _TBD_
+- **Required env vars (see `ai-service/.env.example`):** `AI_ENABLED`, `USE_MOCK_AI`, `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, `AI_BASE_URL`, `AI_SERVICE_PORT` (default `8001`), `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`, `AI_MAX_OUTPUT_TOKENS`
+- **Core endpoints (`ai-service/`, port `8001`):** `GET /health`, `GET /capabilities`, `POST /v1/analyze`, `POST /v1/model-wrong-approaches`, `POST /v1/explain`, `POST /v1/hints`, `POST /v1/prioritize-strategies`
+- **Contract status:** No existing schemas, fixtures, or `.env.example`. See `docs/INITIALIZATION.md` for proposals; these are not approved or implemented interfaces.
+- **Branch policy for CodeDNA:** Use the existing teammate branches per the initialization directive; do not create `feat/*` branches, develop on `main`, or merge without team authorization. This supersedes the generic branch guidance for this task.
 
 ## Milestones
 
@@ -37,4 +40,6 @@
 
 ## Decisions & Progress Log
 
+- **2026-12-12 (AI Service Delivery):** Implemented standalone `ai-service/` on branch `soumik` (Modules A–L, OpenAI-compatible provider + Mock provider + deterministic fallback, security guards, shared v1 schemas, 5-problem benchmark fixtures, 27 automated tests [26 pass, 1 opt-in live test skipped], quality evaluation harness, standalone Demos A–E, and security/code review remediation). Ready for reviewed PR into `main`.
+- **2026-12-12:** Completed repository discovery on `soumik` (Soumik: AI service/architecture). Fetched origin: `main`, `soumik`, `raunak`, and `sagnik` all point to `4f4ab30`; no divergence or merge required. Inspected root instructions, tracker, README, ignore rules, planner and architect definitions, and agent/skill inventories. Prepared initialization and shared-foundation proposals in `docs/INITIALIZATION.md`. Team approval and individual subsystem prompt remain pending; no service implementation or runtime verification performed.
 - **2026-12-11:** Initialized `hackathon_12thDec` repo with shared `.agents/` (8 agents, 6 skills), `AGENTS.md`, and `PROJECT_TRACKER.md`. Next action: define the hackathon idea, tech stack, and teammate folder split.
