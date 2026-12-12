@@ -115,8 +115,9 @@ def _deterministic_explanation(problem: Problem, report: ValidationReport) -> Ex
     )
 
 
-def _mistake_fingerprint(profile_id: str, problem_id: str, category: str) -> str:
-    raw = f"{profile_id}:{problem_id}:{category}"
+def _mistake_fingerprint(profile_id: str, problem_id: str, category: str, is_simulated: bool = False) -> str:
+    mode = "mock" if is_simulated else "real"
+    raw = f"{profile_id}:{problem_id}:{category}:{mode}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -135,7 +136,7 @@ def record_mistake_from_session(
         return None
 
     category = explanation.suggested_category or problem.category or "unclassified_failure"
-    fp = _mistake_fingerprint(session.profile_id, problem.problem_id, category)
+    fp = _mistake_fingerprint(session.profile_id, problem.problem_id, category, is_simulated=report.is_simulated)
     exposing_input = (
         failing.counterexample.reduced_input
         if failing.counterexample and failing.counterexample.reduction_succeeded

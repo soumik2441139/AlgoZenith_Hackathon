@@ -477,9 +477,12 @@ async def export_test_suite(
 async def list_mistakes(
     category: str | None = None,
     correction_status: str | None = None,
+    include_simulated: bool = Query(True),
     db: Session = Depends(get_db),
 ):
     q = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
+    if not include_simulated:
+        q = q.filter(MistakeEntity.is_simulated.is_(False))
     if category:
         q = q.filter(MistakeEntity.category == category)
     if correction_status:
@@ -558,8 +561,16 @@ async def dashboard_summary(db: Session = Depends(get_db)):
     verified_failures = sum(
         1 for s in sessions if s.mode == "programmer" and s.verdict == "verified_failure_found"
     )
+    verified_failures_real = sum(
+        1
+        for s in sessions
+        if s.mode == "programmer" and s.verdict == "verified_failure_found" and not s.is_simulated
+    )
+    simulated_failures = verified_failures - verified_failures_real
     total_tests_executed = sum(int((s.summary_metrics or {}).get("tests_executed", 0)) for s in sessions)
     resolved_counterexamples = sum(1 for m in mistakes if m.correction_status == "resolved")
+    real_mistake_count = sum(1 for m in mistakes if not m.is_simulated)
+    simulated_mistake_count = sum(1 for m in mistakes if m.is_simulated)
 
     by_category: dict[str, int] = {}
     for m in mistakes:
@@ -588,6 +599,10 @@ async def dashboard_summary(db: Session = Depends(get_db)):
     return {
         "total_sessions": total_sessions,
         "verified_failures_discovered": verified_failures,
+        "verified_failures_real": verified_failures_real,
+        "simulated_failures": simulated_failures,
+        "real_mistakes": real_mistake_count,
+        "simulated_mistakes": simulated_mistake_count,
         "total_tests_executed": total_tests_executed,
         "resolved_counterexamples": resolved_counterexamples,
         "recurring_mistake_categories": len(by_category),
