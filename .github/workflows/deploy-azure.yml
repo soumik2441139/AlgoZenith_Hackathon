@@ -110,6 +110,9 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Checkout repository for deployment script
+        uses: actions/checkout@v4
+
       - name: Backup DB, deploy manifest-verified digests & enforce full failure recovery
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
@@ -142,148 +145,7 @@ jobs:
               "RB_SB_REF=${RB_SB_REF}" \
               "GHCR_OWNER=${OWNER_LOWER}" \
             --protected-parameters "GHCR_TOKEN=${GHCR_TOKEN}" \
-            --script '
-              set -euo pipefail
-              REPO_DIR="/opt/codedna/repo"
-              RELEASES_DIR="/opt/codedna/releases"
-              CURRENT_WORKER="/opt/codedna/current-worker"
-              WORKER_ENV="/opt/codedna/worker.env"
-              BACKUP_DIR="/opt/codedna/backups"
-              SNAPSHOT_FILE="/opt/codedna/pre-deploy-snapshot.env"
-              ROLLED_BACK="false"
-
-              mkdir -p "$RELEASES_DIR" "$BACKUP_DIR"
-              cd "$REPO_DIR"
-
-              echo "=== 1. Pre-deploy SQLite online backup ==="
-              TS=$(date -u +%Y%m%dT%H%M%SZ)
-              if docker ps -q -f name=codedna-backend | grep -q .; then
-                docker exec codedna-backend python -c "import sqlite3; s=sqlite3.connect('/data/codedna.db'); d=sqlite3.connect('/data/pre-deploy-${IMAGE_TAG}-${TS}.db'); s.backup(d); d.close(); s.close()"
-                docker cp "codedna-backend:/data/pre-deploy-${IMAGE_TAG}-${TS}.db" "${BACKUP_DIR}/codedna-pre-${IMAGE_TAG}-${TS}.db"
-                docker exec codedna-backend rm -f "/data/pre-deploy-${IMAGE_TAG}-${TS}.db"
-                echo "Backed up SQLite DB to ${BACKUP_DIR}/codedna-pre-${IMAGE_TAG}-${TS}.db"
-              else
-                echo "No running codedna-backend container found; skipping online container backup."
-              fi
-
-              echo "=== 2. Snapshot pre-deploy running images & worker for first-release rollback ==="
-              PREV_FE=$(docker inspect --format "{{.Image}}" codedna-frontend 2>/dev/null || true)
-              PREV_BE=$(docker inspect --format "{{.Image}}" codedna-backend 2>/dev/null || true)
-              PREV_AI=$(docker inspect --format "{{.Image}}" codedna-ai-service 2>/dev/null || true)
-              PREV_SB=$(docker image inspect --format "{{.Id}}" codedna-sandbox:local 2>/dev/null || true)
-              PREV_WORKER=$(readlink -f "$CURRENT_WORKER" 2>/dev/null || true)
-              PREV_GIT_SHA=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
-              printf "%s\n" \
-                "PREV_FE=${PREV_FE}" \
-                "PREV_BE=${PREV_BE}" \
-                "PREV_AI=${PREV_AI}" \
-                "PREV_SB=${PREV_SB}" \
-                "PREV_WORKER=${PREV_WORKER}" \
-                "PREV_GIT_SHA=${PREV_GIT_SHA}" > "$SNAPSHOT_FILE"
-
-              verify_health() {
-                echo "=== Polling readiness (max 60s) ==="
-                for i in $(seq 1 30); do
-                  if curl -fsS http://127.0.0.1:8080/ >/dev/null 2>&1 \
-                     && STATUS_JSON=$(curl -fsS http://127.0.0.1:8080/api/v1/services/status 2>/dev/null); then
-                    if python3 -c "import json, sys; s = json.loads(sys.argv[1]); assert s.get('database', {}).get('status') == 'ok' and s.get('ai_service', {}).get('status') == 'ok' and s.get('validation_engine', {}).get('sandbox_ready') is True, s" "$STATUS_JSON"; then
-                      curl -fsS http://127.0.0.1:8080/api/v1/problems | grep -q "max-element-negative"
-                      echo "All services healthy (frontend, backend, SQLite, AI, validation sandbox_ready=true)."
-                      return 0
-                    fi
-                  fi
-                  sleep 2
-                done
-                return 1
-              }
-
-              deploy_manifest() {
-                local TAG="$1" SHA="$2" FE="$3" BE="$4" AI="$5" SB="$6"
-                local REL_DIR="${RELEASES_DIR}/${TAG}"
-
-                echo "=== Pulling manifest-verified immutable digests for ${TAG} ==="
-                docker pull "$FE"
-                docker pull "$BE"
-                docker pull "$AI"
-                docker pull "$SB"
-
-                local SB_ID
-                SB_ID=$(docker image inspect --format "{{.Id}}" "$SB")
-
-                echo "=== Deploying versioned validation-engine worker (${SHA}) ==="
-                if [ ! -d "${REL_DIR}/validation-engine" ]; then
-                  mkdir -p "$REL_DIR"
-                  git -C "$REPO_DIR" archive "$SHA" validation-engine | tar -x -C "$REL_DIR"
-                  python3 -m venv "${REL_DIR}/venv"
-                  "${REL_DIR}/venv/bin/pip" install --no-cache-dir -r "${REL_DIR}/validation-engine/requirements.txt"
-                fi
-                ln -sfn "$REL_DIR" "$CURRENT_WORKER"
-                printf "%s\n" \
-                  "CODEDNA_SANDBOX_IMAGE=${SB_ID}" \
-                  "CODEDNA_RELEASE_TAG=${TAG}" \
-                  "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
-                chmod 600 "$WORKER_ENV"
-                systemctl restart codedna-validation.service
-
-                echo "=== Starting Compose stack from immutable digests (no build) ==="
-                git -C "$REPO_DIR" checkout --detach "$SHA"
-                CODEDNA_REGISTRY_OWNER="$GHCR_OWNER" \
-                CODEDNA_IMAGE_TAG="$TAG" \
-                CODEDNA_FRONTEND_IMAGE="$FE" \
-                CODEDNA_BACKEND_IMAGE="$BE" \
-                CODEDNA_AI_IMAGE="$AI" \
-                  docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml \
-                  up -d --no-build --pull never --remove-orphans
-              }
-
-              recover_on_failure() {
-                if [ "$ROLLED_BACK" = "true" ]; then
-                  return
-                fi
-                ROLLED_BACK="true"
-                echo "ERROR: Deployment failed for ${IMAGE_TAG}; initiating automatic recovery!"
-                if [ -n "$ROLLBACK_TAG" ] && [ -n "$RB_FE_REF" ]; then
-                  echo "=== Rolling back to CI-verified GHCR release ${ROLLBACK_TAG} ==="
-                  deploy_manifest "$ROLLBACK_TAG" "$RB_SHA" "$RB_FE_REF" "$RB_BE_REF" "$RB_AI_REF" "$RB_SB_REF" || true
-                  verify_health || echo "CRITICAL: GHCR rollback health check failed!"
-                elif [ -n "$PREV_FE" ] && [ -n "$PREV_BE" ] && [ -n "$PREV_AI" ]; then
-                  echo "=== First-release rollback: restoring pre-deploy local image snapshot ==="
-                  if [ -n "$PREV_WORKER" ] && [ -d "$PREV_WORKER" ]; then
-                    ln -sfn "$PREV_WORKER" "$CURRENT_WORKER"
-                  fi
-                  if [ -n "$PREV_SB" ]; then
-                    printf "%s\n" \
-                      "CODEDNA_SANDBOX_IMAGE=${PREV_SB}" \
-                      "CODEDNA_RELEASE_TAG=pre-deploy-snapshot" \
-                      "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
-                    chmod 600 "$WORKER_ENV"
-                  fi
-                  systemctl restart codedna-validation.service || true
-                  if [ -n "$PREV_GIT_SHA" ]; then
-                    git -C "$REPO_DIR" checkout --detach "$PREV_GIT_SHA" || true
-                  fi
-                  CODEDNA_REGISTRY_OWNER="$GHCR_OWNER" \
-                  CODEDNA_IMAGE_TAG="rollback" \
-                  CODEDNA_FRONTEND_IMAGE="$PREV_FE" \
-                  CODEDNA_BACKEND_IMAGE="$PREV_BE" \
-                  CODEDNA_AI_IMAGE="$PREV_AI" \
-                    docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml \
-                    up -d --no-build --pull never || true
-                  verify_health || echo "CRITICAL: Local snapshot rollback health check failed!"
-                fi
-              }
-              trap recover_on_failure ERR
-
-              git fetch origin --prune
-              printf "%s" "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_OWNER" --password-stdin
-
-              deploy_manifest "$IMAGE_TAG" "$TARGET_SHA" "$TARGET_FE_REF" "$TARGET_BE_REF" "$TARGET_AI_REF" "$TARGET_SB_REF"
-              if ! verify_health; then
-                recover_on_failure
-                exit 1
-              fi
-              echo "Deployment succeeded and verified for ${IMAGE_TAG} (${TARGET_SHA})."
-            '
+            --script @scripts/deploy_release.sh
 
           STATUS_JSON=$(az vm run-command show \
             --resource-group "$AZURE_RG" \
@@ -292,4 +154,14 @@ jobs:
             --expand instanceView \
             --output json)
 
-          python3 -c 'import json, sys; data = json.loads(sys.argv[1]); iv = data.get("instanceView", {}); state = iv.get("executionState"); rc = iv.get("exitCode"); print("State:", state, "ExitCode:", rc); print(iv.get("output") or ""); print(iv.get("error") or "", file=sys.stderr); sys.exit(0 if state == "Succeeded" and rc == 0 else 1)' "$STATUS_JSON"
+          python3 - "$STATUS_JSON" <<'PYEOF'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          iv = data.get("instanceView", {})
+          state = iv.get("executionState")
+          rc = iv.get("exitCode")
+          print("State:", state, "ExitCode:", rc)
+          print(iv.get("output") or "")
+          print(iv.get("error") or "", file=sys.stderr)
+          sys.exit(0 if state == "Succeeded" and rc == 0 else 1)
+          PYEOF
