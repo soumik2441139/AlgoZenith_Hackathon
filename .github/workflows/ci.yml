@@ -35,6 +35,22 @@ jobs:
     name: Backend Unit, Security & Concurrency Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: codedna_test
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: codedna_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U codedna_test -d codedna_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CODEDNA_TEST_POSTGRES_URL: postgresql+psycopg://codedna_test:local_ci_only@127.0.0.1:5432/codedna_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -98,6 +114,21 @@ jobs:
         run: |
           pip install -r backend/requirements.txt -r ai-service/requirements.txt
           python scripts/full_stack_integration_test.py
+      - name: Export the exact verified sandbox image
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Id}}' codedna-sandbox:local)" = "$CODEDNA_SANDBOX_IMAGE"
+          printf '%s\n' "$CODEDNA_SANDBOX_IMAGE" > sandbox-image.id
+          docker save --output sandbox-image.tar codedna-sandbox:local
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-sandbox-${{ github.sha }}
+          path: |
+            sandbox-image.tar
+            sandbox-image.id
+          retention-days: 5
+          compression-level: 0
+          if-no-files-found: error
 
   playwright-e2e:
     name: Playwright Browser E2E (Isolated Mock Backend)
@@ -173,7 +204,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Build all 4 images once (loaded locally for smoke test before promotion)
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sandbox-${{ github.sha }}
+          path: verified-sandbox
+      - name: Load and verify the sandbox tested by validation-sandbox
+        run: |
+          set -euo pipefail
+          docker load --input verified-sandbox/sandbox-image.tar
+          EXPECTED_ID=$(cat verified-sandbox/sandbox-image.id)
+          ACTUAL_ID=$(docker image inspect --format '{{.Id}}' codedna-sandbox:local)
+          test "$ACTUAL_ID" = "$EXPECTED_ID"
+          echo "Verified sandbox image identity: ${ACTUAL_ID}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build app images once and tag the verified sandbox for promotion
         env:
           OWNER_RAW: ${{ github.repository_owner }}
           SHORT_SHA: ${{ github.sha }}
@@ -184,12 +227,12 @@ jobs:
           echo "CODEDNA_REGISTRY_OWNER=${OWNER_LOWER}" >> "$GITHUB_ENV"
           echo "CODEDNA_IMAGE_TAG=${TAG}" >> "$GITHUB_ENV"
 
-          for svc in frontend backend ai-service sandbox; do
+          docker tag codedna-sandbox:local "ghcr.io/${OWNER_LOWER}/codedna-sandbox:${TAG}"
+          for svc in frontend backend ai-service; do
             case "$svc" in
               frontend)   CTX="."; DF="frontend/Dockerfile" ;;
               backend)    CTX="."; DF="backend/Dockerfile" ;;
               ai-service) CTX="./ai-service"; DF="ai-service/Dockerfile" ;;
-              sandbox)    CTX="./validation-engine"; DF="validation-engine/Dockerfile" ;;
             esac
             IMG="ghcr.io/${OWNER_LOWER}/codedna-${svc}:${TAG}"
             docker buildx build \

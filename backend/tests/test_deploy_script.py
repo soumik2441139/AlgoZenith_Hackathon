@@ -42,6 +42,7 @@ def _run_deploy(
     fail_rollback_health: bool = False,
     rollback_tag: str = "sha-000000000001",
     use_local_snapshot_only: bool = False,
+    previous_worker_exists: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     bash = _find_bash()
     if not bash:
@@ -58,6 +59,15 @@ def _run_deploy(
     log_file = tmp_path / "shim.log"
     state_file = tmp_path / "deployed_tag.txt"
     state_file.write_text("initial", encoding="utf-8")
+    previous_worker = tmp_path / "previous-worker"
+    previous_worker.mkdir()
+    worker_link = tmp_path / "current-worker"
+    # Portable POSIX-symlink model: the pointer file is read/written by the
+    # readlink/ln shims below, avoiding Windows symlink-creation privileges.
+    if previous_worker_exists:
+        worker_link.write_text(previous_worker.as_posix(), encoding="utf-8")
+    _write_shim(bin_dir, "readlink", 'cat "$2"\n')
+    _write_shim(bin_dir, "ln", 'printf "%s" "$2" > "$3"\n')
 
     _write_shim(
         bin_dir,
@@ -66,7 +76,13 @@ def _run_deploy(
 echo "docker $*" >> "{log_file.as_posix()}"
 case "$1" in
   ps) echo "abc123" ;;
-  exec) cat >/dev/null || true ;;
+  exec)
+    # Real `docker exec` only forwards heredoc stdin when interactive is enabled.
+    if [ "$2" != "-i" ] && [ "$3" = "python" ]; then
+      echo "Backup Python requires docker exec -i" >&2
+      exit 1
+    fi
+    cat >/dev/null || true ;;
   cp) touch "$3" ;;
   inspect) echo "sha256:previmage123" ;;
   image) echo "sha256:sandboxid123" ;;
@@ -222,3 +238,29 @@ def test_first_release_local_snapshot_rollback_when_no_ghcr_rollback_tag(tmp_pat
     assert "First-release rollback" in res.stdout
     assert "RECOVERY_SUCCEEDED" in res.stderr
     assert (tmp_path / "deployed_tag.txt").read_text(encoding="utf-8").strip() == "rollback"
+
+
+@pytest.mark.parametrize("service", ["fe", "be", "ai", "sb"])
+def test_rollback_pull_failure_cannot_be_hidden_by_later_healthy_commands(tmp_path: Path, service: str):
+    res = _run_deploy(
+        tmp_path,
+        fail_compose_tag="sha-aaaaaaaaaaaa",
+        fail_pull_ref=f"ghcr.io/o/{service}@sha256:rb{service}",
+    )
+    assert res.returncode == 2, res.stderr + res.stdout
+    assert "RECOVERY_SUCCEEDED" not in res.stderr
+    assert "CRITICAL: Rollback failed" in res.stderr
+
+
+def test_missing_previous_worker_cannot_claim_local_snapshot_recovery(tmp_path: Path):
+    res = _run_deploy(
+        tmp_path,
+        fail_compose_tag="sha-aaaaaaaaaaaa",
+        use_local_snapshot_only=True,
+        previous_worker_exists=False,
+    )
+    assert res.returncode == 2, res.stderr + res.stdout
+    assert "RECOVERY_SUCCEEDED" not in res.stderr
+    assert "No restorable pre-deploy validation worker/sandbox snapshot" in res.stderr
+    snapshot = (tmp_path / "snapshot.env").read_text(encoding="utf-8")
+    assert "PREV_WORKER=\n" in snapshot

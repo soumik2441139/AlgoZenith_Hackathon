@@ -8,21 +8,25 @@ Triggers on `pull_request` to `main` and `push` to `main` (avoiding duplicate fe
 
 ### Distinct Verification Scopes (Honest Coverage Boundaries)
 1. **Real Linux Docker C++17 Sandbox Verification (`validation-sandbox`):**
-   - Builds `codedna-sandbox:local`, resolves its immutable `sha256:` image ID, sets `CODEDNA_DOCKER_TESTS=1` and `CODEDNA_PRODUCT_ROOT=${{ github.workspace }}`, and executes all 86 validation-engine tests (real `g++` C++17 compilation, differential execution, counterexample minimization, mutation testing, cgroup/seccomp/network isolation, and cross-service Pydantic contract validation). **Fails CI if any non-xfail test is skipped.**
+   - Builds `codedna-sandbox:local`, resolves its immutable `sha256:` image ID, sets `CODEDNA_DOCKER_TESTS=1` and `CODEDNA_PRODUCT_ROOT=${{ github.workspace }}`, and executes the validation-engine suite (real `g++` C++17 compilation, differential execution, counterexample minimization, mutation testing, cgroup/seccomp/network isolation, and cross-service Pydantic contract validation). **Fails CI if any non-xfail test is skipped.**
+   - After the suite and zero-mock full-stack integration pass, exports that image as `sandbox-image.tar` with `sandbox-image.id` into a run-scoped artifact. Promotion downloads and loads this archive, checks the image ID before retagging, and never rebuilds the sandbox.
 2. **App-Container Compose Smoke Test (`container-images`):**
-   - Builds all 4 images once (`--load` with BuildKit GHA cache) and boots `docker-compose.prod.yml` (`frontend` → `backend` → `ai-service`) to verify live Nginx reverse proxy, FastAPI health, and AI service connectivity over the real Docker network.
+   - Builds the three app images once (`--load` with BuildKit GHA cache), imports the exact sandbox verified by the previous job, and boots `docker-compose.prod.yml` (`frontend` → `backend` → `ai-service`) to verify live Nginx reverse proxy, FastAPI health, and AI service connectivity over the real Docker network.
    - *Scope note:* Does not attach a live host validation worker inside the Compose smoke container; real C++17 sandbox execution is verified independently in `validation-sandbox`.
 3. **Browser E2E Verification (`playwright-e2e`):**
    - Runs headless Chromium against an isolated temporary SQLite database with deterministic mock AI/validation adapters (`USE_MOCK_AI=true`, `USE_MOCK_VALIDATION=true`, `COOKIE_SECURE=false`). Verifies auth lifecycle, cross-account & anonymous isolation, workspaces, mid-run switch locks, and incomplete verdict rendering.
 4. **Promotion & 90-Day Release Manifest (`main` pushes only):**
    - After the Compose smoke test passes, pushes the **exact tested images** (`docker push`, zero rebuild) to GHCR, writes immutable `@sha256:...` digests into `release-digests.txt` + `$GITHUB_STEP_SUMMARY`, and retains the artifact for **90 days**.
+5. **Database compatibility (`backend`):**
+   - Runs migration regressions against temporary SQLite databases and a disposable PostgreSQL 16 service. `CODEDNA_TEST_POSTGRES_URL` enables per-test PostgreSQL schemas; production databases and credentials are never used.
 
 ## 2. Controlled Production Deployment ([`.github/workflows/deploy-azure.yml`](../.github/workflows/deploy-azure.yml))
 
 - **CI Manifest Verification:** Resolves the exact passed `ci.yml` run on `main`, downloads `release-digests-<tag>`, validates all 4 `@sha256:...` digests, and pulls strictly by digest on the VM.
-- **Pre-Deploy SQLite Backup:** Takes an online SQLite `.backup()` to `/opt/codedna/backups/codedna-pre-<tag>-<ts>.db` before modifying containers.
+- **Pre-Deploy SQLite Backup:** Forwards the backup program through `docker exec -i` and takes an online SQLite `.backup()` to `/opt/codedna/backups/codedna-pre-<tag>-<ts>.db` before modifying containers.
 - **Stage-Wide Recovery & First-Release Rollback:** Snapshots currently running local image IDs + worker path into `/opt/codedna/pre-deploy-snapshot.env` and installs a bash `ERR` trap so failures at **any** stage (pull, venv install, compose startup, or 60s health polling) roll back to either `rollback_tag` (verified GHCR manifest) or the pre-deploy local snapshot (for the first GHCR rollout).
 - **Remote Exit Propagation:** Inspects `az vm run-command show --expand instanceView` (`executionState == "Succeeded"` and `exitCode == 0`).
+- **Rollback failure propagation:** Every operation in deployment and local-snapshot recovery explicitly returns failure, including when Bash disables `errexit` inside conditionally invoked functions. Local shim tests inject each rollback image-pull failure and require critical exit code 2 rather than a recovery-success message. A missing previous worker cannot become a snapshot merely because `readlink -f` returns its absolute path: local recovery requires a captured existing worker directory and sandbox image. These tests do not establish live Azure CLI/systemd behavior or rehearse legacy-worker recovery on a staging VM.
 
 ## 3. Manual Production Configuration Checklist
 

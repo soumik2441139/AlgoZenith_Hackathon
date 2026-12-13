@@ -48,7 +48,7 @@ backup_sqlite() {
   TS=$(date -u +%Y%m%dT%H%M%SZ)
   if docker ps -q -f name=codedna-backend | grep -q .; then
     local CONTAINER_TMP="/data/pre-deploy-${IMAGE_TAG}-${TS}.db"
-    docker exec codedna-backend python - "$CONTAINER_TMP" <<'PYEOF'
+    docker exec -i codedna-backend python - "$CONTAINER_TMP" <<'PYEOF'
 import sqlite3, sys
 dst_path = sys.argv[1]
 src = sqlite3.connect("/data/codedna.db")
@@ -71,7 +71,10 @@ snapshot_pre_deploy() {
   PREV_BE=$(docker inspect --format '{{.Image}}' codedna-backend 2>/dev/null || true)
   PREV_AI=$(docker inspect --format '{{.Image}}' codedna-ai-service 2>/dev/null || true)
   PREV_SB=$(docker image inspect --format '{{.Id}}' codedna-sandbox:local 2>/dev/null || true)
-  PREV_WORKER=$(readlink -f "$CURRENT_WORKER" 2>/dev/null || true)
+  # `readlink -f` can succeed for a missing final path: that is no snapshot.
+  if [ -e "$CURRENT_WORKER" ]; then
+    PREV_WORKER=$(readlink -f "$CURRENT_WORKER" 2>/dev/null || true)
+  fi
   PREV_GIT_SHA=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
   printf "%s\n" \
     "PREV_FE=${PREV_FE}" \
@@ -120,55 +123,59 @@ deploy_manifest() {
   local REL_DIR="${RELEASES_DIR}/${TAG}"
 
   echo "=== Pulling manifest-verified immutable digests for ${TAG} ==="
-  docker pull "$FE"
-  docker pull "$BE"
-  docker pull "$AI"
-  docker pull "$SB"
+  # Explicit propagation is required when recovery calls this function from `if`.
+  # Bash disables errexit throughout functions evaluated in conditional lists.
+  docker pull "$FE" || return $?
+  docker pull "$BE" || return $?
+  docker pull "$AI" || return $?
+  docker pull "$SB" || return $?
 
   local SB_ID
-  SB_ID=$(docker image inspect --format '{{.Id}}' "$SB")
+  SB_ID=$(docker image inspect --format '{{.Id}}' "$SB") || return $?
 
   echo "=== Deploying versioned validation-engine worker (${SHA}) ==="
   if [ ! -d "${REL_DIR}/validation-engine" ]; then
-    mkdir -p "$REL_DIR"
-    git -C "$REPO_DIR" archive "$SHA" validation-engine | tar -x -C "$REL_DIR"
-    "$PYTHON_BIN" -m venv "${REL_DIR}/venv"
-    "${REL_DIR}/venv/bin/pip" install --no-cache-dir -r "${REL_DIR}/validation-engine/requirements.txt"
+    mkdir -p "$REL_DIR" || return $?
+    git -C "$REPO_DIR" archive "$SHA" validation-engine | tar -x -C "$REL_DIR" || return $?
+    "$PYTHON_BIN" -m venv "${REL_DIR}/venv" || return $?
+    "${REL_DIR}/venv/bin/pip" install --no-cache-dir -r "${REL_DIR}/validation-engine/requirements.txt" || return $?
   fi
-  ln -sfn "$REL_DIR" "$CURRENT_WORKER"
+  ln -sfn "$REL_DIR" "$CURRENT_WORKER" || return $?
   printf "%s\n" \
     "CODEDNA_SANDBOX_IMAGE=${SB_ID}" \
     "CODEDNA_RELEASE_TAG=${TAG}" \
-    "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
-  chmod 600 "$WORKER_ENV"
-  systemctl restart codedna-validation.service
+    "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV" || return $?
+  chmod 600 "$WORKER_ENV" || return $?
+  systemctl restart codedna-validation.service || return $?
 
   echo "=== Starting Compose stack from immutable digests (no build) ==="
-  git -C "$REPO_DIR" checkout --detach "$SHA"
+  git -C "$REPO_DIR" checkout --detach "$SHA" || return $?
   CODEDNA_REGISTRY_OWNER="$GHCR_OWNER" \
   CODEDNA_IMAGE_TAG="$TAG" \
   CODEDNA_FRONTEND_IMAGE="$FE" \
   CODEDNA_BACKEND_IMAGE="$BE" \
   CODEDNA_AI_IMAGE="$AI" \
     docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml \
-    up -d --no-build --pull never --remove-orphans
+    up -d --no-build --pull never --remove-orphans || return $?
 }
 
 rollback_to_local_snapshot() {
   echo "=== First-release rollback: restoring pre-deploy local image snapshot ==="
-  if [ -n "$PREV_WORKER" ] && [ -d "$PREV_WORKER" ]; then
-    ln -sfn "$PREV_WORKER" "$CURRENT_WORKER"
+  if [ -z "$PREV_WORKER" ] || [ ! -d "$PREV_WORKER" ] || [ -z "$PREV_SB" ]; then
+    echo "ERROR: No restorable pre-deploy validation worker/sandbox snapshot." >&2
+    return 1
   fi
+  ln -sfn "$PREV_WORKER" "$CURRENT_WORKER" || return $?
   if [ -n "$PREV_SB" ]; then
     printf "%s\n" \
       "CODEDNA_SANDBOX_IMAGE=${PREV_SB}" \
       "CODEDNA_RELEASE_TAG=pre-deploy-snapshot" \
-      "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
-    chmod 600 "$WORKER_ENV"
+      "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV" || return $?
+    chmod 600 "$WORKER_ENV" || return $?
   fi
-  systemctl restart codedna-validation.service
+  systemctl restart codedna-validation.service || return $?
   if [ -n "$PREV_GIT_SHA" ]; then
-    git -C "$REPO_DIR" checkout --detach "$PREV_GIT_SHA"
+    git -C "$REPO_DIR" checkout --detach "$PREV_GIT_SHA" || return $?
   fi
   CODEDNA_REGISTRY_OWNER="$GHCR_OWNER" \
   CODEDNA_IMAGE_TAG="rollback" \
@@ -176,7 +183,7 @@ rollback_to_local_snapshot() {
   CODEDNA_BACKEND_IMAGE="$PREV_BE" \
   CODEDNA_AI_IMAGE="$PREV_AI" \
     docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml \
-    up -d --no-build --pull never
+    up -d --no-build --pull never || return $?
 }
 
 recover_on_failure() {
