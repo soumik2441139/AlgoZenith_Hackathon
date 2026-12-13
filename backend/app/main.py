@@ -249,7 +249,7 @@ async def auth_register(
     db: Session = Depends(get_db),
 ):
     verify_csrf_origin(request)
-    rate_limiter.check(request, bucket="auth", limit=20, window_seconds=60)
+    rate_limiter.check(request, bucket="register", limit=5, window_seconds=300)
     email = req.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=422, detail={"code": "INVALID_EMAIL", "message": "Enter a valid email address."})
