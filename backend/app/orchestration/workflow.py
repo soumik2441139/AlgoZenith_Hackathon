@@ -374,6 +374,8 @@ async def run_programmer_validation(
     session.data_source = report.data_source
     session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
     session.summary_metrics = {
+        "tests_requested": req.test_count,
+        "tests_generated": len(report.results),
         "tests_executed": report.tests_executed,
         "tests_passed": report.tests_passed,
         "tests_failed": report.tests_failed,
@@ -479,15 +481,18 @@ async def run_problem_setter_evaluation(
         db.commit()
         raise
     conclusive_mutants = mutation_report.detected_mutants + mutation_report.surviving_mutants
+    zero_executable = mutation_report.executable_mutants == 0
     rate_available = (
         mutation_report.mutation_detection_rate_available
+        and not zero_executable
         and conclusive_mutants > 0
         and mutation_report.mutation_detection_rate is not None
     )
     is_inconclusive = (
         (not mutation_report.complete)
-        or (mutation_report.inconclusive_mutants > 0 and mutation_report.surviving_mutants == 0)
+        or zero_executable
         or (conclusive_mutants == 0)
+        or (mutation_report.inconclusive_mutants > 0 and mutation_report.surviving_mutants == 0)
     )
 
     stages[2].status = "completed" if mutation_report.complete else "failed"
@@ -552,6 +557,8 @@ async def run_problem_setter_evaluation(
         "detected_mutants": mutation_report.detected_mutants,
         "executable_mutants": mutation_report.executable_mutants,
         "surviving_mutants": mutation_report.surviving_mutants,
+        "tests_requested": req.test_count,
+        "tests_generated": mutation_report.tests_generated,
         "tests_executed": mutation_report.tests_executed,
         "duration_ms": mutation_report.duration_ms,
     }

@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 SCHEMA_VERSION = "1.0.0"
+MAX_TEST_COUNT = 32
 
 
 class WorkflowState(str, Enum):
@@ -278,6 +279,7 @@ class MutationReport(BaseModel):
     complete: bool = True
     mutation_detection_rate_available: bool = True
     mutation_detection_rate: float | None = None
+    tests_requested: int | None = None
     tests_generated: int
     tests_executed: int
     mutants: list[MutantSummary]
@@ -336,7 +338,7 @@ class ValidationSessionRequest(BaseModel):
     problem_id: str
     source_code: str = Field(..., min_length=1)
     language: Literal["cpp17"] = "cpp17"
-    test_count: int = Field(default=30, ge=5, le=200)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     budget_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     selected_strategies: list[str] = Field(default_factory=list)
@@ -350,7 +352,7 @@ class ValidationSessionRequest(BaseModel):
 class RevalidateRequest(BaseModel):
     source_code: str = Field(..., min_length=1)
     language: Literal["cpp17"] = "cpp17"
-    test_count: int = Field(default=30, ge=5, le=200)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     ai_analysis_enabled: bool = True
     mistake_prioritization_enabled: bool = True
@@ -362,7 +364,7 @@ class TestSuiteEvaluateRequest(BaseModel):
     problem_id: str
     reference_solution: str | None = None
     mutants: list[MutantInput] = Field(..., min_length=1, max_length=25)
-    test_count: int = Field(default=25, ge=5, le=100)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     ai_analysis_enabled: bool = True
 

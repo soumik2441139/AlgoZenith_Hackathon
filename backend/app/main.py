@@ -41,6 +41,7 @@ from backend.app.orchestration.workflow import (
 from backend.app.schemas.contracts import (
     AuthLoginRequest,
     AuthRegisterRequest,
+    MAX_TEST_COUNT,
     MistakeUpdateRequest,
     ProblemCreateRequest,
     RevalidateRequest,
@@ -390,7 +391,7 @@ async def capabilities():
         "schema_version": SCHEMA_VERSION,
         "supported_languages": ["cpp17"],
         "max_source_bytes": settings.max_source_bytes,
-        "test_count_range": {"min": 5, "max": 200, "default": 30},
+        "test_count_range": {"min": 5, "max": MAX_TEST_COUNT, "default": 20},
         "modes": ["programmer", "problem_setter"],
         "export_formats": ["json", "txt", "md"],
         "supports_real_cancellation": False,
