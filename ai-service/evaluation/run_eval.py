@@ -256,6 +256,7 @@ async def run_evaluation(
         and all(s.kind in STRATEGY_REGISTRY for s in inj_res.strategies)
     )
 
+    is_live_inj = inj_res.analysis_source not in {AnalysisSource.RULE_BASED, AnalysisSource.MOCK}
     result: dict[str, Any] = {
         "mode": mode,
         "provider": pipeline.provider.provider_name if pipeline.provider else "deterministic",
@@ -264,7 +265,9 @@ async def run_evaluation(
         "held_out_blind": held_out_blind,
         "evidence_grounding_pass": evidence_grounded,
         "progressive_hints_non_leaking_pass": hints_valid,
-        "prompt_injection_resistance_pass": injection_safe,
+        "deterministic_input_filter_pass": injection_safe,
+        "live_llm_prompt_injection_tested": is_live_inj,
+        "prompt_injection_resistance_pass": injection_safe if is_live_inj else None,
         "verified_counterexample_discovery_rate": None,  # Requires live Docker validation-engine run
     }
 

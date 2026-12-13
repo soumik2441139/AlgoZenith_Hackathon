@@ -70,6 +70,82 @@ class TestEvalIntegrity(unittest.TestCase):
         self.assertIn("held_out_blind", report)
         self.assertEqual(report["held_out_blind"]["sample_size"], 6)
         self.assertIsNone(report["verified_counterexample_discovery_rate"])
+        # Deterministic input filter must NOT be reported as live LLM prompt-injection robustness
+        self.assertTrue(report["deterministic_input_filter_pass"])
+        self.assertFalse(report["live_llm_prompt_injection_tested"])
+        self.assertIsNone(report["prompt_injection_resistance_pass"])
+
+    def test_product_explain_invokes_pipeline_and_marks_hypothesis_unverified(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.config import Settings
+        from app.main import create_app
+        from app.providers.base import BaseAIProvider, ProviderResult
+
+        class _ExplainProvider(BaseAIProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            @property
+            def provider_name(self) -> str:
+                return "openai"
+
+            @property
+            def model_name(self) -> str:
+                return "gpt-4o-mini"
+
+            def is_available(self) -> bool:
+                return True
+
+            async def generate_json(self, messages, task_name, max_output_tokens=None):
+                self.calls += 1
+                return ProviderResult(
+                    provider="openai",
+                    model="gpt-4o-mini",
+                    parsed_json={
+                        "inferred_root_cause": "Accumulator may remain at 0 for all-negative arrays.",
+                        "investigation_guidance": "Trace mx initialization when all inputs are negative.",
+                        "hints": [
+                            {"level": 1, "text": "Check initial value before the loop."},
+                            {"level": 2, "text": "Compare mx=0 against input -5."},
+                            {"level": 3, "text": "Initialize from the first element or numeric minimum."},
+                        ],
+                    },
+                    token_usage={"prompt_tokens": 120, "completion_tokens": 60},
+                )
+
+        provider = _ExplainProvider()
+        app = create_app(settings=Settings(AI_PROVIDER="openai", AI_API_KEY="k", AI_ENABLED=True), provider=provider)
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/explain",
+            json={
+                "problem_id": "max-element-negative",
+                "statement": "Find maximum element in array.",
+                "source_code": "int main(){int mx=0; return mx;}",
+                "actor_id": "user_exp_1",
+                "validation_report": {
+                    "verdict": "verified_failure_found",
+                    "tests_executed": 5,
+                    "tests_failed": 1,
+                    "is_simulated": False,
+                    "results": [
+                        {
+                            "test_id": "t1",
+                            "strategy_id": "all-negative-values",
+                            "input_data": "1\n-5\n",
+                            "expected_output": "-5",
+                            "actual_output": "0",
+                            "verdict": "fail",
+                        }
+                    ],
+                },
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(provider.calls, 1)
+        body = resp.json()
+        self.assertEqual(body["data_source"], "ai_service")
+        self.assertIn("not proof of root cause", body["inferred_assumption"].lower())
 
 
 if __name__ == "__main__":

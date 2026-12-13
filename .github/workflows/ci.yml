@@ -94,6 +94,10 @@ jobs:
           python -m pytest tests/ -v --junitxml=junit-validation.xml
           # Strict gate: zero unexpected skips allowed on Linux Docker CI
           python -c "import xml.etree.ElementTree as ET; root=ET.parse('junit-validation.xml').getroot(); skips=[e for e in root.iter('skipped') if e.attrib.get('type')!='pytest.xfail']; assert len(skips)==0, f'Unexpected skipped tests in Docker CI: {len(skips)}'"
+      - name: Run real full-stack cross-service integration & downstream strategy comparison (zero mocks)
+        run: |
+          pip install -r backend/requirements.txt -r ai-service/requirements.txt
+          python scripts/full_stack_integration_test.py
 
   playwright-e2e:
     name: Playwright Browser E2E (Isolated Mock Backend)
