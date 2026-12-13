@@ -1,0 +1,56 @@
+# Root Docker build context exclusions (used by backend/Dockerfile & frontend/Dockerfile)
+# Preserves: backend/, database/, contracts/, fixtures/, frontend/ (source & lockfiles)
+
+# Git, CI/CD & internal developer files
+.git/
+.github/
+.agents/
+.internal/
+AGENTS.md
+PROJECT_TRACKER.md
+
+# Documentation (not required at runtime inside containers)
+docs/
+*.md
+
+# Secrets, keys & local databases
+.env
+.env.*
+*.pem
+*.key
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Dependencies, virtualenvs & Python/Node build caches
+**/node_modules/
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+frontend/dist/
+
+# Test suites, coverage & browser artifacts
+**/tests/
+frontend/e2e/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+test-results/
+playwright-report/
+e2e-screenshots/
+
+# Non-root-context services (built from their own contexts)
+ai-service/
+validation-engine/
+
+# OS & editor files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
