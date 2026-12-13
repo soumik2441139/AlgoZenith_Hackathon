@@ -1,4 +1,4 @@
-"""Durable Database-Backed Asynchronous Validation Job Queue (FCFS, Leased, Idempotent)."""
+"""Durable Database-Backed Asynchronous Validation Job Queue (FCFS, Leased, Fenced, Idempotent)."""
 
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ class QueueBackpressureError(RuntimeError):
     """Raised when pending queue depth exceeds configured backpressure ceiling."""
 
 
-def serialize_job(job: AsyncValidationJob) -> dict[str, Any]:
-    return {
+def serialize_job(job: AsyncValidationJob, *, include_lease_token: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
         "job_id": job.job_id,
         "idempotency_key": job.idempotency_key,
         "profile_id": job.profile_id,
@@ -47,6 +47,7 @@ def serialize_job(job: AsyncValidationJob) -> dict[str, Any]:
         "attempts": job.attempts,
         "max_attempts": job.max_attempts,
         "deadline_seconds": job.deadline_seconds,
+        "reserved_seconds": job.reserved_seconds,
         "lease_expires_at": job.lease_expires_at.isoformat() if job.lease_expires_at else None,
         "result_summary": job.result_summary,
         "error": job.error,
@@ -55,6 +56,9 @@ def serialize_job(job: AsyncValidationJob) -> dict[str, Any]:
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
         "updated_at": job.updated_at.isoformat() if job.updated_at else None,
     }
+    if include_lease_token:
+        data["lease_token"] = job.lease_token
+    return data
 
 
 def enqueue_validation_job(
@@ -66,11 +70,12 @@ def enqueue_validation_job(
     payload: dict[str, Any],
     controller: WorkerLifecycleController,
     idempotency_key: str | None = None,
+    session_id: str | None = None,
     cfg: Settings | None = None,
 ) -> tuple[AsyncValidationJob, bool]:
-    """Durably persist a validation job before acknowledging; idempotent on (profile_id, idempotency_key).
+    """Durably persist a validation job with atomic runtime capacity reservation.
 
-    Returns (job, created_new).
+    Idempotent on `(profile_id, idempotency_key)`. Returns `(job, created_new)`.
     """
     c = cfg or default_settings
     if idempotency_key:
@@ -96,10 +101,10 @@ def enqueue_validation_job(
             f"Validation queue is at capacity ({active_depth}/{c.async_queue_max_depth}). Please retry shortly."
         )
 
-    # Pre-admission worker budget check (fail-closed)
-    controller.check_admission_budget(db)
-
     now = _utcnow()
+    # Atomic capacity reservation (fail-closed against daily/monthly ceilings & emergency stop)
+    reserved = controller.reserve_admission_capacity(db, reserve_seconds=c.async_job_reserve_seconds, now=now)
+
     job = AsyncValidationJob(
         job_id=f"job_{uuid.uuid4().hex[:12]}",
         idempotency_key=idempotency_key,
@@ -108,9 +113,11 @@ def enqueue_validation_job(
         mode=mode,
         status="queued",
         payload=payload,
+        session_id=session_id,
         attempts=0,
         max_attempts=c.async_job_max_attempts,
         deadline_seconds=150,
+        reserved_seconds=reserved,
         created_at=now,
         updated_at=now,
     )
@@ -120,7 +127,7 @@ def enqueue_validation_job(
 
     # Trigger idempotent worker VM startup if deallocated
     try:
-        decision = controller.ensure_worker_started(db)
+        decision = controller.ensure_worker_started(db, already_reserved_seconds=reserved)
         if decision.action == "started" and job.status == "queued":
             job.status = "starting_worker"
             job.updated_at = _utcnow()
@@ -131,14 +138,25 @@ def enqueue_validation_job(
         job.error = {"code": "WORKER_STARTUP_FAILED", "message": str(exc), "retryable": True}
         job.completed_at = _utcnow()
         job.updated_at = _utcnow()
+        if job.reserved_seconds > 0:
+            controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds)
+            job.reserved_seconds = 0
         db.commit()
         db.refresh(job)
 
     return job, True
 
 
-def recover_expired_leases(db: Session, *, now: datetime | None = None) -> list[str]:
-    """Requeue running jobs whose worker lease expired (or fail them if max_attempts exhausted)."""
+def recover_expired_leases(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    controller: WorkerLifecycleController | None = None,
+) -> list[str]:
+    """Requeue running jobs whose worker lease expired (or fail them if max_attempts exhausted).
+
+    Clears `lease_token` so stale workers holding the expired fencing token are rejected on late completion.
+    """
     cur = _as_utc(now) or _utcnow()
     running_jobs = (
         db.query(AsyncValidationJob)
@@ -152,6 +170,7 @@ def recover_expired_leases(db: Session, *, now: datetime | None = None) -> list[
             if job.attempts < job.max_attempts:
                 job.status = "queued"
                 job.worker_id = None
+                job.lease_token = None
                 job.lease_expires_at = None
                 job.error = {
                     "code": "WORKER_LEASE_EXPIRED",
@@ -161,6 +180,7 @@ def recover_expired_leases(db: Session, *, now: datetime | None = None) -> list[
             else:
                 job.status = "failed"
                 job.worker_id = None
+                job.lease_token = None
                 job.lease_expires_at = None
                 job.completed_at = cur
                 job.error = {
@@ -168,6 +188,9 @@ def recover_expired_leases(db: Session, *, now: datetime | None = None) -> list[
                     "message": f"Worker crashed/timed out across all {job.max_attempts} attempts.",
                     "retryable": False,
                 }
+                if controller is not None and job.reserved_seconds > 0:
+                    controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds, now=cur)
+                    job.reserved_seconds = 0
             job.updated_at = cur
             recovered.append(job.job_id)
     if recovered:
@@ -183,12 +206,12 @@ def claim_next_job(
     cfg: Settings | None = None,
     now: datetime | None = None,
 ) -> AsyncValidationJob | None:
-    """Atomically claim the oldest queued/starting_worker job (FCFS) after verifying sandbox readiness."""
+    """Atomically claim the oldest queued/starting_worker job (FCFS) with a fresh fencing token."""
     c = cfg or default_settings
     cur = _as_utc(now) or _utcnow()
 
     # Recover any abandoned leases before claiming
-    recover_expired_leases(db, now=cur)
+    recover_expired_leases(db, now=cur, controller=controller)
 
     # Never dispatch jobs before actual sandbox readiness is confirmed
     if not controller.control_plane.is_sandbox_ready():
@@ -203,8 +226,9 @@ def claim_next_job(
     if candidate is None:
         return None
 
-    # Atomic optimistic claim (prevents duplicate execution across concurrent worker polls)
+    # Atomic optimistic claim with fresh cryptographic fencing token
     lease_until = cur + timedelta(seconds=c.async_job_lease_seconds)
+    fencing_token = uuid.uuid4().hex
     updated = (
         db.query(AsyncValidationJob)
         .filter(
@@ -215,6 +239,7 @@ def claim_next_job(
             {
                 AsyncValidationJob.status: "running",
                 AsyncValidationJob.worker_id: worker_id,
+                AsyncValidationJob.lease_token: fencing_token,
                 AsyncValidationJob.lease_expires_at: lease_until,
                 AsyncValidationJob.attempts: AsyncValidationJob.attempts + 1,
                 AsyncValidationJob.started_at: candidate.started_at or cur,
@@ -227,7 +252,7 @@ def claim_next_job(
         db.rollback()
         return None
 
-    controller.record_activity(db, elapsed_seconds=0)
+    controller.record_activity(db, elapsed_seconds=0, now=cur)
     db.commit()
     return db.get(AsyncValidationJob, candidate.job_id)
 
@@ -237,18 +262,44 @@ def heartbeat_job(
     *,
     job_id: str,
     worker_id: str,
+    lease_token: str | None = None,
     cfg: Settings | None = None,
+    now: datetime | None = None,
 ) -> AsyncValidationJob | None:
+    """Extend an active worker lease only if worker_id AND fencing lease_token match atomically."""
     c = cfg or default_settings
-    now = _utcnow()
-    job = db.get(AsyncValidationJob, job_id)
-    if not job or job.status != "running" or job.worker_id != worker_id:
+    cur = _as_utc(now) or _utcnow()
+    new_expiry = cur + timedelta(seconds=c.async_job_lease_seconds)
+
+    filters = [
+        AsyncValidationJob.job_id == job_id,
+        AsyncValidationJob.status == "running",
+        AsyncValidationJob.worker_id == worker_id,
+    ]
+    if lease_token is not None:
+        filters.append(AsyncValidationJob.lease_token == lease_token)
+    else:
+        # Require explicit fencing token whenever the job has one assigned
+        existing = db.get(AsyncValidationJob, job_id)
+        if existing is None or existing.lease_token is not None:
+            return None
+
+    updated = (
+        db.query(AsyncValidationJob)
+        .filter(*filters)
+        .update(
+            {
+                AsyncValidationJob.lease_expires_at: new_expiry,
+                AsyncValidationJob.updated_at: cur,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.rollback()
         return None
-    job.lease_expires_at = now + timedelta(seconds=c.async_job_lease_seconds)
-    job.updated_at = now
     db.commit()
-    db.refresh(job)
-    return job
+    return db.get(AsyncValidationJob, job_id)
 
 
 def complete_job(
@@ -257,32 +308,70 @@ def complete_job(
     job_id: str,
     worker_id: str,
     controller: WorkerLifecycleController,
+    lease_token: str | None = None,
     final_status: str = "completed",
     session_id: str | None = None,
     result_summary: dict[str, Any] | None = None,
     error: dict[str, Any] | None = None,
     elapsed_seconds: int = 0,
+    now: datetime | None = None,
 ) -> AsyncValidationJob | None:
+    """Atomically finalize a job ONLY if worker_id AND fencing lease_token still hold the lease."""
     if final_status not in {"completed", "partially_completed", "failed"}:
         raise ValueError(f"Invalid terminal job status: {final_status}")
-    now = _utcnow()
-    job = db.get(AsyncValidationJob, job_id)
-    if not job or job.status != "running" or job.worker_id != worker_id:
+    cur = _as_utc(now) or _utcnow()
+
+    existing = db.get(AsyncValidationJob, job_id)
+    if existing is None:
         return None
-    job.status = final_status
-    job.session_id = session_id or job.session_id
-    job.result_summary = result_summary
-    job.error = error
-    job.lease_expires_at = None
-    job.completed_at = now
-    job.updated_at = now
-    controller.record_activity(db, elapsed_seconds=elapsed_seconds)
+    if existing.lease_token is not None and lease_token != existing.lease_token:
+        return None
+
+    filters = [
+        AsyncValidationJob.job_id == job_id,
+        AsyncValidationJob.status == "running",
+        AsyncValidationJob.worker_id == worker_id,
+    ]
+    if existing.lease_token is not None:
+        filters.append(AsyncValidationJob.lease_token == lease_token)
+
+    reserved_to_release = existing.reserved_seconds
+    updated = (
+        db.query(AsyncValidationJob)
+        .filter(*filters)
+        .update(
+            {
+                AsyncValidationJob.status: final_status,
+                AsyncValidationJob.session_id: session_id or existing.session_id,
+                AsyncValidationJob.result_summary: result_summary,
+                AsyncValidationJob.error: error,
+                AsyncValidationJob.lease_token: None,
+                AsyncValidationJob.lease_expires_at: None,
+                AsyncValidationJob.reserved_seconds: 0,
+                AsyncValidationJob.completed_at: cur,
+                AsyncValidationJob.updated_at: cur,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.rollback()
+        return None
+
+    if reserved_to_release > 0:
+        controller.release_reserved_capacity(db, reserved_seconds=reserved_to_release, now=cur)
+    controller.record_activity(db, elapsed_seconds=elapsed_seconds, now=cur)
     db.commit()
-    db.refresh(job)
-    return job
+    return db.get(AsyncValidationJob, job_id)
 
 
-def cancel_job(db: Session, *, job_id: str, profile_id: str) -> AsyncValidationJob | None:
+def cancel_job(
+    db: Session,
+    *,
+    job_id: str,
+    profile_id: str,
+    controller: WorkerLifecycleController | None = None,
+) -> AsyncValidationJob | None:
     job = db.get(AsyncValidationJob, job_id)
     if not job or job.profile_id != profile_id:
         return None
@@ -292,6 +381,9 @@ def cancel_job(db: Session, *, job_id: str, profile_id: str) -> AsyncValidationJ
     job.status = "cancelled"
     job.completed_at = now
     job.updated_at = now
+    if controller is not None and job.reserved_seconds > 0:
+        controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds, now=now)
+        job.reserved_seconds = 0
     db.commit()
     db.refresh(job)
     return job

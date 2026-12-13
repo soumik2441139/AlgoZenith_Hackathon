@@ -43,7 +43,13 @@ class Settings:
     max_user_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_USER_DAILY_VALIDATIONS", "40")))
     max_anon_ip_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_ANON_IP_DAILY_VALIDATIONS", "15")))
     # Event-driven PAYG worker & async job queue settings
+    payg_mode: bool = field(default_factory=lambda: _parse_bool(os.getenv("PAYG_MODE"), False))
+    azure_subscription_id: str = field(default_factory=lambda: os.getenv("AZURE_SUBSCRIPTION_ID", ""))
+    azure_resource_group: str = field(default_factory=lambda: os.getenv("AZURE_RESOURCE_GROUP", ""))
+    azure_worker_vm_name: str = field(default_factory=lambda: os.getenv("AZURE_WORKER_VM_NAME", ""))
+    azure_managed_identity_client_id: str = field(default_factory=lambda: os.getenv("AZURE_MANAGED_IDENTITY_CLIENT_ID", ""))
     worker_shared_secret: str = field(default_factory=lambda: os.getenv("WORKER_SHARED_SECRET", ""))
+    worker_reconciler_token: str = field(default_factory=lambda: os.getenv("WORKER_RECONCILER_TOKEN", ""))
     worker_idle_shutdown_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_IDLE_SHUTDOWN_SECONDS", "300")))
     worker_max_daily_runtime_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_MAX_DAILY_RUNTIME_SECONDS", "7200")))
     worker_max_monthly_runtime_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_MAX_MONTHLY_RUNTIME_SECONDS", "198000")))
@@ -51,6 +57,7 @@ class Settings:
     async_queue_max_depth: int = field(default_factory=lambda: int(os.getenv("ASYNC_QUEUE_MAX_DEPTH", "100")))
     async_job_lease_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_LEASE_SECONDS", "180")))
     async_job_max_attempts: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_MAX_ATTEMPTS", "2")))
+    async_job_reserve_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_RESERVE_SECONDS", "180")))
 
 
 settings = Settings()
