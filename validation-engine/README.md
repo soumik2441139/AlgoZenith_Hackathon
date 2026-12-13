@@ -30,7 +30,7 @@ The maximum-element demo runs an ordinary sample, generates adversarial cases, a
 
 The application backend can read the service's `/openapi.json` and use the JSON examples in [examples](examples/). Files named `*.simulated-response.json` illustrate the response shape using a test double. These engine-local interfaces are ready for team review. Keep the application backend as the engine's caller and forward execution evidence to the AI service by case ID.
 
-Sagnik's backend uses the product adapter at `POST /api/v1/validate` and `POST /api/v1/evaluate-suite`. See the [compatibility matrix, catalog benchmark, and timeout setup](PRODUCT_COMPATIBILITY.md). For AI integration, see the [strategy registry](STRATEGIES.md) and the alias map in `GET /capabilities`.
+The application backend uses the product adapter at `POST /api/v1/validate` and `POST /api/v1/evaluate-suite`. See [`docs/API_CONTRACTS.md`](../docs/API_CONTRACTS.md) for contract details and the [strategy registry](STRATEGIES.md) (plus `GET /capabilities`) for AI strategy aliases.
 
 | Route | Result |
 | --- | --- |
