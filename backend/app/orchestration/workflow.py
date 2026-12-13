@@ -420,7 +420,9 @@ async def run_programmer_validation(
 
     if report.verdict == Verdict.infrastructure_failure:
         session.workflow_status = WorkflowState.partially_completed.value if ai_analysis else WorkflowState.failed.value
-    elif report.verdict == Verdict.inconclusive or (report.tests_inconclusive > 0 and report.tests_failed == 0):
+    elif report.verdict in {Verdict.inconclusive, Verdict.partially_completed} or (
+        report.tests_inconclusive > 0 and report.tests_failed == 0
+    ):
         session.workflow_status = WorkflowState.partially_completed.value
     elif ai_status == "unavailable":
         session.workflow_status = WorkflowState.partially_completed.value

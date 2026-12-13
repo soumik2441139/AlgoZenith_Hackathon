@@ -258,7 +258,7 @@ class MutantSummary(BaseModel):
     mutant_id: str
     name: str
     category: str
-    compile_status: Literal["compiled", "compilation_error"]
+    compile_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"]
     detected: bool
     detected_by_test_ids: list[str] = Field(default_factory=list)
     status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]

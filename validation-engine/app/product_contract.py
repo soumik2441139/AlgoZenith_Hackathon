@@ -372,7 +372,7 @@ class ProductMutantSummary(Model):
     mutant_id: str
     name: str
     category: str
-    compile_status: Literal["compiled", "compilation_error"]
+    compile_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"]
     detected: bool
     detected_by_test_ids: list[str]
     status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]
@@ -442,9 +442,17 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     for mutant in report.mutants:
         by_mutant[mutant.id] = {evidence.case.id: evidence for evidence in mutant.cases}
         metadata = submitted[mutant.id]
+        if mutant.compile is None:
+            c_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"] = "not_attempted"
+        elif mutant.compile.status == "ok":
+            c_status = "compiled"
+        elif mutant.compile.status == "compile_error":
+            c_status = "compilation_error"
+        else:
+            c_status = "inconclusive"
         summaries.append(ProductMutantSummary(
             mutant_id=mutant.id, name=metadata.name, category=metadata.category,
-            compile_status="compilation_error" if mutant.status == "compile_invalid" else "compiled",
+            compile_status=c_status,
             detected=mutant.status == "detected", detected_by_test_ids=mutant.detected_by, status=states[mutant.status],
         ))
     matrix = [ProductMatrixRow(

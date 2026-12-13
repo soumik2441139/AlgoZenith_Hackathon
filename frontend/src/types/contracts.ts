@@ -139,10 +139,10 @@ export interface MutantSummary {
   mutant_id: string;
   name: string;
   category: string;
-  compile_status: 'compiled' | 'compilation_error';
+  compile_status: 'compiled' | 'compilation_error' | 'inconclusive' | 'not_attempted';
   detected: boolean;
   detected_by_test_ids: string[];
-  status: 'detected' | 'surviving' | 'compilation_invalid';
+  status: 'detected' | 'surviving' | 'compilation_invalid' | 'inconclusive';
 }
 
 export interface MatrixRow {
