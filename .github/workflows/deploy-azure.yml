@@ -158,11 +158,7 @@ jobs:
               echo "=== 1. Pre-deploy SQLite online backup ==="
               TS=$(date -u +%Y%m%dT%H%M%SZ)
               if docker ps -q -f name=codedna-backend | grep -q .; then
-                docker exec codedna-backend python -c "
-import sqlite3
-with sqlite3.connect(\"/data/codedna.db\") as src, sqlite3.connect(\"/data/pre-deploy-${IMAGE_TAG}-${TS}.db\") as dst:
-    src.backup(dst)
-"
+                docker exec codedna-backend python -c "import sqlite3; s=sqlite3.connect('/data/codedna.db'); d=sqlite3.connect('/data/pre-deploy-${IMAGE_TAG}-${TS}.db'); s.backup(d); d.close(); s.close()"
                 docker cp "codedna-backend:/data/pre-deploy-${IMAGE_TAG}-${TS}.db" "${BACKUP_DIR}/codedna-pre-${IMAGE_TAG}-${TS}.db"
                 docker exec codedna-backend rm -f "/data/pre-deploy-${IMAGE_TAG}-${TS}.db"
                 echo "Backed up SQLite DB to ${BACKUP_DIR}/codedna-pre-${IMAGE_TAG}-${TS}.db"
@@ -177,27 +173,20 @@ with sqlite3.connect(\"/data/codedna.db\") as src, sqlite3.connect(\"/data/pre-d
               PREV_SB=$(docker image inspect --format "{{.Id}}" codedna-sandbox:local 2>/dev/null || true)
               PREV_WORKER=$(readlink -f "$CURRENT_WORKER" 2>/dev/null || true)
               PREV_GIT_SHA=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
-              cat > "$SNAPSHOT_FILE" <<EOF
-PREV_FE=${PREV_FE}
-PREV_BE=${PREV_BE}
-PREV_AI=${PREV_AI}
-PREV_SB=${PREV_SB}
-PREV_WORKER=${PREV_WORKER}
-PREV_GIT_SHA=${PREV_GIT_SHA}
-EOF
+              printf "%s\n" \
+                "PREV_FE=${PREV_FE}" \
+                "PREV_BE=${PREV_BE}" \
+                "PREV_AI=${PREV_AI}" \
+                "PREV_SB=${PREV_SB}" \
+                "PREV_WORKER=${PREV_WORKER}" \
+                "PREV_GIT_SHA=${PREV_GIT_SHA}" > "$SNAPSHOT_FILE"
 
               verify_health() {
                 echo "=== Polling readiness (max 60s) ==="
                 for i in $(seq 1 30); do
                   if curl -fsS http://127.0.0.1:8080/ >/dev/null 2>&1 \
                      && STATUS_JSON=$(curl -fsS http://127.0.0.1:8080/api/v1/services/status 2>/dev/null); then
-                    if python3 -c "
-import json, sys
-s = json.loads(sys.argv[1])
-assert s.get(\"database\", {}).get(\"status\") == \"ok\", s
-assert s.get(\"ai_service\", {}).get(\"status\") == \"ok\", s
-assert s.get(\"validation_engine\", {}).get(\"sandbox_ready\") is True, s
-" "$STATUS_JSON"; then
+                    if python3 -c "import json, sys; s = json.loads(sys.argv[1]); assert s.get('database', {}).get('status') == 'ok' and s.get('ai_service', {}).get('status') == 'ok' and s.get('validation_engine', {}).get('sandbox_ready') is True, s" "$STATUS_JSON"; then
                       curl -fsS http://127.0.0.1:8080/api/v1/problems | grep -q "max-element-negative"
                       echo "All services healthy (frontend, backend, SQLite, AI, validation sandbox_ready=true)."
                       return 0
@@ -229,11 +218,10 @@ assert s.get(\"validation_engine\", {}).get(\"sandbox_ready\") is True, s
                   "${REL_DIR}/venv/bin/pip" install --no-cache-dir -r "${REL_DIR}/validation-engine/requirements.txt"
                 fi
                 ln -sfn "$REL_DIR" "$CURRENT_WORKER"
-                cat > "$WORKER_ENV" <<EOF
-CODEDNA_SANDBOX_IMAGE=${SB_ID}
-CODEDNA_RELEASE_TAG=${TAG}
-CODEDNA_PRODUCT_WALL_SECONDS=120
-EOF
+                printf "%s\n" \
+                  "CODEDNA_SANDBOX_IMAGE=${SB_ID}" \
+                  "CODEDNA_RELEASE_TAG=${TAG}" \
+                  "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
                 chmod 600 "$WORKER_ENV"
                 systemctl restart codedna-validation.service
 
@@ -264,11 +252,10 @@ EOF
                     ln -sfn "$PREV_WORKER" "$CURRENT_WORKER"
                   fi
                   if [ -n "$PREV_SB" ]; then
-                    cat > "$WORKER_ENV" <<EOF
-CODEDNA_SANDBOX_IMAGE=${PREV_SB}
-CODEDNA_RELEASE_TAG=pre-deploy-snapshot
-CODEDNA_PRODUCT_WALL_SECONDS=120
-EOF
+                    printf "%s\n" \
+                      "CODEDNA_SANDBOX_IMAGE=${PREV_SB}" \
+                      "CODEDNA_RELEASE_TAG=pre-deploy-snapshot" \
+                      "CODEDNA_PRODUCT_WALL_SECONDS=120" > "$WORKER_ENV"
                     chmod 600 "$WORKER_ENV"
                   fi
                   systemctl restart codedna-validation.service || true
@@ -305,17 +292,4 @@ EOF
             --expand instanceView \
             --output json)
 
-          python3 -c '
-import json, sys
-data = json.loads(sys.argv[1])
-iv = data.get("instanceView", {})
-state = iv.get("executionState")
-exit_code = iv.get("exitCode")
-print("=== Remote Execution State:", state, "Exit Code:", exit_code, "===")
-if iv.get("output"):
-    print("--- STDOUT ---\n" + iv["output"])
-if iv.get("error"):
-    print("--- STDERR ---\n" + iv["error"])
-if state != "Succeeded" or exit_code != 0:
-    sys.exit(1)
-' "$STATUS_JSON"
+          python3 -c 'import json, sys; data = json.loads(sys.argv[1]); iv = data.get("instanceView", {}); state = iv.get("executionState"); rc = iv.get("exitCode"); print("State:", state, "ExitCode:", rc); print(iv.get("output") or ""); print(iv.get("error") or "", file=sys.stderr); sys.exit(0 if state == "Succeeded" and rc == 0 else 1)' "$STATUS_JSON"
