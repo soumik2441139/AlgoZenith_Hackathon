@@ -100,9 +100,25 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
 
     // Verify Problem Setter renders incomplete/inconclusive evaluation honestly (N/A rate, not 0% or success)
     await page.route('**/api/v1/test-suites/evaluate', async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        await route.fulfill({
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': 'http://127.0.0.1:5173',
+            'Access-Control-Allow-Credentials': 'true',
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+          },
+        });
+        return;
+      }
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
+        headers: {
+          'Access-Control-Allow-Origin': 'http://127.0.0.1:5173',
+          'Access-Control-Allow-Credentials': 'true',
+        },
         body: JSON.stringify({
           schema_version: '1.0.0',
           session_id: 'ps_incomplete_e2e',

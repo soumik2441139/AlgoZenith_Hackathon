@@ -100,6 +100,14 @@ export function Layout({ children }: { children: ReactNode }) {
       await api.authLogout();
     } finally {
       queryClient.clear();
+      queryClient.setQueryData(['auth-me'], {
+        authenticated: false,
+        is_anonymous: true,
+        user_id: null,
+        email: null,
+        display_name: 'Anonymous Demo Session',
+      });
+      queryClient.invalidateQueries();
     }
   };
 
