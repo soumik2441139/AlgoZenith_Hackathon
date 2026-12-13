@@ -21,6 +21,7 @@ from app.config import Settings
 from app.prompts import build_repair_messages
 from app.providers.base import BaseAIProvider, ProviderError, ProviderErrorKind, ProviderResult
 from app.security import redact_secrets
+from app.security.budget import AIBudgetGuard
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -74,6 +75,8 @@ class OpenAICompatProvider(BaseAIProvider):
         client: httpx.AsyncClient,
         messages: list[dict[str, str]],
         max_tokens: int,
+        budget_guard: AIBudgetGuard | None = None,
+        user_scope: str | None = None,
     ) -> tuple[str, dict[str, int] | None]:
         url = self._settings.resolved_endpoint_url()
         payload: dict[str, Any] = {
@@ -84,6 +87,19 @@ class OpenAICompatProvider(BaseAIProvider):
         }
         if self._settings.ai_provider in {"openai", "groq", "gemini_compat"}:
             payload["response_format"] = {"type": "json_object"}
+
+        reserved = 0.0
+        if budget_guard is not None:
+            # UTF-8 bytes plus framing margin is a conservative token upper bound
+            # for these byte-tokenized providers, unlike a fixed prompt estimate.
+            prompt_bound = len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + 512
+            allowed, reason, reserved = budget_guard.reserve_live_call(
+                user_scope, estimated_prompt_tokens=prompt_bound,
+                estimated_completion_tokens=max_tokens,
+            )
+            if not allowed:
+                raise ProviderError(ProviderErrorKind.COST_CONTROL,
+                                    f"AI cost control active ({reason}).", retryable=False)
 
         try:
             response = await client.post(
@@ -168,8 +184,17 @@ class OpenAICompatProvider(BaseAIProvider):
             usage = {
                 k: int(v)
                 for k, v in usage_raw.items()
-                if k in {"prompt_tokens", "completion_tokens", "total_tokens"} and isinstance(v, int)
+                if k in {"prompt_tokens", "completion_tokens", "total_tokens"} and type(v) is int and v >= 0
             }
+        # Unknown/partial usage, timeouts, and other failed requests retain their
+        # entire reservation. Each retry and repair reserves independently.
+        if budget_guard is not None and usage is not None and all(
+            type(usage.get(k)) is int and usage[k] >= 0
+            for k in ("prompt_tokens", "completion_tokens")
+        ):
+            budget_guard.reconcile_usage(reserved_usd=reserved,
+                                         prompt_tokens=usage["prompt_tokens"],
+                                         completion_tokens=usage["completion_tokens"])
         return content, usage
 
     async def generate_json(
@@ -177,6 +202,20 @@ class OpenAICompatProvider(BaseAIProvider):
         messages: list[dict[str, str]],
         task_name: str,
         max_output_tokens: int | None = None,
+    ) -> ProviderResult:
+        return await self._generate_json(messages, task_name, max_output_tokens)
+
+    async def generate_json_budgeted(
+        self, messages: list[dict[str, str]], task_name: str,
+        budget_guard: AIBudgetGuard, user_scope: str,
+    ) -> ProviderResult:
+        """Pipeline entry point: account each transport attempt before sending it."""
+        return await self._generate_json(messages, task_name, None, budget_guard, user_scope)
+
+    async def _generate_json(
+        self, messages: list[dict[str, str]], task_name: str,
+        max_output_tokens: int | None = None,
+        budget_guard: AIBudgetGuard | None = None, user_scope: str | None = None,
     ) -> ProviderResult:
         if not self.is_available():
             raise ProviderError(
@@ -200,7 +239,7 @@ class OpenAICompatProvider(BaseAIProvider):
             usage: dict[str, int] | None = None
             for attempt in range(self._settings.ai_max_retries + 1):
                 try:
-                    content, usage = await self._post_once(client, messages, max_tokens)
+                    content, usage = await self._post_once(client, messages, max_tokens, budget_guard, user_scope)
                     last_error = None
                     break
                 except ProviderError as exc:
@@ -218,10 +257,13 @@ class OpenAICompatProvider(BaseAIProvider):
             except (ValueError, json.JSONDecodeError) as first_err:
                 # Single bounded repair attempt
                 repair_msgs = build_repair_messages(content, str(first_err))
-                repaired_content, repair_usage = await self._post_once(client, repair_msgs, max_tokens)
-                if repair_usage and usage:
+                repaired_content, repair_usage = await self._post_once(
+                    client, repair_msgs, max_tokens, budget_guard, user_scope)
+                if repair_usage is not None and usage is not None:
                     for k, v in repair_usage.items():
                         usage[k] = usage.get(k, 0) + v
+                else:
+                    usage = None
                 try:
                     parsed = extract_json_object(repaired_content)
                     content = repaired_content

@@ -211,7 +211,9 @@ async def run_evaluation(
     if mode == "deterministic" or mode == "leakage_ablation":
         settings = Settings(_env_file=None, AI_ENABLED=False, USE_MOCK_AI=False, AI_API_KEY=None)
     elif not allow_env_credentials and provider is None:
-        settings = Settings(_env_file=None, AI_ENABLED=True, USE_MOCK_AI=False, AI_API_KEY=None)
+        # Disabling the provider, rather than clearing one key, also blocks alias keys
+        # and credential-free local providers inherited from the environment.
+        settings = Settings(_env_file=None, AI_ENABLED=False, USE_MOCK_AI=False, AI_API_KEY=None)
     else:
         settings = Settings(AI_ENABLED=True, USE_MOCK_AI=False)
 

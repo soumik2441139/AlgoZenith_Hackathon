@@ -19,7 +19,9 @@ from app.intelligence.problem_understanding import understand_problem
 from app.intelligence.source_reasoning import analyze_cpp_source
 from app.intelligence.wrong_approaches import model_wrong_approaches_deterministic
 from app.prompts import PROMPT_VERSION, build_analysis_messages, build_explanation_messages
-from app.providers import BaseAIProvider, ProviderError, create_provider
+from app.providers import BaseAIProvider, ProviderError, ProviderErrorKind, create_provider
+from app.providers.openai_compat import OpenAICompatProvider
+from app.providers.base import ProviderResult
 from app.schemas import (
     AnalysisSource,
     AnalyzeRequest,
@@ -67,6 +69,36 @@ class IntelligencePipeline:
     @property
     def provider(self) -> BaseAIProvider | None:
         return self._provider
+
+    async def _generate_with_budget(
+        self, messages: list[dict[str, str]], task_name: str, user_scope: str,
+    ) -> ProviderResult:
+        """Keep actor context local to the invocation, including concurrent requests."""
+        assert self._provider is not None
+        if isinstance(self._provider, OpenAICompatProvider):
+            return await self._provider.generate_json_budgeted(
+                messages, task_name, self._budget, user_scope)
+        reserved = 0.0
+        if self._provider.provider_name != "mock":
+            # Replaceable adapters without transport accounting reserve their
+            # complete retry + repair allowance and retain it if usage is unknown.
+            attempts = 2 + self._settings.ai_max_retries
+            bound = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 512
+            allowed, reason, reserved = self._budget.reserve_live_call(
+                user_scope, estimated_prompt_tokens=max(bound, 5000) * attempts,
+                estimated_completion_tokens=self._settings.ai_max_output_tokens * attempts)
+            if not allowed:
+                raise ProviderError(ProviderErrorKind.COST_CONTROL,
+                                    f"AI cost control active ({reason}).", retryable=False)
+        result = await self._provider.generate_json(messages=messages, task_name=task_name)
+        usage = result.token_usage
+        if self._provider.provider_name != "mock" and usage and all(
+            type(usage.get(k)) is int and usage[k] >= 0
+            for k in ("prompt_tokens", "completion_tokens")
+        ) and result.retries_used == 0:
+            self._budget.reconcile_usage(reserved_usd=reserved,
+                prompt_tokens=usage["prompt_tokens"], completion_tokens=usage["completion_tokens"])
+        return result
 
     def _cache_key(self, req: AnalyzeRequest) -> str:
         raw = json.dumps(
@@ -426,26 +458,6 @@ class IntelligencePipeline:
             warnings.append("External AI provider credentials are not configured; using deterministic fallback.")
             status = ResponseStatus.FALLBACK_USED
 
-        reserved_usd = 0.0
-        if should_call_ai and self._provider is not None:
-            is_live_provider = self._provider.provider_name != "mock"
-            # Finding #1 & #22: scope quota strictly to authenticated/server actor_id (never submission_id)
-            # and reserve worst-case retry budget upfront.
-            user_scope = req.actor_id or f"unscoped:{req.request_id}"
-            if is_live_provider:
-                attempts = 1 + max(0, self._settings.ai_max_retries)
-                allowed_budget, budget_reason, reserved_usd = self._budget.reserve_live_call(
-                    user_scope,
-                    estimated_prompt_tokens=800 * attempts,
-                    estimated_completion_tokens=600 * attempts,
-                )
-                if not allowed_budget:
-                    warnings.append(
-                        f"AI cost control active ({budget_reason}); returning deterministic rule-based intelligence."
-                    )
-                    status = ResponseStatus.FALLBACK_USED
-                    should_call_ai = False
-
         if should_call_ai and self._provider is not None:
             allowed_list = (
                 sorted(allowed_subset & set(STRATEGY_REGISTRY))
@@ -461,17 +473,11 @@ class IntelligencePipeline:
             )
             try:
                 async with self._semaphore:
-                    ai_res = await self._provider.generate_json(messages=messages, task_name="analyze")
+                    ai_res = await self._generate_with_budget(
+                        messages, "analyze", req.actor_id or "anonymous")
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
-                if ai_res.provider != "mock":
-                    usage = token_usage or {}
-                    self._budget.reconcile_usage(
-                        reserved_usd=reserved_usd,
-                        prompt_tokens=int(usage.get("prompt_tokens", 500)),
-                        completion_tokens=int(usage.get("completion_tokens", 300)),
-                    )
                 warnings.extend(ai_res.warnings)
 
                 ai_assumptions, ai_wrong, ai_strategies, parse_warnings = self._parse_ai_analysis_payload(
@@ -506,8 +512,8 @@ class IntelligencePipeline:
                 )
                 analysis_source = AnalysisSource.RULE_BASED
                 status = ResponseStatus.FALLBACK_USED
-                provider_name = self._provider.provider_name
-                model_name = self._provider.model_name
+                provider_name = "deterministic" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.provider_name
+                model_name = "rule-based-v1" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.model_name
 
         # Stage E — Deterministic strategy validation, deduplication, and prioritization
         ranked_strategies, rejected = rank_and_filter_strategies(
@@ -672,22 +678,6 @@ class IntelligencePipeline:
             status = ResponseStatus.FALLBACK_USED
             warnings.append("External AI provider credentials are not configured; using deterministic explanation.")
 
-        explain_reserved_usd = 0.0
-        if should_call_ai and self._provider is not None and self._provider.provider_name != "mock":
-            explain_scope = req.actor_id or f"unscoped:{req.request_id}"
-            attempts = 1 + max(0, self._settings.ai_max_retries)
-            ok_exp, exp_reason, explain_reserved_usd = self._budget.reserve_live_call(
-                explain_scope,
-                estimated_prompt_tokens=800 * attempts,
-                estimated_completion_tokens=600 * attempts,
-            )
-            if not ok_exp:
-                warnings.append(
-                    f"AI cost control active ({exp_reason}); returning deterministic evidence-grounded explanation."
-                )
-                status = ResponseStatus.FALLBACK_USED
-                should_call_ai = False
-
         if should_call_ai and self._provider is not None:
             primary = next(e for e in explanations if e.counterexample_id is not None and e.hints)
             evidence_summary = {
@@ -706,17 +696,11 @@ class IntelligencePipeline:
             )
             try:
                 async with self._semaphore:
-                    ai_res = await self._provider.generate_json(messages=messages, task_name="explain")
+                    ai_res = await self._generate_with_budget(
+                        messages, "explain", req.actor_id or "anonymous")
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
-                if ai_res.provider != "mock":
-                    usage = token_usage or {}
-                    self._budget.reconcile_usage(
-                        reserved_usd=explain_reserved_usd,
-                        prompt_tokens=int(usage.get("prompt_tokens", 500)),
-                        completion_tokens=int(usage.get("completion_tokens", 300)),
-                    )
                 warnings.extend(ai_res.warnings)
 
                 parsed = ai_res.parsed_json
@@ -753,8 +737,8 @@ class IntelligencePipeline:
                 )
                 analysis_source = AnalysisSource.RULE_BASED
                 status = ResponseStatus.FALLBACK_USED
-                provider_name = self._provider.provider_name
-                model_name = self._provider.model_name
+                provider_name = "deterministic" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.provider_name
+                model_name = "rule-based-v1" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.model_name
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return ExplainResponse(

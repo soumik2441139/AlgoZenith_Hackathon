@@ -7,12 +7,29 @@ Explicitly reports uncertainty rather than claiming complete semantic understand
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
 from app.schemas import SourceAnalysis
 
 
 def strip_cpp_comments(source: str) -> str:
-    """Lexical C++17 comment stripper preserving string/char/raw literals, line count, and token boundaries."""
+    """Strip comments after C++ line splicing, retaining literal token boundaries.
+
+    Raw-string contents retain physical splices. Only the analysis copy is changed.
+    """
+    original_source = source
+    positions: list[int] = []
+    characters: list[str] = []
+    position = 0
+    while position < len(source):
+        splice = re.match(r"\\\r?\n", source[position:position + 3])
+        if splice:
+            position += len(splice.group())
+            continue
+        positions.append(position)
+        characters.append(source[position])
+        position += 1
+    source = "".join(characters)
     out: list[str] = []
     i = 0
     n = len(source)
@@ -26,11 +43,23 @@ def strip_cpp_comments(source: str) -> str:
             if j < n and source[j] == "(":
                 delim = source[i + 2 : j]
                 end_marker = ")" + delim + '"'
-                end_idx = source.find(end_marker, j + 1)
+                end_idx = original_source.find(end_marker, positions[j] + 1)
                 if end_idx != -1:
-                    out.append(source[i : end_idx + len(end_marker)])
-                    i = end_idx + len(end_marker)
+                    original_end = end_idx + len(end_marker)
+                    out.append(original_source[positions[i]:original_end])
+                    i = bisect_left(positions, original_end)
                     continue
+        # Apostrophes inside preprocessing numbers are digit separators.
+        if ch.isdigit() or (ch == "." and i + 1 < n and source[i + 1].isdigit()):
+            start = i
+            i += 1
+            while i < n and (
+                source[i].isalnum() or source[i] in "_.'"
+                or (source[i] in "+-" and source[i - 1] in "eEpP")
+            ):
+                i += 1
+            out.append(source[start:i])
+            continue
         # Normal string or char literal
         if ch in ('"', "'"):
             quote = ch
@@ -73,6 +102,19 @@ def _has_nested_loops(cleaned: str) -> bool:
     """Brace-depth-aware detector for nested for/while loops (including mixed for+while)."""
     # Remove string/char literals so braces/keywords inside strings don't confuse brace depth
     no_strings = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', cleaned)
+    # A loop can have another loop as an unbraced body. Balance the header
+    # parentheses before inspecting its body (for headers contain semicolons).
+    for header in re.finditer(r"\b(?:for|while)\s*\(", no_strings):
+        depth = 1
+        end = header.end()
+        while end < len(no_strings) and depth:
+            if no_strings[end] == "(":
+                depth += 1
+            elif no_strings[end] == ")":
+                depth -= 1
+            end += 1
+        if depth == 0 and re.match(r"\s*(?:for|while)\s*\(", no_strings[end:]):
+            return True
     token_re = re.compile(r"\b(?:for|while)\s*\(|\{|\}")
     brace_depth = 0
     loop_depths: list[int] = []
@@ -183,6 +225,8 @@ def analyze_cpp_source(source: str) -> SourceAnalysis:
         complexity_hint = "Contains nested loops; potentially O(n^2) or higher"
     elif uses_sorting:
         complexity_hint = "Uses std::sort; likely O(n log n)"
+    elif loop_count > 1:
+        complexity_hint = "Multiple loops; overall complexity is not established by lexical inspection"
     elif loop_count >= 1:
         complexity_hint = "Linear-style loop structure; likely O(n)"
     else:
@@ -203,6 +247,8 @@ def analyze_cpp_source(source: str) -> SourceAnalysis:
         likely_approach = "Nested-loop brute-force pair/subarray scan"
     elif uses_recursion:
         likely_approach = "Recursive traversal or divide-and-conquer"
+    elif loop_count > 1:
+        likely_approach = "Multiple-loop routine; nesting and complexity are not established"
     elif loop_count >= 1:
         likely_approach = "Single-pass linear scan / accumulation"
     else:

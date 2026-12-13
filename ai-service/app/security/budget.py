@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 from collections import OrderedDict
@@ -57,25 +58,32 @@ class AIBudgetGuard:
         self._daily_by_user: dict[str, int] = {}
         self._monthly_usd = 0.0
         self._cache: OrderedDict[str, Any] = OrderedDict()
+        self._state_error = False
         self._load_state()
 
     def _load_state(self) -> None:
-        if not self._state_path or not self._state_path.is_file():
+        if not self._state_path or not self._state_path.exists():
             return
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            required = {"day_key", "month_key", "daily_global", "daily_by_user", "monthly_usd"}
+            if not required.issubset(data):
+                raise ValueError("Incomplete budget ledger")
             self._day_key = str(data.get("day_key", self._day_key))
             self._month_key = str(data.get("month_key", self._month_key))
             self._daily_global = int(data.get("daily_global", 0))
             self._daily_by_user = {str(k): int(v) for k, v in (data.get("daily_by_user") or {}).items()}
             self._monthly_usd = float(data.get("monthly_usd", 0.0))
+            if (self._daily_global < 0 or any(v < 0 for v in self._daily_by_user.values())
+                    or not math.isfinite(self._monthly_usd) or self._monthly_usd < 0):
+                raise ValueError("Invalid budget counters")
             self._roll_windows()
         except Exception:
-            pass
+            self._state_error = True
 
-    def _save_state(self) -> None:
+    def _save_state(self) -> bool:
         if not self._state_path:
-            return
+            return True
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".tmp")
@@ -86,14 +94,16 @@ class AIBudgetGuard:
                         "month_key": self._month_key,
                         "daily_global": self._daily_global,
                         "daily_by_user": self._daily_by_user,
-                        "monthly_usd": round(self._monthly_usd, 6),
+                        "monthly_usd": self._monthly_usd,
                     }
                 ),
                 encoding="utf-8",
             )
             tmp.replace(self._state_path)
+            return True
         except Exception:
-            pass
+            self._state_error = True
+            return False
 
     def _roll_windows(self) -> None:
         now = datetime.now(timezone.utc)
@@ -148,6 +158,8 @@ class AIBudgetGuard:
         """
         est_cost = estimate_cost_usd(estimated_prompt_tokens, estimated_completion_tokens)
         with self._lock:
+            if self._state_error:
+                return False, "budget_state_unavailable", 0.0
             self._roll_windows()
             if self.monthly_budget_usd <= 0 or (self._monthly_usd + est_cost) > self.monthly_budget_usd:
                 return False, "monthly_budget_exhausted", 0.0
@@ -160,7 +172,8 @@ class AIBudgetGuard:
             self._daily_global += 1
             self._daily_by_user[scope] = self._daily_by_user.get(scope, 0) + 1
             self._monthly_usd += est_cost
-            self._save_state()
+            if not self._save_state():
+                return False, "budget_state_unavailable", 0.0
             return True, None, est_cost
 
     def reconcile_usage(
@@ -181,6 +194,8 @@ class AIBudgetGuard:
     # Backward-compatible helpers
     def allow_live_call(self, user_scope: str | None = None) -> tuple[bool, str | None]:
         with self._lock:
+            if self._state_error:
+                return False, "budget_state_unavailable"
             self._roll_windows()
             if self.monthly_budget_usd <= 0 or self._monthly_usd >= self.monthly_budget_usd:
                 return False, "monthly_budget_exhausted"
