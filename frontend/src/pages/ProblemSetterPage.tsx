@@ -119,7 +119,7 @@ export function ProblemSetterPage() {
               <input
                 type="number"
                 min={5}
-                max={100}
+                max={32}
                 value={testCount}
                 onChange={(e) => setTestCount(Number(e.target.value) || 25)}
                 className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
@@ -234,12 +234,14 @@ export function ProblemSetterPage() {
             </div>
           </div>
 
-          {(report.complete === false || (report.inconclusive_mutants ?? 0) > 0 || report.mutation_detection_rate_available === false) && (
+          {(report.complete === false || report.executable_mutants === 0 || (report.inconclusive_mutants ?? 0) > 0 || report.mutation_detection_rate_available === false) && (
             <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
                 <strong>Incomplete / Inconclusive Evaluation:</strong>{' '}
-                {report.complete === false
+                {report.executable_mutants === 0
+                  ? 'Zero executable mutants compiled cleanly; mutation detection rate is unavailable.'
+                  : report.complete === false
                   ? 'Validation engine did not finish all mutant evaluations within budget.'
                   : 'Some or all mutants could not be conclusively evaluated.'}{' '}
                 Inconclusive mutants: {report.inconclusive_mutants ?? 0}.

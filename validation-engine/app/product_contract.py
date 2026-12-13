@@ -388,7 +388,8 @@ class ProductMutationReport(ProductReport):
     compilation_invalid_mutants: int
     detected_mutants: int
     surviving_mutants: int
-    mutation_detection_rate: float
+    mutation_detection_rate: float | None
+    tests_requested: int | None = None
     tests_generated: int
     tests_executed: int
     mutants: list[ProductMutantSummary]
@@ -444,7 +445,9 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     return ProductMutationReport(
         total_mutants=report.supplied, executable_mutants=report.executable,
         compilation_invalid_mutants=report.compile_invalid, detected_mutants=report.detected,
-        surviving_mutants=report.surviving, mutation_detection_rate=100 * (report.detection_rate or 0),
+        surviving_mutants=report.surviving,
+        mutation_detection_rate=round(100 * report.detection_rate, 2) if report.detection_rate is not None else None,
+        tests_requested=request.test_count,
         tests_generated=len(report.cases), tests_executed=len(report.reference_cases), mutants=summaries, matrix=matrix,
         complete=report.complete, inconclusive_mutants=report.inconclusive,
         mutation_detection_rate_available=report.detection_rate is not None,
