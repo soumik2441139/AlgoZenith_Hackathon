@@ -52,11 +52,11 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await expect(bob.getByText(`Signed in as ${bobEmail}`)).toBeVisible();
 
     await bob.getByRole('link', { name: 'Validation History' }).click();
-    await expect(bob.getByText('No validation sessions recorded yet.')).toBeVisible();
+    await expect(bob.getByText('No validation sessions found')).toBeVisible();
 
     // 4. Anonymous visitor context MUST NOT see Alice's sessions either
     await anon.goto('/history');
-    await expect(anon.getByText('No validation sessions recorded yet.')).toBeVisible();
+    await expect(anon.getByText('No validation sessions found')).toBeVisible();
 
     // 5. Alice signs out -> session invalidated and header returns to Sign In
     await alice.locator('button[title="Sign out"]').click();
@@ -142,6 +142,6 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await expect(page.getByText(/Registered Mutants/)).toBeVisible();
     await page.getByRole('button', { name: /Evaluate Test Suite Against/ }).click();
     await expect(page.getByText('N/A').first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText(/Evaluation incomplete/i)).toBeVisible();
+    await expect(page.getByText(/Incomplete \/ Inconclusive Evaluation/i)).toBeVisible();
   });
 });
