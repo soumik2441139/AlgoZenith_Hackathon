@@ -20,9 +20,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +79,24 @@ def backup_sqlite_online(source_path: Path, dest_path: Path) -> dict[str, Any]:
     }
 
 
+def _table_content_checksum(rows: list[Any], col_names: list[str], pk_cols: list[str]) -> str:
+    """Compute a deterministic SHA-256 content checksum over all migrated columns (Finding #17)."""
+    normalized = []
+    for row in rows:
+        item = {}
+        for col in col_names:
+            val = getattr(row, col)
+            if isinstance(val, datetime):
+                item[col] = val.replace(tzinfo=None).isoformat(timespec="seconds")
+            else:
+                item[col] = val
+        sort_key = tuple(str(item[c]) for c in pk_cols)
+        normalized.append((sort_key, item))
+    normalized.sort(key=lambda pair: pair[0])
+    payload = json.dumps([item for _, item in normalized], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
     """Idempotently copy all CodeDNA tables from source_url to target_url and verify counts."""
     src_engine = create_db_engine(source_url)
@@ -116,9 +136,12 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                     inserted += 1
 
                 dst_db.commit()
-                dst_count = dst_db.query(model).count()
+                dst_rows = dst_db.query(model).all()
+                dst_count = len(dst_rows)
                 src_count = len(src_rows)
-                matched = dst_count >= src_count
+                src_checksum = _table_content_checksum(src_rows, col_names, pk_cols)
+                dst_checksum = _table_content_checksum(dst_rows, col_names, pk_cols)
+                matched = (dst_count == src_count) and (src_checksum == dst_checksum)
                 if not matched:
                     report["verified"] = False
 
@@ -127,7 +150,10 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                     "inserted": inserted,
                     "skipped_existing": skipped,
                     "target_count": dst_count,
-                    "count_ok": matched,
+                    "source_checksum": src_checksum[:16],
+                    "target_checksum": dst_checksum[:16],
+                    "content_verified": matched,
+                    "count_ok": dst_count == src_count,
                 }
 
                 # Explicitly track legacy shared-profile records so they are never reassigned

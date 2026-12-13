@@ -32,6 +32,7 @@ class MockAIServiceAdapter:
         problem: Problem,
         source_code: str,
         mistake_history: list[dict],
+        profile_id: str | None = None,
     ) -> AIAnalysis:
         weaknesses: list[SuspectedWeakness] = []
         strategies: list[TestStrategy] = []

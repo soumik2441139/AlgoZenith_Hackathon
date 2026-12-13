@@ -258,7 +258,7 @@ class MutantSummary(BaseModel):
     compile_status: Literal["compiled", "compilation_error"]
     detected: bool
     detected_by_test_ids: list[str] = Field(default_factory=list)
-    status: Literal["detected", "surviving", "compilation_invalid"]
+    status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]
 
 
 class MatrixRow(BaseModel):

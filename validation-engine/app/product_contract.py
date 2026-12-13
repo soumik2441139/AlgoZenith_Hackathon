@@ -369,7 +369,7 @@ class ProductMutantSummary(Model):
     compile_status: Literal["compiled", "compilation_error"]
     detected: bool
     detected_by_test_ids: list[str]
-    status: Literal["detected", "surviving", "compilation_invalid"]
+    status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]
 
 
 MatrixCell = Literal["detected", "no_failure", "inconclusive", "not_executed"]
@@ -422,14 +422,15 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     if report.detection_rate is None:
         notes.append("Mutation detection rate is unavailable because no executable mutant received a definitive result.")
     summaries = []
-    states: dict[str, Literal["detected", "surviving", "compilation_invalid"]] = {
-        "detected": "detected", "survived": "surviving", "compile_invalid": "compilation_invalid",
+    states: dict[str, Literal["detected", "surviving", "compilation_invalid", "inconclusive"]] = {
+        "detected": "detected",
+        "survived": "surviving",
+        "compile_invalid": "compilation_invalid",
+        "inconclusive": "inconclusive",
     }
     by_mutant = {}
     for mutant in report.mutants:
         by_mutant[mutant.id] = {evidence.case.id: evidence for evidence in mutant.cases}
-        if mutant.status == "inconclusive":
-            continue
         metadata = submitted[mutant.id]
         summaries.append(ProductMutantSummary(
             mutant_id=mutant.id, name=metadata.name, category=metadata.category,

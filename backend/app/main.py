@@ -575,6 +575,17 @@ async def revalidate_session(
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": "Associated problem not found."})
 
+    # Finding #3: enforce persistent daily execution quotas on revalidation as well
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
+
     ai_adapter, validation_adapter = _get_adapters()
     new_session = await run_programmer_validation(
         db=db,

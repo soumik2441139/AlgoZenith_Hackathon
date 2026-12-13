@@ -129,13 +129,34 @@ def record_mistake_from_session(
     report: ValidationReport,
     explanation: Explanation,
 ) -> MistakeEntity | None:
-    if report.verdict != Verdict.verified_failure_found:
+    if report.verdict not in {
+        Verdict.verified_failure_found,
+        Verdict.runtime_error,
+        Verdict.time_limit_exceeded,
+    }:
         return None
-    failing = next((r for r in report.results if r.verdict.value == "fail"), None)
+    failing = next(
+        (
+            r
+            for r in report.results
+            if r.verdict.value in {"fail", "runtime_error", "time_limit_exceeded", "timeout", "memory_limit", "output_limit"}
+        ),
+        None,
+    )
     if not failing:
         return None
 
-    category = explanation.suggested_category or problem.category or "unclassified_failure"
+    inferred_from_verdict = (
+        failing.verdict.value
+        if failing.verdict.value in {"runtime_error", "time_limit_exceeded"}
+        else None
+    )
+    category = (
+        (explanation.suggested_category if explanation else None)
+        or inferred_from_verdict
+        or problem.category
+        or "unclassified_failure"
+    )
     fp = _mistake_fingerprint(session.profile_id, problem.problem_id, category, is_simulated=report.is_simulated)
     exposing_input = (
         failing.counterexample.reduced_input
@@ -179,8 +200,12 @@ def record_mistake_from_session(
         affected_problems=[problem.problem_id],
         counterexample_input=exposing_input,
         verified_behavior=f"Expected {failing.expected_output!r}, got {failing.actual_output!r}",
-        inferred_explanation=explanation.inferred_assumption or explanation.what_failed,
-        hints=[h.content for h in explanation.progressive_hints],
+        inferred_explanation=(
+            (explanation.inferred_assumption or explanation.what_failed)
+            if explanation
+            else f"Observed verified {failing.verdict.value} on strategy {failing.strategy_id}."
+        ),
+        hints=[h.content for h in explanation.progressive_hints] if explanation else [],
         classification_status="inferred",
         correction_status="unresolved",
         recurrence_count=1,
@@ -272,7 +297,9 @@ async def run_programmer_validation(
     strategies = _build_default_strategies(problem, mistake_categories)
     if req.ai_analysis_enabled:
         try:
-            ai_analysis = await ai_adapter.analyze_submission(problem, req.source_code, mistake_context)
+            ai_analysis = await ai_adapter.analyze_submission(
+                problem, req.source_code, mistake_context, profile_id=profile_id
+            )
             if ai_analysis.recommended_strategies:
                 strategies = ai_analysis.recommended_strategies
             ai_status = "simulated" if ai_analysis.is_simulated else "ok"
@@ -356,7 +383,9 @@ async def run_programmer_validation(
         stages[3].detail = "Skipped because validation engine was unavailable"
     elif req.ai_analysis_enabled and ai_status != "unavailable":
         try:
-            explanation = await ai_adapter.explain_report(problem, req.source_code, report)
+            explanation = await ai_adapter.explain_report(
+                problem, req.source_code, report, profile_id=profile_id
+            )
             stages[3].status = "completed"
             stages[3].detail = "Prepared explanation & 3-level progressive hints"
         except ServiceUnavailableError:
@@ -391,6 +420,8 @@ async def run_programmer_validation(
 
     if report.verdict == Verdict.infrastructure_failure:
         session.workflow_status = WorkflowState.partially_completed.value if ai_analysis else WorkflowState.failed.value
+    elif report.verdict == Verdict.inconclusive or (report.tests_inconclusive > 0 and report.tests_failed == 0):
+        session.workflow_status = WorkflowState.partially_completed.value
     elif ai_status == "unavailable":
         session.workflow_status = WorkflowState.partially_completed.value
     else:

@@ -145,6 +145,12 @@ def seed_defaults(db: Session) -> None:
                         is_curated=True,
                     )
                 )
+            elif existing.is_curated:
+                # Finding #12: keep curated benchmark fixtures synchronized when repository fixtures update
+                existing.flawed_candidate = item.get("flawed_candidate", existing.flawed_candidate)
+                existing.known_counterexamples = item.get("known_counterexamples", existing.known_counterexamples)
+                existing.formal_schema = item.get("formal_schema", existing.formal_schema)
+                existing.default_strategies = item.get("default_strategies", existing.default_strategies)
     db.commit()
 
 
