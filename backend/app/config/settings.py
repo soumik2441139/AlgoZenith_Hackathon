@@ -42,6 +42,15 @@ class Settings:
     max_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_DAILY_VALIDATIONS", "200")))
     max_user_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_USER_DAILY_VALIDATIONS", "40")))
     max_anon_ip_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_ANON_IP_DAILY_VALIDATIONS", "15")))
+    # Event-driven PAYG worker & async job queue settings
+    worker_shared_secret: str = field(default_factory=lambda: os.getenv("WORKER_SHARED_SECRET", ""))
+    worker_idle_shutdown_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_IDLE_SHUTDOWN_SECONDS", "300")))
+    worker_max_daily_runtime_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_MAX_DAILY_RUNTIME_SECONDS", "7200")))
+    worker_max_monthly_runtime_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_MAX_MONTHLY_RUNTIME_SECONDS", "198000")))
+    worker_max_continuous_runtime_seconds: int = field(default_factory=lambda: int(os.getenv("WORKER_MAX_CONTINUOUS_RUNTIME_SECONDS", "3600")))
+    async_queue_max_depth: int = field(default_factory=lambda: int(os.getenv("ASYNC_QUEUE_MAX_DEPTH", "100")))
+    async_job_lease_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_LEASE_SECONDS", "180")))
+    async_job_max_attempts: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_MAX_ATTEMPTS", "2")))
 
 
 settings = Settings()

@@ -39,6 +39,7 @@ from sqlalchemy.orm import sessionmaker
 from database.db import DEFAULT_PROFILE_ID, create_db_engine, init_schema
 from database.models import (
     AIAnalysisRecord,
+    AsyncValidationJob,
     MistakeEntity,
     MutationReportRecord,
     Problem,
@@ -49,6 +50,7 @@ from database.models import (
     UserSession,
     UsageQuotaRecord,
     ValidationSession,
+    WorkerRuntimeLedger,
 )
 
 # Ordered strictly by foreign-key parent -> child dependencies
@@ -64,6 +66,8 @@ MIGRATION_MODELS = [
     MistakeEntity,
     MutationReportRecord,
     UsageQuotaRecord,
+    AsyncValidationJob,
+    WorkerRuntimeLedger,
 ]
 
 

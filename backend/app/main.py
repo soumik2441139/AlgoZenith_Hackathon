@@ -896,3 +896,189 @@ async def dashboard_summary(request: Request, response: Response, db: Session = 
         "recent_sessions": [_serialize_session(db, s, include_details=False) for s in sessions[:6]],
         "recent_counterexamples": recent_counterexamples,
     }
+
+
+# ---------------------------------------------------------------------------
+# Event-Driven Pay-As-You-Go Asynchronous Validation Queue & Pull Worker API
+# ---------------------------------------------------------------------------
+import hmac as _hmac
+from backend.app.orchestration.job_queue import (
+    QueueBackpressureError,
+    cancel_job,
+    claim_next_job,
+    complete_job,
+    enqueue_validation_job,
+    heartbeat_job,
+    serialize_job,
+)
+from backend.app.orchestration.worker_controller import (
+    BudgetExhaustedError,
+    WorkerLifecycleController,
+)
+from database.models import AsyncValidationJob
+
+worker_controller = WorkerLifecycleController(cfg=settings)
+
+
+def _get_worker_controller() -> WorkerLifecycleController:
+    return getattr(app.state, "worker_controller", None) or worker_controller
+
+
+def _require_worker_auth(request: Request) -> None:
+    expected = settings.worker_shared_secret.strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "WORKER_AUTH_UNCONFIGURED", "message": "Worker shared secret is not configured."},
+        )
+    supplied = (request.headers.get("x-worker-token") or "").strip()
+    if not supplied or not _hmac.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_WORKER_TOKEN", "message": "Invalid worker authentication token."},
+        )
+
+
+@app.post("/api/v1/jobs/validation", status_code=202)
+async def submit_async_validation_job(
+    req: ValidationSessionRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
+    if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."},
+        )
+    problem = db.get(Problem, req.problem_id)
+    if not problem:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."},
+        )
+
+    actor = resolve_actor(request, response, db, create_anon_if_missing=True)
+    idem_key = (request.headers.get("idempotency-key") or "").strip()[:128] or None
+
+    # Deduplicate before consuming quota so retries with the same Idempotency-Key do not double-charge
+    if idem_key:
+        existing = (
+            db.query(AsyncValidationJob)
+            .filter(
+                AsyncValidationJob.profile_id == actor.profile_id,
+                AsyncValidationJob.idempotency_key == idem_key,
+            )
+            .first()
+        )
+        if existing is not None:
+            return serialize_job(existing)
+
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
+
+    ctrl = _get_worker_controller()
+    try:
+        job, _ = enqueue_validation_job(
+            db,
+            profile_id=actor.profile_id,
+            problem_id=req.problem_id,
+            mode="programmer",
+            payload=req.model_dump(),
+            controller=ctrl,
+            idempotency_key=idem_key,
+            cfg=settings,
+        )
+    except QueueBackpressureError as exc:
+        raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
+    except BudgetExhaustedError as exc:
+        raise HTTPException(status_code=503, detail={"code": "WORKER_BUDGET_EXHAUSTED", "message": str(exc)}) from exc
+
+    return serialize_job(job)
+
+
+@app.get("/api/v1/jobs/{job_id}")
+async def get_async_job_status(
+    job_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    job = db.get(AsyncValidationJob, job_id)
+    if not job or job.profile_id != actor.profile_id:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND", "message": f"Job '{job_id}' not found."})
+    return serialize_job(job)
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel")
+async def cancel_async_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    job = cancel_job(db, job_id=job_id, profile_id=actor.profile_id)
+    if not job:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND", "message": f"Job '{job_id}' not found."})
+    return serialize_job(job)
+
+
+@app.post("/api/v1/internal/worker/claim")
+async def worker_claim_job(request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "worker-1")[:128]
+    ctrl = _get_worker_controller()
+    job = claim_next_job(db, worker_id=worker_id, controller=ctrl, cfg=settings)
+    if job is None:
+        return {"job": None}
+    return {"job": {**serialize_job(job), "payload": job.payload}}
+
+
+@app.post("/api/v1/internal/worker/heartbeat/{job_id}")
+async def worker_heartbeat_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "")[:128]
+    job = heartbeat_job(db, job_id=job_id, worker_id=worker_id, cfg=settings)
+    if job is None:
+        raise HTTPException(status_code=409, detail={"code": "LEASE_LOST", "message": "Job is not actively leased by this worker."})
+    return serialize_job(job)
+
+
+@app.post("/api/v1/internal/worker/complete/{job_id}")
+async def worker_complete_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "")[:128]
+    final_status = str(body.get("status") or "completed")
+    ctrl = _get_worker_controller()
+    try:
+        job = complete_job(
+            db,
+            job_id=job_id,
+            worker_id=worker_id,
+            controller=ctrl,
+            final_status=final_status,
+            session_id=body.get("session_id"),
+            result_summary=body.get("result_summary"),
+            error=body.get("error"),
+            elapsed_seconds=int(body.get("elapsed_seconds") or 0),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_STATUS", "message": str(exc)}) from exc
+    if job is None:
+        raise HTTPException(status_code=409, detail={"code": "LEASE_LOST", "message": "Job is not actively leased by this worker."})
+    return serialize_job(job)

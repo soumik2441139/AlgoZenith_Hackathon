@@ -243,3 +243,48 @@ class UsageQuotaRecord(Base):
     scope_key = Column(String(128), primary_key=True)
     count = Column(Integer, nullable=False, default=0)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AsyncValidationJob(Base):
+    """Durable database-backed asynchronous validation job queue (FCFS, leased, idempotent)."""
+
+    __tablename__ = "async_jobs"
+
+    job_id = Column(String(64), primary_key=True)
+    idempotency_key = Column(String(128), nullable=True, index=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    problem_id = Column(String(64), ForeignKey("problems.problem_id"), nullable=False, index=True)
+    mode = Column(String(32), nullable=False, default="programmer")  # programmer | problem_setter
+    status = Column(String(32), nullable=False, default="queued", index=True)
+    payload = Column(JSON, nullable=False, default=dict)
+    session_id = Column(String(64), nullable=True)
+    worker_id = Column(String(128), nullable=True, index=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=2)
+    deadline_seconds = Column(Integer, nullable=False, default=150)
+    result_summary = Column(JSON, nullable=True)
+    error = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class WorkerRuntimeLedger(Base):
+    """Durable daily/monthly worker VM runtime accounting & lifecycle state (single-row per worker pool)."""
+
+    __tablename__ = "worker_runtime_ledger"
+
+    pool_id = Column(String(64), primary_key=True, default="default")
+    day_utc = Column(String(16), nullable=False)
+    month_utc = Column(String(16), nullable=False)
+    daily_runtime_seconds = Column(Integer, nullable=False, default=0)
+    monthly_runtime_seconds = Column(Integer, nullable=False, default=0)
+    vm_state = Column(String(32), nullable=False, default="deallocated")
+    active_boot_id = Column(String(64), nullable=True)
+    last_started_at = Column(DateTime(timezone=True), nullable=True)
+    last_activity_at = Column(DateTime(timezone=True), nullable=True)
+    emergency_stop = Column(Boolean, nullable=False, default=False)
+    last_error = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
