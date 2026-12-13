@@ -211,12 +211,14 @@ def main() -> int:
                         {
                             "problem_id": pid,
                             "random_only_verdict": r_rand.json()["verdict"],
-                            "ai_targeted_verdict": r_ai.json()["verdict"],
+                            "deterministic_ai_verdict": r_ai.json()["verdict"],
+                            "llm_assisted_verdict": "unavailable_no_live_key",
+                            "hybrid_verdict": "unavailable_no_live_key",
                         }
                     )
 
                 print("=== FULL-STACK REAL INTEGRATION PASSED ===")
-                print(json.dumps({"downstream_comparison_budget_10_seed_42": comparison}, indent=2))
+                print(json.dumps({"four_mode_downstream_comparison_budget_10_seed_42": comparison}, indent=2))
             return 0
         finally:
             for p in procs:

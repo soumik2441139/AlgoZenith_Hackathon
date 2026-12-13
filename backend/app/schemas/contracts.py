@@ -188,6 +188,8 @@ class ExecutionResult(BaseModel):
 class ValidationReport(BaseModel):
     schema_version: str = SCHEMA_VERSION
     verdict: Verdict
+    tests_requested: int | None = None
+    tests_generated: int | None = None
     tests_executed: int = 0
     tests_passed: int = 0
     tests_failed: int = 0

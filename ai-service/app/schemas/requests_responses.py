@@ -83,6 +83,7 @@ class AnalysisConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     allow_external_ai: bool = True
+    include_deterministic_assumptions: bool = True
     max_strategies: int = Field(default=8, ge=1, le=20)
     include_wrong_approaches: bool = True
     user_priority_categories: list[MistakeCategory] = Field(default_factory=list, max_length=6)

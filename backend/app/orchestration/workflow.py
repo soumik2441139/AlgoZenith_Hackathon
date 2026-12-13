@@ -403,8 +403,8 @@ async def run_programmer_validation(
     session.data_source = report.data_source
     session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
     session.summary_metrics = {
-        "tests_requested": req.test_count,
-        "tests_generated": len(report.results),
+        "tests_requested": report.tests_requested if report.tests_requested is not None else req.test_count,
+        "tests_generated": report.tests_generated,
         "tests_executed": report.tests_executed,
         "tests_passed": report.tests_passed,
         "tests_failed": report.tests_failed,

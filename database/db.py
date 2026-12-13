@@ -102,6 +102,9 @@ def init_db(target_engine=None, *, seed: bool = True) -> None:
             seed_defaults(db)
 
 
+CURATED_FIXTURE_VERSION = "2026.12.r2"
+
+
 def seed_defaults(db: Session) -> None:
     profile = db.get(Profile, DEFAULT_PROFILE_ID)
     if not profile:
@@ -146,11 +149,20 @@ def seed_defaults(db: Session) -> None:
                     )
                 )
             elif existing.is_curated:
-                # Finding #12: keep curated benchmark fixtures synchronized when repository fixtures update
+                # Versioned curated fixture synchronization (preserves all user-created problems & user data)
+                existing.title = item["title"]
+                existing.statement = item["statement"]
+                existing.input_format = item["input_format"]
+                existing.output_format = item["output_format"]
+                existing.constraints = item.get("constraints", existing.constraints)
+                existing.formal_schema = item.get("formal_schema", existing.formal_schema)
+                existing.sample_cases = item.get("sample_cases", existing.sample_cases)
+                existing.default_strategies = item.get("default_strategies", existing.default_strategies)
+                existing.hints = item.get("hints", existing.hints)
+                existing.reference_solution = item["reference_solution"]
                 existing.flawed_candidate = item.get("flawed_candidate", existing.flawed_candidate)
                 existing.known_counterexamples = item.get("known_counterexamples", existing.known_counterexamples)
-                existing.formal_schema = item.get("formal_schema", existing.formal_schema)
-                existing.default_strategies = item.get("default_strategies", existing.default_strategies)
+                existing.extra_mutants = item.get("extra_mutants", existing.extra_mutants)
     db.commit()
 
 

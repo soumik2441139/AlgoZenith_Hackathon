@@ -278,6 +278,7 @@ class IntelligencePipeline:
                         why_invalid=str(raw.get("why_invalid", ""))[:950] or "May fail on valid boundary inputs.",
                         suggested_strategy_kind=kind,
                         verification_status=VerificationStatus.AI_HYPOTHESIS,
+                        origin="ai",  # Trusted internal provenance; never trust LLM-supplied ID prefix or origin
                         supporting_observations=[
                             str(o)[:200] for o in (raw.get("supporting_observations") or [])[:5]
                         ],
@@ -478,12 +479,16 @@ class IntelligencePipeline:
                 )
                 warnings.extend(parse_warnings)
 
-                # Merge without duplicating existing categories/IDs
-                existing_asm_cats = {a.mistake_category for a in assumptions}
-                for a in ai_assumptions:
-                    if a.mistake_category not in existing_asm_cats:
-                        assumptions.append(a)
-                        existing_asm_cats.add(a.mistake_category)
+                # Independent LLM-only mode: do NOT merge or let deterministic categories shadow LLM detections
+                if not req.analysis_config.include_deterministic_assumptions:
+                    assumptions = list(ai_assumptions)
+                else:
+                    # Merge without duplicating existing categories/IDs
+                    existing_asm_cats = {a.mistake_category for a in assumptions}
+                    for a in ai_assumptions:
+                        if a.mistake_category not in existing_asm_cats:
+                            assumptions.append(a)
+                            existing_asm_cats.add(a.mistake_category)
 
                 if req.analysis_config.include_wrong_approaches:
                     existing_wa_cats = {w.mistake_category for w in wrong_approaches}

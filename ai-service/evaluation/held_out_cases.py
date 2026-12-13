@@ -218,6 +218,125 @@ def held_out_cases() -> list[EvalCase]:
         "}\n",
     )
 
+    # 7. Flawed: quadratic nested while loop on n <= 10^5
+    p7 = _prob(
+        "ho-07",
+        "Count pairs (i, j) with i < j such that a[i] == a[j] in an array of up to 10^5 integers.",
+        arr_schema,
+        "4\n1 2 1 2\n",
+        "2\n",
+    )
+    c7 = _sub(
+        "ho-sub-07",
+        "ho-07",
+        "#include <iostream>\n#include <vector>\n"
+        "int main() {\n"
+        "  int n; std::cin >> n;\n"
+        "  std::vector<int> a(n);\n"
+        "  for (int i = 0; i < n; ++i) std::cin >> a[i];\n"
+        "  long long pairs = 0;\n"
+        "  int i = 0;\n"
+        "  while (i < n) {\n"
+        "    int j = i + 1;\n"
+        "    while (j < n) {\n"
+        "      if (a[i] == a[j]) pairs++;\n"
+        "      j++;\n"
+        "    }\n"
+        "    i++;\n"
+        "  }\n"
+        "  std::cout << pairs << '\\n';\n"
+        "}\n",
+    )
+
+    # 8. Flawed: greedy two-pointer on unsorted array with renamed variables
+    p8 = _prob(
+        "ho-08",
+        "Determine if two distinct indices in an array that is not necessarily sorted sum to target.",
+        target_schema,
+        "4 9\n2 7 11 15\n",
+        "YES\n",
+    )
+    c8 = _sub(
+        "ho-sub-08",
+        "ho-08",
+        "#include <iostream>\n#include <vector>\n"
+        "int main() {\n"
+        "  int n; long long want; std::cin >> n >> want;\n"
+        "  std::vector<long long> nums(n);\n"
+        "  for (int idx = 0; idx < n; ++idx) std::cin >> nums[idx];\n"
+        "  int lo = 0, hi = n - 1;\n"
+        "  while (lo < hi) {\n"
+        "    long long cur = nums[lo] + nums[hi];\n"
+        "    if (cur == want) { std::cout << \"YES\\n\"; return 0; }\n"
+        "    if (cur < want) lo++; else hi--;\n"
+        "  }\n"
+        "  std::cout << \"NO\\n\";\n"
+        "}\n",
+    )
+
+    # 9. Correct control: std::lower_bound on sorted array
+    sorted_target_schema = {
+        "type": "object",
+        "required": ["n", "target", "values"],
+        "properties": {
+            "n": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "target": {"type": "integer", "minimum": -1000000000, "maximum": 1000000000},
+            "values": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100000,
+                "x-sorted": True,
+                "items": {"type": "integer", "minimum": -1000000000, "maximum": 1000000000},
+            },
+        },
+    }
+    p9 = _prob(
+        "ho-09",
+        "Given a sorted non-decreasing array and a target, output the first 0-based index of target or -1.",
+        sorted_target_schema,
+        "4 5\n1 5 5 9\n",
+        "1\n",
+    )
+    c9 = _sub(
+        "ho-sub-09",
+        "ho-09",
+        "#include <algorithm>\n#include <iostream>\n#include <vector>\n"
+        "int main() {\n"
+        "  int n; long long k; std::cin >> n >> k;\n"
+        "  std::vector<long long> a(n);\n"
+        "  for (int i = 0; i < n; ++i) std::cin >> a[i];\n"
+        "  auto it = std::lower_bound(a.begin(), a.end(), k);\n"
+        "  std::cout << (it != a.end() && *it == k ? (it - a.begin()) : -1) << '\\n';\n"
+        "}\n",
+    )
+
+    # 10. Correct control: unordered_map frequency count for subarray sum
+    p10 = _prob(
+        "ho-10",
+        "Count contiguous subarrays whose sum equals target. Elements may repeat.",
+        target_schema,
+        "3 2\n1 1 1\n",
+        "2\n",
+    )
+    c10 = _sub(
+        "ho-sub-10",
+        "ho-10",
+        "#include <iostream>\n#include <unordered_map>\n"
+        "int main() {\n"
+        "  int n; long long k; std::cin >> n >> k;\n"
+        "  std::unordered_map<long long, long long> freq;\n"
+        "  freq[0] = 1;\n"
+        "  long long pref = 0, ans = 0;\n"
+        "  for (int i = 0; i < n; ++i) {\n"
+        "    long long x; std::cin >> x; pref += x;\n"
+        "    auto it = freq.find(pref - k);\n"
+        "    if (it != freq.end()) ans += it->second;\n"
+        "    freq[pref]++;\n"
+        "  }\n"
+        "  std::cout << ans << '\\n';\n"
+        "}\n",
+    )
+
     return [
         EvalCase("ho_accumulate_overflow", "held_out", p1, c1, MistakeCategory.INTEGER_OVERFLOW),
         EvalCase("ho_magic_sentinel_max", "held_out", p2, c2, MistakeCategory.INCORRECT_INITIALIZATION),
@@ -225,4 +344,8 @@ def held_out_cases() -> list[EvalCase]:
         EvalCase("ho_prefix_set_duplicates", "held_out", p4, c4, MistakeCategory.DUPLICATE_HANDLING),
         EvalCase("ho_correct_sum_64", "held_out", p5, c5, None),
         EvalCase("ho_correct_max_stl", "held_out", p6, c6, None),
+        EvalCase("ho_nested_while_pairs", "held_out", p7, c7, MistakeCategory.TIME_COMPLEXITY),
+        EvalCase("ho_unsorted_two_ptr_renamed", "held_out", p8, c8, MistakeCategory.MISSING_SORTING_PREREQUISITE),
+        EvalCase("ho_correct_lower_bound", "held_out", p9, c9, None),
+        EvalCase("ho_correct_prefix_map", "held_out", p10, c10, None),
     ]

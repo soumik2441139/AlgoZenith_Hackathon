@@ -56,7 +56,16 @@ class TestEvalIntegrity(unittest.TestCase):
             self.assertIn("flawed_candidate_annotated", p, p["problem_id"])
 
     def test_llm_only_mode_never_counts_deterministic_fallback_as_llm_success(self) -> None:
-        report = asyncio.run(run_evaluation(mode="llm_only", provider=None))
+        from unittest import mock
+        import os
+
+        # Guarantee no configured paid provider env var can accidentally be invoked
+        with mock.patch.dict(
+            os.environ,
+            {"AI_API_KEY": "", "OPENAI_API_KEY": "", "GROQ_API_KEY": "", "GEMINI_API_KEY": ""},
+            clear=False,
+        ):
+            report = asyncio.run(run_evaluation(mode="llm_only", provider=None, allow_env_credentials=False))
         curated = report["curated_blind"]
         self.assertEqual(curated["llm_completed_cases"], 0)
         self.assertEqual(curated["llm_unavailable_cases"], curated["sample_size"])
@@ -64,11 +73,52 @@ class TestEvalIntegrity(unittest.TestCase):
         self.assertIsNone(curated["precision"])
         self.assertIsNone(curated["recall"])
 
+    def test_llm_only_uses_trusted_origin_not_id_prefix_and_is_not_shadowed_by_deterministic(self) -> None:
+        from app.providers.base import BaseAIProvider, ProviderResult
+
+        class _ArbitraryIdProvider(BaseAIProvider):
+            @property
+            def provider_name(self) -> str:
+                return "openai"
+
+            @property
+            def model_name(self) -> str:
+                return "gpt-4o-mini"
+
+            def is_available(self) -> bool:
+                return True
+
+            async def generate_json(self, messages, task_name, max_output_tokens=None):
+                # Deliberately emit an assumption_id that does NOT start with "ai-"
+                return ProviderResult(
+                    provider="openai",
+                    model="gpt-4o-mini",
+                    parsed_json={
+                        "assumptions": [
+                            {
+                                "assumption_id": "custom-non-prefix-1",
+                                "mistake_category": "incorrect_initialization",
+                                "description": "Zero initialization fails on all-negative arrays.",
+                                "suggested_strategy_kind": "array.negative_only",
+                            }
+                        ],
+                        "strategies": [],
+                    },
+                    token_usage={"prompt_tokens": 50, "completion_tokens": 30},
+                )
+
+        report = asyncio.run(run_evaluation(mode="llm_only", provider=_ArbitraryIdProvider()))
+        curated = report["curated_blind"]
+        self.assertEqual(curated["llm_completed_cases"], curated["sample_size"])
+        # Even though deterministic detector ALSO detects max_zero_init AND assumption_id has no "ai-" prefix,
+        # trusted internal origin=="ai" must score TP >= 1!
+        self.assertGreaterEqual(curated["counts"]["tp"], 1)
+
     def test_leakage_ablation_and_held_out_evaluation_run_cleanly(self) -> None:
         report = asyncio.run(run_evaluation(mode="leakage_ablation"))
         self.assertIn("leakage_ablation", report)
         self.assertIn("held_out_blind", report)
-        self.assertEqual(report["held_out_blind"]["sample_size"], 6)
+        self.assertEqual(report["held_out_blind"]["sample_size"], 10)
         self.assertIsNone(report["verified_counterexample_discovery_rate"])
         # Deterministic input filter must NOT be reported as live LLM prompt-injection robustness
         self.assertTrue(report["deterministic_input_filter_pass"])

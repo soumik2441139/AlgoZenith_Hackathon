@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 from app.config import Settings
 from app.intelligence import IntelligencePipeline, understand_problem
 from app.providers import BaseAIProvider
-from app.schemas import AnalysisSource, AnalyzeRequest, ExplainRequest, MistakeCategory, ResponseStatus
+from app.schemas import AnalysisConfig, AnalysisSource, AnalyzeRequest, ExplainRequest, MistakeCategory, ResponseStatus
 from app.security import hint_leaks_complete_code
 from app.strategies import STRATEGY_REGISTRY, validate_strategy
 from evaluation.cpp_strip import sanitize_blind_problem, sanitize_blind_submission
@@ -105,7 +105,16 @@ async def _evaluate_split(
             else case.submission
         )
 
-        req = AnalyzeRequest(request_id=f"eval-{mode}-{idx:02d}", problem=prob, candidate=cand)
+        analysis_cfg = AnalysisConfig(
+            allow_external_ai=(mode != "deterministic"),
+            include_deterministic_assumptions=(mode != "llm_only"),
+        )
+        req = AnalyzeRequest(
+            request_id=f"eval-{mode}-{idx:02d}",
+            problem=prob,
+            candidate=cand,
+            analysis_config=analysis_cfg,
+        )
         res = await pipeline.analyze(req)
         schema_valid += 1
         if res.timing_ms is not None:
@@ -133,9 +142,10 @@ async def _evaluate_split(
         if mode in {"llm_only", "hybrid"} and not is_fallback:
             llm_completed += 1
 
-        # In llm_only mode, evaluate only AI-origin assumptions (exclude deterministic baseline)
+        # In llm_only mode, evaluate strictly by trusted internal provenance (`origin == "ai"`),
+        # NEVER by LLM-controlled `assumption_id` prefixes.
         assumptions = (
-            [a for a in res.assumptions if a.assumption_id.startswith("ai-")]
+            [a for a in res.assumptions if a.origin == "ai"]
             if mode == "llm_only"
             else res.assumptions
         )
@@ -196,9 +206,12 @@ async def run_evaluation(
     *,
     mode: EvalMode = "deterministic",
     provider: BaseAIProvider | None = None,
+    allow_env_credentials: bool = True,
 ) -> dict[str, Any]:
     if mode == "deterministic" or mode == "leakage_ablation":
-        settings = Settings(AI_ENABLED=False, USE_MOCK_AI=False)
+        settings = Settings(_env_file=None, AI_ENABLED=False, USE_MOCK_AI=False, AI_API_KEY=None)
+    elif not allow_env_credentials and provider is None:
+        settings = Settings(_env_file=None, AI_ENABLED=True, USE_MOCK_AI=False, AI_API_KEY=None)
     else:
         settings = Settings(AI_ENABLED=True, USE_MOCK_AI=False)
 

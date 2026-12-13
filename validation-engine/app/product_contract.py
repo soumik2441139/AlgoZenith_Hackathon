@@ -82,13 +82,13 @@ class ProductRequest(Model):
     constraints: list[str] = Field(default_factory=list, max_length=64)
     reference_solution: Source
     strategies: list[ProductStrategy] = Field(default_factory=list, max_length=24)
-    test_count: Annotated[int, Field(ge=1, le=200)]
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)]
     seed: Annotated[int, Field(ge=0, le=4294967295)] = 42
 
 
 class ProductValidationRequest(ProductRequest):
     candidate_solution: Source
-    test_count: Annotated[int, Field(ge=1, le=200)] = 30
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)] = 30
     minimization_enabled: bool = True
 
 
@@ -101,7 +101,7 @@ class ProductMutant(Model):
 
 class ProductMutationRequest(ProductRequest):
     mutants: list[ProductMutant] = Field(min_length=1, max_length=10)
-    test_count: Annotated[int, Field(ge=1, le=200)] = 25
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)] = 25
 
 
 def to_problem_spec(request: ProductRequest) -> ProblemSpec:
@@ -252,6 +252,8 @@ class ProductReport(Model):
 
 class ProductValidationReport(ProductReport):
     verdict: ProductVerdict
+    tests_requested: int | None = None
+    tests_generated: int | None = None
     tests_executed: int
     tests_passed: int
     tests_failed: int
@@ -353,7 +355,11 @@ def product_validation_report(report: ValidationReport, request: ProductValidati
     inconclusive = sum(item.verdict == "inconclusive" for item in results)
     is_simulated = report.replay.runner.startswith("simulated")
     return ProductValidationReport(
-        verdict=verdict, tests_executed=len(results), tests_passed=passed,
+        verdict=verdict,
+        tests_requested=request.test_count,
+        tests_generated=len(report.cases),
+        tests_executed=len(results),
+        tests_passed=passed,
         tests_failed=len(results) - passed - inconclusive, tests_inconclusive=inconclusive, results=results,
         strategies_used=list(dict.fromkeys(item.strategy_id for item in results)), seed=report.replay.seed,
         runtime_info=report.replay.runner, diagnostics=" ".join(notes) or None, error=_product_error(report.error),
