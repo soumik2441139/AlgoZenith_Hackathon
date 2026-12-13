@@ -69,26 +69,32 @@ def detect_assumptions(
             )
         )
 
-    # 2. 32-bit integer overflow when formal constraints allow sums/products exceeding INT32_MAX
-    uses_64bit_acc = bool(
-        re.search(r"\b(long\s+long|int64_t|uint64_t)\s+(?:[a-zA-Z0-9_,\s]*\b)?(sum|total|ans|res|s|acc|prod)\b", cleaned)
-    )
-    uses_32bit_acc = bool(
-        re.search(r"\bint\s+(?:[a-zA-Z0-9_,\s]*\b)?(sum|total|ans|res|s|acc|prod)\b", cleaned)
-    )
-    has_accumulation = bool(re.search(r"(\+=|\*=|\baccumulate\s*\()", cleaned))
-    if (
-        understanding.overflow_risk_from_constraints is True
-        and uses_32bit_acc
-        and not uses_64bit_acc
-        and has_accumulation
-    ):
+    # 2. 32-bit integer overflow: identifier-agnostic check on declared 32-bit `int` variables
+    # that are mutated via +=, *=, or self-addition/multiplication (ignores unrelated 64-bit variables).
+    int32_vars: set[str] = set()
+    for decl_match in re.finditer(r"(?<!long\s)\bint\s+([^;()\n]+);", cleaned):
+        decl_body = decl_match.group(1)
+        for part in decl_body.split(","):
+            name_m = re.match(r"\s*([a-zA-Z_][a-zA-Z0-9_]*)\b", part)
+            if name_m and name_m.group(1) not in {"main", "n", "m", "i", "j", "k", "l", "r"}:
+                int32_vars.add(name_m.group(1))
+
+    overflowing_32bit_var: str | None = None
+    for var in sorted(int32_vars):
+        if re.search(
+            rf"\b{re.escape(var)}\s*(?:\+=|\*=|=\s*{re.escape(var)}\s*[+*])",
+            cleaned,
+        ):
+            overflowing_32bit_var = var
+            break
+
+    if understanding.overflow_risk_from_constraints is True and overflowing_32bit_var is not None:
         assumptions.append(
             Assumption(
                 assumption_id="asm-int32-overflow",
                 mistake_category=MistakeCategory.INTEGER_OVERFLOW,
-                description="Candidate accumulates sums/products in a 32-bit signed `int`, assuming intermediate and final totals stay within 32-bit bounds.",
-                code_location=_find_line(source, r"\bint\s+(?:[a-zA-Z0-9_,\s]*\b)?(sum|total|ans|res|s|acc|prod)\b"),
+                description=f"Candidate accumulates into 32-bit signed `int` variable `{overflowing_32bit_var}`, assuming intermediate and final totals stay within 32-bit bounds.",
+                code_location=_find_line(source, rf"\b{re.escape(overflowing_32bit_var)}\s*(?:\+=|\*=|=)"),
                 problem_property=(
                     f"overflow_risk_from_constraints=True "
                     f"(max_n={understanding.max_input_size}, max_val={understanding.max_element_value})"
@@ -97,7 +103,7 @@ def detect_assumptions(
                 suggested_strategy_kind="array.overflow_sum",
                 verification_status=VerificationStatus.SUSPECTED_WEAKNESS,
                 supporting_observations=[
-                    "32-bit `int` accumulator combined with += / *= operation.",
+                    f"32-bit `int` variable `{overflowing_32bit_var}` is accumulated via += / *= / self-addition.",
                     "Formal bounds permit totals exceeding 2^31 - 1.",
                 ],
             )
@@ -126,10 +132,12 @@ def detect_assumptions(
             )
         )
 
-    # 4. Binary search boundary / termination weakness
+    # 4. Binary search boundary / termination weakness (identifier-agnostic midpoint variable)
     if source_analysis.uses_binary_search:
         strict_while = re.search(r"\bwhile\s*\(\s*(l|lo|low|left)\s*<\s*(r|hi|high|right)\s*\)", cleaned)
-        bad_mid_update = re.search(r"\b(l|lo|low|left)\s*=\s*mid\s*;|\b(r|hi|high|right)\s*=\s*mid\s*;", cleaned)
+        bad_mid_update = re.search(
+            r"\b(l|lo|low|left)\s*=\s*(m|mid|md)\s*;|\b(r|hi|high|right)\s*=\s*(m|mid|md)\s*;", cleaned
+        )
         init_r_n_minus_1 = re.search(r"\b(r|hi|high|right)\s*=\s*n\s*-\s*1\b", cleaned)
         if strict_while and (init_r_n_minus_1 or bad_mid_update):
             assumptions.append(
@@ -199,7 +207,7 @@ def detect_assumptions(
                 assumption_id="asm-quadratic-complexity",
                 mistake_category=MistakeCategory.TIME_COMPLEXITY,
                 description="Candidate uses nested loops, implicitly assuming input size stays small enough for quadratic time.",
-                code_location=_find_line(source, r"\bfor\s*\("),
+                code_location=_find_line(source, r"\b(?:for|while)\s*\("),
                 problem_property=f"max_input_size={understanding.max_input_size}, time_ms={problem.limits.time_ms}",
                 why_invalid=f"With n up to {understanding.max_input_size}, O(n^2) operations will likely exceed the {problem.limits.time_ms} ms time limit.",
                 suggested_strategy_kind="complexity.worst_case",

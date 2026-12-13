@@ -363,3 +363,86 @@ def test_concurrent_submissions_do_not_hold_sqlite_write_lock(isolated_env, monk
             assert r2.status_code == 201, r2.text
 
     asyncio.run(_run_two())
+
+
+def test_zero_executable_mutants_is_inconclusive_not_success(isolated_env, monkeypatch):
+    from backend.app.adapters.service_adapters import ValidationEngineAdapter
+
+    async def _fake_all_compile_invalid(self, **kwargs):
+        return MutationReport(
+            total_mutants=2,
+            executable_mutants=0,
+            compilation_invalid_mutants=2,
+            detected_mutants=0,
+            surviving_mutants=0,
+            inconclusive_mutants=0,
+            complete=True,
+            mutation_detection_rate_available=False,
+            mutation_detection_rate=None,
+            tests_requested=10,
+            tests_generated=10,
+            tests_executed=10,
+            mutants=[],
+            matrix=[],
+            diagnostics="All submitted mutants failed to compile.",
+            data_source="real",
+            is_simulated=False,
+        )
+
+    monkeypatch.setattr(ValidationEngineAdapter, "evaluate_test_suite", _fake_all_compile_invalid)
+    client = TestClient(app)
+    _register(client, "zeroexec@example.com", "Zero Exec")
+
+    r = client.post(
+        "/api/v1/test-suites/evaluate",
+        json={
+            "problem_id": "max-element-negative",
+            "mutants": [
+                {"mutant_id": "m1", "name": "Bad 1", "source_code": "#error bad1"},
+                {"mutant_id": "m2", "name": "Bad 2", "source_code": "#error bad2"},
+            ],
+            "test_count": 10,
+            "seed": 42,
+        },
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["verdict"] == "inconclusive"
+    assert body["mutation_report"]["executable_mutants"] == 0
+    assert body["mutation_report"]["mutation_detection_rate"] is None
+    assert body["mutation_report"]["mutation_detection_rate_available"] is False
+    assert body["summary_metrics"]["tests_requested"] == 10
+    assert body["summary_metrics"]["tests_generated"] == 10
+
+
+def test_authoritative_test_count_cap_and_separate_counts(isolated_env):
+    client = TestClient(app)
+    caps = client.get("/api/v1/capabilities").json()
+    assert caps["test_count_range"]["max"] == 32
+
+    # Exceeding authoritative cap (32) must fail validation with HTTP 422
+    r_over = client.post(
+        "/api/v1/validation/sessions",
+        json={
+            "problem_id": "max-element-negative",
+            "source_code": "#include <iostream>\nint main(){return 0;}\n",
+            "test_count": 33,
+            "seed": 42,
+        },
+    )
+    assert r_over.status_code == 422
+
+    # Within cap reports requested, generated, and executed separately
+    r_ok = client.post(
+        "/api/v1/validation/sessions",
+        json={
+            "problem_id": "max-element-negative",
+            "source_code": "#include <iostream>\nint main(){return 0;}\n",
+            "test_count": 12,
+            "seed": 42,
+        },
+    )
+    assert r_ok.status_code == 201
+    sm = r_ok.json()["summary_metrics"]
+    assert sm["tests_requested"] == 12
+    assert "tests_generated" in sm and "tests_executed" in sm

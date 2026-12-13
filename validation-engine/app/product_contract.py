@@ -82,13 +82,13 @@ class ProductRequest(Model):
     constraints: list[str] = Field(default_factory=list, max_length=64)
     reference_solution: Source
     strategies: list[ProductStrategy] = Field(default_factory=list, max_length=24)
-    test_count: Annotated[int, Field(ge=1, le=200)]
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)]
     seed: Annotated[int, Field(ge=0, le=4294967295)] = 42
 
 
 class ProductValidationRequest(ProductRequest):
     candidate_solution: Source
-    test_count: Annotated[int, Field(ge=1, le=200)] = 30
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)] = 30
     minimization_enabled: bool = True
 
 
@@ -101,7 +101,7 @@ class ProductMutant(Model):
 
 class ProductMutationRequest(ProductRequest):
     mutants: list[ProductMutant] = Field(min_length=1, max_length=10)
-    test_count: Annotated[int, Field(ge=1, le=200)] = 25
+    test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)] = 25
 
 
 def to_problem_spec(request: ProductRequest) -> ProblemSpec:
@@ -252,6 +252,8 @@ class ProductReport(Model):
 
 class ProductValidationReport(ProductReport):
     verdict: ProductVerdict
+    tests_requested: int | None = None
+    tests_generated: int | None = None
     tests_executed: int
     tests_passed: int
     tests_failed: int
@@ -353,7 +355,11 @@ def product_validation_report(report: ValidationReport, request: ProductValidati
     inconclusive = sum(item.verdict == "inconclusive" for item in results)
     is_simulated = report.replay.runner.startswith("simulated")
     return ProductValidationReport(
-        verdict=verdict, tests_executed=len(results), tests_passed=passed,
+        verdict=verdict,
+        tests_requested=request.test_count,
+        tests_generated=report.planned_cases,
+        tests_executed=len(results),
+        tests_passed=passed,
         tests_failed=len(results) - passed - inconclusive, tests_inconclusive=inconclusive, results=results,
         strategies_used=list(dict.fromkeys(item.strategy_id for item in results)), seed=report.replay.seed,
         runtime_info=report.replay.runner, diagnostics=" ".join(notes) or None, error=_product_error(report.error),
@@ -366,10 +372,10 @@ class ProductMutantSummary(Model):
     mutant_id: str
     name: str
     category: str
-    compile_status: Literal["compiled", "compilation_error"]
+    compile_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"]
     detected: bool
     detected_by_test_ids: list[str]
-    status: Literal["detected", "surviving", "compilation_invalid"]
+    status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]
 
 
 MatrixCell = Literal["detected", "no_failure", "inconclusive", "not_executed"]
@@ -388,7 +394,8 @@ class ProductMutationReport(ProductReport):
     compilation_invalid_mutants: int
     detected_mutants: int
     surviving_mutants: int
-    mutation_detection_rate: float
+    mutation_detection_rate: float | None
+    tests_requested: int | None = None
     tests_generated: int
     tests_executed: int
     mutants: list[ProductMutantSummary]
@@ -417,22 +424,35 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     if report.error is not None:
         notes.append(report.error.message)
     if report.inconclusive:
-        notes.append(f"{report.inconclusive} mutant evaluations were inconclusive and are omitted from the summaries.")
+        notes.append(f"{report.inconclusive} mutant evaluations were inconclusive and are marked as 'inconclusive' in the summaries.")
+    if report.surviving:
+        notes.append(
+            f"{report.surviving} mutant(s) survived; surviving mutants may reflect insufficient test coverage or semantically equivalent implementations."
+        )
     if report.detection_rate is None:
         notes.append("Mutation detection rate is unavailable because no executable mutant received a definitive result.")
     summaries = []
-    states: dict[str, Literal["detected", "surviving", "compilation_invalid"]] = {
-        "detected": "detected", "survived": "surviving", "compile_invalid": "compilation_invalid",
+    states: dict[str, Literal["detected", "surviving", "compilation_invalid", "inconclusive"]] = {
+        "detected": "detected",
+        "survived": "surviving",
+        "compile_invalid": "compilation_invalid",
+        "inconclusive": "inconclusive",
     }
     by_mutant = {}
     for mutant in report.mutants:
         by_mutant[mutant.id] = {evidence.case.id: evidence for evidence in mutant.cases}
-        if mutant.status == "inconclusive":
-            continue
         metadata = submitted[mutant.id]
+        if mutant.compile is None:
+            c_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"] = "not_attempted"
+        elif mutant.compile.status == "ok":
+            c_status = "compiled"
+        elif mutant.compile.status == "compile_error":
+            c_status = "compilation_error"
+        else:
+            c_status = "inconclusive"
         summaries.append(ProductMutantSummary(
             mutant_id=mutant.id, name=metadata.name, category=metadata.category,
-            compile_status="compilation_error" if mutant.status == "compile_invalid" else "compiled",
+            compile_status=c_status,
             detected=mutant.status == "detected", detected_by_test_ids=mutant.detected_by, status=states[mutant.status],
         ))
     matrix = [ProductMatrixRow(
@@ -444,7 +464,9 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     return ProductMutationReport(
         total_mutants=report.supplied, executable_mutants=report.executable,
         compilation_invalid_mutants=report.compile_invalid, detected_mutants=report.detected,
-        surviving_mutants=report.surviving, mutation_detection_rate=100 * (report.detection_rate or 0),
+        surviving_mutants=report.surviving,
+        mutation_detection_rate=round(100 * report.detection_rate, 2) if report.detection_rate is not None else None,
+        tests_requested=request.test_count,
         tests_generated=len(report.cases), tests_executed=len(report.reference_cases), mutants=summaries, matrix=matrix,
         complete=report.complete, inconclusive_mutants=report.inconclusive,
         mutation_detection_rate_available=report.detection_rate is not None,

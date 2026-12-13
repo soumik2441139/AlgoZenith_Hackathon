@@ -20,6 +20,13 @@ services:
     image: ${CODEDNA_AI_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-ai-service:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-ai-service
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       AI_SERVICE_HOST: 0.0.0.0
       AI_SERVICE_PORT: 8001
@@ -32,6 +39,9 @@ services:
       AI_MAX_RETRIES: ${AI_MAX_RETRIES:-2}
       AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-8}
       AI_LOG_LEVEL: ${AI_LOG_LEVEL:-INFO}
+      AI_BUDGET_STATE_PATH: /var/lib/codedna-ai/budget_state.json
+    volumes:
+      - codedna_ai_budget:/var/lib/codedna-ai
     expose:
       - "8001"
     networks:
@@ -41,6 +51,13 @@ services:
     image: ${CODEDNA_BACKEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-backend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-backend
     restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.75
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       ai-service:
         condition: service_healthy
@@ -67,6 +84,13 @@ services:
     image: ${CODEDNA_FRONTEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-frontend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-frontend
     restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       backend:
         condition: service_healthy
@@ -77,6 +101,8 @@ services:
 
 volumes:
   codedna_sqlite_data:
+    driver: local
+  codedna_ai_budget:
     driver: local
 
 networks:

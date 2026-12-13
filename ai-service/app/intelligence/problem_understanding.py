@@ -138,7 +138,7 @@ def understand_problem(problem: ProblemSpec) -> ProblemUnderstanding:
     else:
         unknowns.append("Whether duplicate elements are permitted is unspecified.")
 
-    # 4. Sortedness
+    # 4. Sortedness (check negation phrases BEFORE positive sorted phrases!)
     guaranteed_sorted: bool | Literal["unknown"] = "unknown"
     if bounds["sorted_hint"] is True:
         guaranteed_sorted = True
@@ -146,12 +146,15 @@ def understand_problem(problem: ProblemSpec) -> ProblemUnderstanding:
     elif bounds["sorted_hint"] is False:
         guaranteed_sorted = False
         characteristics.append("Input sequence is formally marked not guaranteed sorted.")
+    elif re.search(
+        r"\b(unsorted|arbitrary\s+order|not\s+necessarily\s+sorted|not\s+guaranteed\s+(?:to\s+be\s+)?sorted|may\s+not\s+be\s+sorted|need\s+not\s+be\s+sorted)\b",
+        text,
+    ):
+        guaranteed_sorted = False
+        characteristics.append("Input is explicitly not guaranteed to be sorted.")
     elif re.search(r"\b(sorted|non-decreasing|ascending\s+order|monotonically\s+increasing)\b", text):
         guaranteed_sorted = True
         characteristics.append("Statement indicates sorted/non-decreasing input.")
-    elif re.search(r"\b(unsorted|arbitrary\s+order|not\s+necessarily\s+sorted)\b", text):
-        guaranteed_sorted = False
-        characteristics.append("Input is not guaranteed to be sorted.")
     else:
         props_obj = problem.input_schema.get("properties")
         has_values_prop = isinstance(props_obj, dict) and "values" in props_obj

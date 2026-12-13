@@ -28,7 +28,9 @@ from backend.app.auth.security import (
     ensure_profile,
     hash_password,
     rate_limiter,
+    reserve_persistent_quota,
     resolve_actor,
+    resolve_client_ip,
     set_session_cookie,
     verify_csrf_origin,
     verify_password,
@@ -41,6 +43,8 @@ from backend.app.orchestration.workflow import (
 from backend.app.schemas.contracts import (
     AuthLoginRequest,
     AuthRegisterRequest,
+    MAX_MUTANT_COUNT,
+    MAX_TEST_COUNT,
     MistakeUpdateRequest,
     ProblemCreateRequest,
     RevalidateRequest,
@@ -390,7 +394,8 @@ async def capabilities():
         "schema_version": SCHEMA_VERSION,
         "supported_languages": ["cpp17"],
         "max_source_bytes": settings.max_source_bytes,
-        "test_count_range": {"min": 5, "max": 200, "default": 30},
+        "test_count_range": {"min": 5, "max": MAX_TEST_COUNT, "default": 20},
+        "mutant_count_range": {"min": 1, "max": MAX_MUTANT_COUNT},
         "modes": ["programmer", "problem_setter"],
         "export_formats": ["json", "txt", "md"],
         "supports_real_cancellation": False,
@@ -484,6 +489,15 @@ async def create_validation_session(
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
 
     actor = resolve_actor(request, response, db)
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
     if req.parent_submission_id:
         parent_sub = db.get(SubmissionRecord, req.parent_submission_id)
         if not parent_sub or parent_sub.profile_id != actor.profile_id or parent_sub.problem_id != problem.problem_id:
@@ -563,6 +577,17 @@ async def revalidate_session(
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": "Associated problem not found."})
 
+    # Finding #3: enforce persistent daily execution quotas on revalidation as well
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
+
     ai_adapter, validation_adapter = _get_adapters()
     new_session = await run_programmer_validation(
         db=db,
@@ -599,6 +624,15 @@ async def evaluate_test_suite(
             raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": f"Mutant '{m.name}' exceeds size limit."})
 
     actor = resolve_actor(request, response, db)
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
     ai_adapter, validation_adapter = _get_adapters()
     try:
         session = await run_problem_setter_evaluation(
@@ -770,6 +804,7 @@ async def list_history(
     mode: str | None = None,
     problem_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=10000),
     db: Session = Depends(get_db),
 ):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
@@ -778,7 +813,7 @@ async def list_history(
         q = q.filter(ValidationSession.mode == mode)
     if problem_id:
         q = q.filter(ValidationSession.problem_id == problem_id)
-    rows = q.order_by(desc(ValidationSession.started_at)).limit(limit).all()
+    rows = q.order_by(desc(ValidationSession.started_at)).offset(offset).limit(limit).all()
     return [_serialize_session(db, s, include_details=False) for s in rows]
 
 

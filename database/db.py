@@ -9,6 +9,7 @@ from typing import Generator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from database.models import Base, Problem, Profile
 
@@ -29,12 +30,25 @@ def _resolve_db_url(db_url: str | None = None) -> str:
 
 def create_db_engine(db_url: str | None = None):
     resolved = _resolve_db_url(db_url)
+    is_sqlite = resolved.startswith("sqlite")
     if resolved.startswith("sqlite:///"):
         raw_path = resolved.replace("sqlite:///", "", 1)
         if raw_path and raw_path != ":memory:":
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
-    connect_args = {"check_same_thread": False} if resolved.startswith("sqlite") else {}
-    engine = create_engine(resolved, connect_args=connect_args, future=True)
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    engine_kwargs: dict = {"connect_args": connect_args, "future": True, "pool_pre_ping": True}
+
+    # Serverless databases (e.g. Azure SQL Serverless) benefit from NullPool so idle
+    # connections do not block auto-pause and waste free monthly vCore-seconds.
+    use_null_pool = os.getenv("DB_USE_NULL_POOL", "false").strip().lower() in {"1", "true", "yes"}
+    if use_null_pool and not is_sqlite:
+        engine_kwargs["poolclass"] = NullPool
+    elif not is_sqlite:
+        engine_kwargs["pool_size"] = int(os.getenv("DB_POOL_SIZE", "5"))
+        engine_kwargs["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", "5"))
+        engine_kwargs["pool_recycle"] = int(os.getenv("DB_POOL_RECYCLE_SECONDS", "300"))
+
+    engine = create_engine(resolved, **engine_kwargs)
 
     if resolved.startswith("sqlite"):
         is_memory = ":memory:" in resolved
@@ -72,12 +86,23 @@ def _ensure_non_destructive_columns(eng) -> None:
                     conn.execute(text(f"ALTER TABLE mutation_reports ADD COLUMN {col_name} {col_ddl}"))
 
 
-def init_db(target_engine=None) -> None:
+def init_schema(target_engine=None) -> None:
+    """Create schema tables and apply non-destructive column additions without seeding."""
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
     _ensure_non_destructive_columns(eng)
-    with sessionmaker(bind=eng, future=True)() as db:
-        seed_defaults(db)
+
+
+def init_db(target_engine=None, *, seed: bool = True) -> None:
+    """Initialize schema and optionally seed curated benchmark fixtures."""
+    eng = target_engine or engine
+    init_schema(eng)
+    if seed:
+        with sessionmaker(bind=eng, future=True)() as db:
+            seed_defaults(db)
+
+
+CURATED_FIXTURE_VERSION = "2026.12.r2"
 
 
 def seed_defaults(db: Session) -> None:
@@ -123,6 +148,21 @@ def seed_defaults(db: Session) -> None:
                         is_curated=True,
                     )
                 )
+            elif existing.is_curated:
+                # Versioned curated fixture synchronization (preserves all user-created problems & user data)
+                existing.title = item["title"]
+                existing.statement = item["statement"]
+                existing.input_format = item["input_format"]
+                existing.output_format = item["output_format"]
+                existing.constraints = item.get("constraints", existing.constraints)
+                existing.formal_schema = item.get("formal_schema", existing.formal_schema)
+                existing.sample_cases = item.get("sample_cases", existing.sample_cases)
+                existing.default_strategies = item.get("default_strategies", existing.default_strategies)
+                existing.hints = item.get("hints", existing.hints)
+                existing.reference_solution = item["reference_solution"]
+                existing.flawed_candidate = item.get("flawed_candidate", existing.flawed_candidate)
+                existing.known_counterexamples = item.get("known_counterexamples", existing.known_counterexamples)
+                existing.extra_mutants = item.get("extra_mutants", existing.extra_mutants)
     db.commit()
 
 

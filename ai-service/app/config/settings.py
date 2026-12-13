@@ -58,9 +58,13 @@ class Settings(BaseSettings):
 
     ai_timeout_seconds: float = Field(default=20.0, gt=0.5, le=120.0, alias="AI_TIMEOUT_SECONDS")
     ai_max_retries: int = Field(default=2, ge=0, le=5, alias="AI_MAX_RETRIES")
+    ai_max_input_tokens: int = Field(default=3000, ge=256, le=16000, alias="AI_MAX_INPUT_TOKENS")
     ai_max_output_tokens: int = Field(default=1500, ge=128, le=8192, alias="AI_MAX_OUTPUT_TOKENS")
     ai_max_concurrency: int = Field(default=8, ge=1, le=64, alias="AI_MAX_CONCURRENCY")
     ai_cache_max_entries: int = Field(default=256, ge=0, le=4096, alias="AI_CACHE_MAX_ENTRIES")
+    ai_daily_request_limit: int = Field(default=200, ge=1, le=100000, alias="AI_DAILY_REQUEST_LIMIT")
+    ai_per_user_daily_limit: int = Field(default=30, ge=1, le=10000, alias="AI_PER_USER_DAILY_LIMIT")
+    ai_monthly_budget_usd: float = Field(default=0.25, ge=0.0, le=100.0, alias="AI_MONTHLY_BUDGET_USD")
 
     ai_max_source_bytes: int = Field(default=65536, ge=256, le=262144, alias="AI_MAX_SOURCE_BYTES")
     ai_max_statement_bytes: int = Field(

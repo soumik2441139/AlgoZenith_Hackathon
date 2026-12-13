@@ -11,7 +11,7 @@ CodeDNA is an adversarial test design and offline C++17 solution validation plat
 ## Core Capabilities
 
 - **Programmer Mode:** Submit C++17 solutions against curated or custom problems, receive AI-hypothesized algorithmic weaknesses and targeted strategies, run deterministic differential tests in an isolated Docker sandbox, inspect minimized counterexamples, follow progressive non-spoiling hints, and revalidate revisions.
-- **Problem Setter Mode:** Evaluate an adversarial test suite against a reference solution and up to 25 mutants, inspect the per-test detection matrix, distinguish inconclusive or partial runs honestly, and export reports (`JSON`, `TXT`, `Markdown`).
+- **Problem Setter Mode:** Evaluate an adversarial test suite against a reference solution and up to 10 mutants, inspect the per-test detection matrix, distinguish inconclusive or partial runs honestly, and export reports (`JSON`, `TXT`, `Markdown`).
 - **Evidence-Linked Mistake Memory:** Deduplicates recurring failure fingerprints per user account, keeps simulated runs strictly separate from verified learning history, and prioritizes adversarial strategies targeting past weaknesses.
 - **Server-Side Authentication & Isolation:** `bcrypt` password hashing, 256-bit opaque `HttpOnly` session cookies, CSRF origin validation, sliding-window rate limiting, and isolated anonymous demo sessions.
 - **Deterministic Fallback & Honest Verdicts:** Operates without external LLM credentials using a rule-based fallback engine; never reports incomplete runs as success or finite test passes as mathematical proof of correctness.
@@ -98,21 +98,38 @@ npm run dev
 
 ## Testing & Benchmarking
 
+All commands below are verified from a fresh repository checkout. Keep offline/simulated suites clearly distinct from real Docker C++17 execution suites:
+
 ```bash
-# Backend unit, contract, security, concurrency & validation-integrity tests
-pytest backend/tests/ -v
+# 1. Backend tests (from repo root; isolated SQLite + simulated service adapters)
+pip install -r backend/requirements.txt
+python -m pytest backend/tests/ -v
 
-# AI service unit, integration, compatibility & security tests
-python -m unittest discover -s ai-service/tests -t ai-service -v
+# 2. AI service offline unit, contract, security & evaluation-integrity tests (from ai-service/)
+cd ai-service
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
 
-# AI deterministic evaluation harness
-python ai-service/evaluation/run_eval.py
+# 3. AI deterministic & leakage-ablation evaluation (from ai-service/; zero external LLM spend)
+python evaluation/run_eval.py --mode leakage_ablation
+# Opt-in external LLM evaluation (requires configured provider credentials & incurs API spend):
+# python evaluation/run_eval.py --mode llm_only
 
-# Validation engine tests (set CODEDNA_DOCKER_TESTS=1 on Linux with codedna-sandbox:local built)
-pytest validation-engine/tests/ -v
+# 4. Validation engine — Offline / Simulated tests (from validation-engine/)
+cd validation-engine
+pip install -r requirements-dev.txt
+CODEDNA_PRODUCT_ROOT=.. CODEDNA_SHARED_FIXTURES=../fixtures/problems.json python -m pytest tests/ -v
 
-# Frontend typecheck & production build
-cd frontend && npm ci && npx tsc --noEmit && npm run build
+# 5. Validation engine — Full Real Linux Docker C++17 Sandbox Suite (Linux / WSL Docker)
+cd validation-engine
+docker build -t codedna-sandbox:local .
+export CODEDNA_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' codedna-sandbox:local)
+CODEDNA_DOCKER_TESTS=1 CODEDNA_PRODUCT_ROOT=.. CODEDNA_SHARED_FIXTURES=../fixtures/problems.json \
+  python -m pytest tests/ -v
+
+# 6. Frontend typecheck & production build (from frontend/)
+cd frontend
+npm ci && npx tsc --noEmit && npm run build
 ```
 
 For the reproducible four-arm adversarial strategy benchmark protocol and Docker release verification runbook, see:

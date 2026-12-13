@@ -139,10 +139,10 @@ export interface MutantSummary {
   mutant_id: string;
   name: string;
   category: string;
-  compile_status: 'compiled' | 'compilation_error';
+  compile_status: 'compiled' | 'compilation_error' | 'inconclusive' | 'not_attempted';
   detected: boolean;
   detected_by_test_ids: string[];
-  status: 'detected' | 'surviving' | 'compilation_invalid';
+  status: 'detected' | 'surviving' | 'compilation_invalid' | 'inconclusive';
 }
 
 export interface MatrixRow {
@@ -150,6 +150,15 @@ export interface MatrixRow {
   strategy_id: string;
   input_preview: string;
   cells: Record<string, 'detected' | 'no_failure' | 'inconclusive' | 'not_executed'>;
+}
+
+export interface StructuredError {
+  code: string;
+  message: string;
+  service: string;
+  retryable?: boolean;
+  details?: Record<string, unknown>;
+  timestamp?: string;
 }
 
 export interface MutationReport {
@@ -168,6 +177,7 @@ export interface MutationReport {
   mutants: MutantSummary[];
   matrix: MatrixRow[];
   diagnostics?: string | null;
+  error?: StructuredError | null;
   is_simulated: boolean;
   data_source: string;
 }

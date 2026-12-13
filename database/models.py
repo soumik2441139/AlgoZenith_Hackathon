@@ -231,3 +231,15 @@ class MutationReportRecord(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     session = relationship("ValidationSession", back_populates="mutation_report")
+
+
+class UsageQuotaRecord(Base):
+    """Persistent daily usage counters for atomic quota enforcement across restarts."""
+
+    __tablename__ = "usage_quotas"
+
+    day_utc = Column(String(16), primary_key=True)
+    bucket = Column(String(64), primary_key=True)
+    scope_key = Column(String(128), primary_key=True)
+    count = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)

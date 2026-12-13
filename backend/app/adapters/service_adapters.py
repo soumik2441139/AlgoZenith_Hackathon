@@ -54,15 +54,18 @@ class AIServiceAdapter:
         problem: Problem,
         source_code: str,
         mistake_history: list[dict],
+        profile_id: str | None = None,
     ) -> AIAnalysis:
         if self.cfg.use_mock_ai:
-            return await self.mock.analyze_submission(problem, source_code, mistake_history)
+            return await self.mock.analyze_submission(problem, source_code, mistake_history, profile_id=profile_id)
         payload = {
             "problem_id": problem.problem_id,
             "statement": problem.statement,
             "constraints": problem.constraints,
+            "formal_schema": problem.formal_schema or {},
             "source_code": source_code,
             "mistake_history": mistake_history,
+            "actor_id": profile_id,
         }
         try:
             async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
@@ -84,6 +87,7 @@ class AIServiceAdapter:
         problem: Problem,
         source_code: str,
         report: ValidationReport,
+        profile_id: str | None = None,
     ) -> Explanation:
         if self.cfg.use_mock_ai:
             return await self.mock.explain_report(problem, source_code, report)
@@ -92,6 +96,7 @@ class AIServiceAdapter:
             "statement": problem.statement,
             "source_code": source_code,
             "validation_report": report.model_dump(),
+            "actor_id": profile_id,
         }
         try:
             async with httpx.AsyncClient(timeout=self.cfg.service_timeout_seconds) as client:
@@ -122,12 +127,19 @@ class ValidationEngineAdapter:
                 resp = await client.get(f"{self.cfg.validation_engine_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
-                return {"status": "ok", "mode": "real", "is_simulated": False, "details": data}
+                return {
+                    "status": "ok",
+                    "mode": "real",
+                    "is_simulated": False,
+                    "sandbox_ready": bool(data.get("sandbox_ready", False)),
+                    "details": data,
+                }
         except Exception as exc:
             return {
                 "status": "unavailable",
                 "mode": "real",
                 "is_simulated": False,
+                "sandbox_ready": False,
                 "error": str(exc),
                 "url": self.cfg.validation_engine_url,
             }
@@ -228,6 +240,13 @@ class ValidationEngineAdapter:
                 resp.raise_for_status()
                 return MutationReport.model_validate(resp.json())
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError):
+                try:
+                    engine_error = StructuredError.model_validate(exc.response.json()["error"])
+                except (ValueError, KeyError, TypeError):
+                    pass
+                else:
+                    raise ServiceUnavailableError(engine_error) from exc
             raise ServiceUnavailableError(
                 StructuredError(
                     code="VALIDATION_ENGINE_UNAVAILABLE",

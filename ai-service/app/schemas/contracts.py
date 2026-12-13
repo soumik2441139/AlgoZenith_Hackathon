@@ -253,6 +253,7 @@ class Assumption(BaseModel):
     why_invalid: str = Field(..., min_length=1, max_length=1000)
     suggested_strategy_kind: str = Field(..., min_length=1, max_length=128)
     verification_status: VerificationStatus = VerificationStatus.SUSPECTED_WEAKNESS
+    origin: Literal["deterministic", "ai"] = "deterministic"
     supporting_observations: list[str] = Field(default_factory=list, max_length=10)
 
 

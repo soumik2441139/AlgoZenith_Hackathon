@@ -310,7 +310,7 @@ export function ProgrammerWorkspacePage() {
                 <input
                   type="number"
                   min={5}
-                  max={200}
+                  max={32}
                   value={testCount}
                   onChange={(e) => setTestCount(Number(e.target.value) || 30)}
                   className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"

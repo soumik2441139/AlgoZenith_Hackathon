@@ -19,7 +19,9 @@ from app.intelligence.problem_understanding import understand_problem
 from app.intelligence.source_reasoning import analyze_cpp_source
 from app.intelligence.wrong_approaches import model_wrong_approaches_deterministic
 from app.prompts import PROMPT_VERSION, build_analysis_messages, build_explanation_messages
-from app.providers import BaseAIProvider, ProviderError, create_provider
+from app.providers import BaseAIProvider, ProviderError, ProviderErrorKind, create_provider
+from app.providers.openai_compat import OpenAICompatProvider
+from app.providers.base import ProviderResult
 from app.schemas import (
     AnalysisSource,
     AnalyzeRequest,
@@ -39,6 +41,7 @@ from app.schemas import (
     WrongApproach,
 )
 from app.security import detect_prompt_injection, redact_secrets
+from app.security.budget import AIBudgetGuard
 from app.strategies import STRATEGY_REGISTRY, rank_and_filter_strategies, resolve_strategy_kind
 
 logger = logging.getLogger("codedna.ai.pipeline")
@@ -52,10 +55,50 @@ class IntelligencePipeline:
         self._provider = provider if provider is not None else create_provider(settings)
         self._semaphore = asyncio.Semaphore(settings.ai_max_concurrency)
         self._cache: OrderedDict[str, AnalyzeResponse] = OrderedDict()
+        self._budget = AIBudgetGuard(
+            daily_request_limit=settings.ai_daily_request_limit,
+            per_user_daily_limit=settings.ai_per_user_daily_limit,
+            monthly_budget_usd=settings.ai_monthly_budget_usd,
+            cache_max_entries=settings.ai_cache_max_entries,
+        )
+
+    @property
+    def budget(self) -> AIBudgetGuard:
+        return self._budget
 
     @property
     def provider(self) -> BaseAIProvider | None:
         return self._provider
+
+    async def _generate_with_budget(
+        self, messages: list[dict[str, str]], task_name: str, user_scope: str,
+    ) -> ProviderResult:
+        """Keep actor context local to the invocation, including concurrent requests."""
+        assert self._provider is not None
+        if isinstance(self._provider, OpenAICompatProvider):
+            return await self._provider.generate_json_budgeted(
+                messages, task_name, self._budget, user_scope)
+        reserved = 0.0
+        if self._provider.provider_name != "mock":
+            # Replaceable adapters without transport accounting reserve their
+            # complete retry + repair allowance and retain it if usage is unknown.
+            attempts = 2 + self._settings.ai_max_retries
+            bound = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 512
+            allowed, reason, reserved = self._budget.reserve_live_call(
+                user_scope, estimated_prompt_tokens=max(bound, 5000) * attempts,
+                estimated_completion_tokens=self._settings.ai_max_output_tokens * attempts)
+            if not allowed:
+                raise ProviderError(ProviderErrorKind.COST_CONTROL,
+                                    f"AI cost control active ({reason}).", retryable=False)
+        result = await self._provider.generate_json(messages=messages, task_name=task_name)
+        usage = result.token_usage
+        if self._provider.provider_name != "mock" and usage and all(
+            type(usage.get(k)) is int and usage[k] >= 0
+            for k in ("prompt_tokens", "completion_tokens")
+        ) and result.retries_used == 0:
+            self._budget.reconcile_usage(reserved_usd=reserved,
+                prompt_tokens=usage["prompt_tokens"], completion_tokens=usage["completion_tokens"])
+        return result
 
     def _cache_key(self, req: AnalyzeRequest) -> str:
         raw = json.dumps(
@@ -75,21 +118,15 @@ class IntelligencePipeline:
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    def _get_cached(self, key: str) -> AnalyzeResponse | None:
-        if self._settings.ai_cache_max_entries <= 0:
+    def _get_cached(self, actor_id: str | None, key: str) -> AnalyzeResponse | None:
+        if not actor_id or self._settings.ai_cache_max_entries <= 0:
             return None
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
-        return cached
+        return self._budget.get_cached(actor_id, "analyze", key)
 
-    def _put_cached(self, key: str, response: AnalyzeResponse) -> None:
-        if self._settings.ai_cache_max_entries <= 0:
+    def _put_cached(self, actor_id: str | None, key: str, response: AnalyzeResponse) -> None:
+        if not actor_id or self._settings.ai_cache_max_entries <= 0:
             return
-        self._cache[key] = response
-        self._cache.move_to_end(key)
-        while len(self._cache) > self._settings.ai_cache_max_entries:
-            self._cache.popitem(last=False)
+        self._budget.put_cached(actor_id, "analyze", key, response)
 
     def _deterministic_baseline_strategies(
         self,
@@ -273,6 +310,7 @@ class IntelligencePipeline:
                         why_invalid=str(raw.get("why_invalid", ""))[:950] or "May fail on valid boundary inputs.",
                         suggested_strategy_kind=kind,
                         verification_status=VerificationStatus.AI_HYPOTHESIS,
+                        origin="ai",  # Trusted internal provenance; never trust LLM-supplied ID prefix or origin
                         supporting_observations=[
                             str(o)[:200] for o in (raw.get("supporting_observations") or [])[:5]
                         ],
@@ -349,7 +387,7 @@ class IntelligencePipeline:
         """Execute Stages A–F: problem understanding, source reasoning, assumptions, strategies, ranking."""
         t0 = time.perf_counter()
         cache_key = self._cache_key(req)
-        cached = self._get_cached(cache_key)
+        cached = self._get_cached(req.actor_id, cache_key)
         if cached is not None:
             return cached.model_copy(
                 update={
@@ -435,7 +473,8 @@ class IntelligencePipeline:
             )
             try:
                 async with self._semaphore:
-                    ai_res = await self._provider.generate_json(messages=messages, task_name="analyze")
+                    ai_res = await self._generate_with_budget(
+                        messages, "analyze", req.actor_id or "anonymous")
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
@@ -446,12 +485,16 @@ class IntelligencePipeline:
                 )
                 warnings.extend(parse_warnings)
 
-                # Merge without duplicating existing categories/IDs
-                existing_asm_cats = {a.mistake_category for a in assumptions}
-                for a in ai_assumptions:
-                    if a.mistake_category not in existing_asm_cats:
-                        assumptions.append(a)
-                        existing_asm_cats.add(a.mistake_category)
+                # Independent LLM-only mode: do NOT merge or let deterministic categories shadow LLM detections
+                if not req.analysis_config.include_deterministic_assumptions:
+                    assumptions = list(ai_assumptions)
+                else:
+                    # Merge without duplicating existing categories/IDs
+                    existing_asm_cats = {a.mistake_category for a in assumptions}
+                    for a in ai_assumptions:
+                        if a.mistake_category not in existing_asm_cats:
+                            assumptions.append(a)
+                            existing_asm_cats.add(a.mistake_category)
 
                 if req.analysis_config.include_wrong_approaches:
                     existing_wa_cats = {w.mistake_category for w in wrong_approaches}
@@ -469,8 +512,8 @@ class IntelligencePipeline:
                 )
                 analysis_source = AnalysisSource.RULE_BASED
                 status = ResponseStatus.FALLBACK_USED
-                provider_name = self._provider.provider_name
-                model_name = self._provider.model_name
+                provider_name = "deterministic" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.provider_name
+                model_name = "rule-based-v1" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.model_name
 
         # Stage E — Deterministic strategy validation, deduplication, and prioritization
         ranked_strategies, rejected = rank_and_filter_strategies(
@@ -532,7 +575,7 @@ class IntelligencePipeline:
             token_usage=token_usage,
         )
         if status == ResponseStatus.SUCCESS:
-            self._put_cached(cache_key, response)
+            self._put_cached(req.actor_id, cache_key, response)
         return response
 
     async def model_wrong_approaches(
@@ -653,7 +696,8 @@ class IntelligencePipeline:
             )
             try:
                 async with self._semaphore:
-                    ai_res = await self._provider.generate_json(messages=messages, task_name="explain")
+                    ai_res = await self._generate_with_budget(
+                        messages, "explain", req.actor_id or "anonymous")
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
@@ -693,8 +737,8 @@ class IntelligencePipeline:
                 )
                 analysis_source = AnalysisSource.RULE_BASED
                 status = ResponseStatus.FALLBACK_USED
-                provider_name = self._provider.provider_name
-                model_name = self._provider.model_name
+                provider_name = "deterministic" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.provider_name
+                model_name = "rule-based-v1" if exc.kind == ProviderErrorKind.COST_CONTROL else self._provider.model_name
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return ExplainResponse(

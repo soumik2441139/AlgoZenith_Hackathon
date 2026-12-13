@@ -150,9 +150,8 @@ def create_app(runner: Runner | None = None) -> FastAPI:
 
     def product_mutation_operation(request):
         report = engine.mutation(to_mutation_request(request))
-        if not report.complete:
-            error = report.error or StructuredError(code="mutation_incomplete", message="Mutation evaluation was incomplete.")
-            return error_response(503, error.code, error.message, retryable=error.retryable, product=True)
+        # An executed partial workflow is a report, including its structured error,
+        # not a transport outage. Preserve matrix evidence and unattempted mutants.
         return product_mutation_report(report, request)
 
     @api.post("/api/v1/validate", response_model=ProductValidationReport, responses=PRODUCT_ERRORS)

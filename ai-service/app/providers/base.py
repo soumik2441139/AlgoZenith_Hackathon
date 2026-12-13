@@ -9,6 +9,7 @@ from typing import Any
 
 
 class ProviderErrorKind(str, Enum):
+    COST_CONTROL = "cost_control"
     AUTH_ERROR = "auth_error"
     RATE_LIMIT = "rate_limit"
     TIMEOUT = "timeout"

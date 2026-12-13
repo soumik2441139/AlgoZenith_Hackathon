@@ -32,7 +32,7 @@
       }
     ],
     "reference_solution": "#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    long long mx;\n    cin >> mx;\n    for (int i = 1; i < n; ++i) {\n        long long x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}\n",
-    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int mx = 0; // BUG: fails when all elements are negative\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int mx = 0;\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}",
     "known_counterexamples": [
       {
         "original_input": "5\n-142 -58 -91 -12 -305",
@@ -93,7 +93,8 @@
       "What value does your accumulator hold before reading the very first element of the array?",
       "Consider an input where every single element in the array is strictly less than 0.",
       "Initialize your maximum variable from the first input element (or the true lower bound) rather than 0."
-    ]
+    ],
+    "flawed_candidate_annotated": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int mx = 0; // BUG: fails when all elements are negative\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        if (x > mx) mx = x;\n    }\n    cout << mx << '\\n';\n    return 0;\n}\n"
   },
   {
     "problem_id": "array-sum-overflow",
@@ -128,7 +129,7 @@
       }
     ],
     "reference_solution": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    long long sum = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}\n",
-    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int sum = 0; // BUG: 32-bit signed integer overflows past ~2.14e9\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int sum = 0;\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}",
     "known_counterexamples": [
       {
         "original_input": "5\n1000000000 1000000000 1000000000 500000000 100000000",
@@ -189,7 +190,8 @@
       "Calculate the maximum possible value of N * max(A[i]) from the stated constraints.",
       "Does your accumulator data type have enough range to store sums larger than 2,147,483,647?",
       "Switch the running sum (and read type if needed) to 64-bit signed integer (`long long`)."
-    ]
+    ],
+    "flawed_candidate_annotated": "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    if (!(cin >> n)) return 0;\n    int sum = 0; // BUG: 32-bit signed integer overflows past ~2.14e9\n    for (int i = 0; i < n; ++i) {\n        int x;\n        cin >> x;\n        sum += x;\n    }\n    cout << sum << '\\n';\n    return 0;\n}\n"
   },
   {
     "problem_id": "two-sum-unsorted",
@@ -225,7 +227,7 @@
       }
     ],
     "reference_solution": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    unordered_set<long long> seen;\n    bool found = false;\n    for (int i = 0; i < n; ++i) {\n        long long x;\n        cin >> x;\n        if (seen.count(t - x)) found = true;\n        seen.insert(x);\n    }\n    cout << (found ? \"YES\" : \"NO\") << '\\n';\n    return 0;\n}\n",
-    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    // BUG: applies two-pointers without sorting the input array\n    int l = 0, r = n - 1;\n    while (l < r) {\n        long long s = a[l] + a[r];\n        if (s == t) { cout << \"YES\\n\"; return 0; }\n        if (s < t) l++;\n        else r--;\n    }\n    cout << \"NO\\n\";\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n\n    int l = 0, r = n - 1;\n    while (l < r) {\n        long long s = a[l] + a[r];\n        if (s == t) { cout << \"YES\\n\"; return 0; }\n        if (s < t) l++;\n        else r--;\n    }\n    cout << \"NO\\n\";\n    return 0;\n}",
     "known_counterexamples": [
       {
         "original_input": "6 10\n15 8 1 9 20 3",
@@ -286,7 +288,8 @@
       "What precondition must hold for moving `l++` or `r--` to never discard a valid pair?",
       "Check the problem constraints: does the input guarantee that array A is sorted?",
       "Either sort the array before two-pointers or track previously seen elements in a hash set."
-    ]
+    ],
+    "flawed_candidate_annotated": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n;\n    long long t;\n    if (!(cin >> n >> t)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    // BUG: applies two-pointers without sorting the input array\n    int l = 0, r = n - 1;\n    while (l < r) {\n        long long s = a[l] + a[r];\n        if (s == t) { cout << \"YES\\n\"; return 0; }\n        if (s < t) l++;\n        else r--;\n    }\n    cout << \"NO\\n\";\n    return 0;\n}\n"
   },
   {
     "problem_id": "binary-search-boundary",
@@ -322,7 +325,7 @@
       }
     ],
     "reference_solution": "#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    auto it = lower_bound(a.begin(), a.end(), k);\n    if (it != a.end() && *it == k) cout << (it - a.begin()) << '\\n';\n    else cout << -1 << '\\n';\n    return 0;\n}\n",
-    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    int l = 0, r = n - 1;\n    while (l <= r) {\n        int m = l + (r - l) / 2;\n        if (a[m] == k) { cout << m << '\\n'; return 0; } // BUG: returns arbitrary occurrence, not first\n        if (a[m] < k) l = m + 1;\n        else r = m - 1;\n    }\n    cout << -1 << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    int l = 0, r = n - 1;\n    while (l <= r) {\n        int m = l + (r - l) / 2;\n        if (a[m] == k) { cout << m << '\\n'; return 0; }\n        if (a[m] < k) l = m + 1;\n        else r = m - 1;\n    }\n    cout << -1 << '\\n';\n    return 0;\n}",
     "known_counterexamples": [
       {
         "original_input": "7 5\n1 3 5 5 5 7 9",
@@ -345,9 +348,9 @@
       },
       {
         "mutant_id": "m_miss_last",
-        "name": "Exclusive Upper Bound (l < r)",
+        "name": "Exclusive Upper Bound (l < r skips last/single element)",
         "category": "off_by_one_error",
-        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1;while(l<r){int m=(l+r)/2;if(a[m]<k)l=m+1;else r=m;}cout<<(a[l]==k?l:-1)<<'\\n';}"
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1,ans=-1;while(l<r){int m=l+(r-l)/2;if(a[m]>=k){if(a[m]==k)ans=m;r=m-1;}else l=m+1;}cout<<ans<<'\\n';}"
       }
     ],
     "default_strategies": [
@@ -377,7 +380,8 @@
       "When `a[m] == k`, is index `m` guaranteed to be the smallest index holding `k`?",
       "Test what your loop returns when the array contains multiple consecutive copies of `k`.",
       "Record `ans = m` and continue searching the left half (`r = m - 1`) to find the first occurrence."
-    ]
+    ],
+    "flawed_candidate_annotated": "#include <iostream>\n#include <vector>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    vector<long long> a(n);\n    for (int i = 0; i < n; ++i) cin >> a[i];\n    int l = 0, r = n - 1;\n    while (l <= r) {\n        int m = l + (r - l) / 2;\n        if (a[m] == k) { cout << m << '\\n'; return 0; } // BUG: returns arbitrary occurrence, not first\n        if (a[m] < k) l = m + 1;\n        else r = m - 1;\n    }\n    cout << -1 << '\\n';\n    return 0;\n}\n"
   },
   {
     "problem_id": "subarray-duplicates",
@@ -413,7 +417,7 @@
       }
     ],
     "reference_solution": "#include <iostream>\n#include <unordered_map>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    unordered_map<long long, long long> freq;\n    freq[0] = 1;\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (freq.count(prefix - k)) ans += freq[prefix - k];\n        freq[prefix]++;\n    }\n    cout << ans << '\\n';\n    return 0;\n}\n",
-    "flawed_candidate": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    // BUG: uses a set instead of a frequency map, ignoring duplicate prefix sums\n    unordered_set<long long> seen;\n    seen.insert(0);\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (seen.count(prefix - k)) ans++;\n        seen.insert(prefix);\n    }\n    cout << ans << '\\n';\n    return 0;\n}\n",
+    "flawed_candidate": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n\n    unordered_set<long long> seen;\n    seen.insert(0);\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (seen.count(prefix - k)) ans++;\n        seen.insert(prefix);\n    }\n    cout << ans << '\\n';\n    return 0;\n}",
     "known_counterexamples": [
       {
         "original_input": "5 0\n0 0 0 1 -1",
@@ -468,6 +472,7 @@
       "Can the same prefix sum value occur at more than one earlier index when zeros or negatives are present?",
       "If you track previous prefix sums in a set instead of counting frequencies, what happens to subarrays ending at the current index?",
       "Replace `unordered_set` with `unordered_map<long long, long long>` initialized with `freq[0] = 1`."
-    ]
+    ],
+    "flawed_candidate_annotated": "#include <iostream>\n#include <unordered_set>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int n; long long k;\n    if (!(cin >> n >> k)) return 0;\n    // BUG: uses a set instead of a frequency map, ignoring duplicate prefix sums\n    unordered_set<long long> seen;\n    seen.insert(0);\n    long long prefix = 0, ans = 0;\n    for (int i = 0; i < n; ++i) {\n        long long x; cin >> x;\n        prefix += x;\n        if (seen.count(prefix - k)) ans++;\n        seen.insert(prefix);\n    }\n    cout << ans << '\\n';\n    return 0;\n}\n"
   }
 ]

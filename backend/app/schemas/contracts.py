@@ -9,6 +9,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 SCHEMA_VERSION = "1.0.0"
+MAX_TEST_COUNT = 32
+MAX_MUTANT_COUNT = 10
 
 
 class WorkflowState(str, Enum):
@@ -186,6 +188,8 @@ class ExecutionResult(BaseModel):
 class ValidationReport(BaseModel):
     schema_version: str = SCHEMA_VERSION
     verdict: Verdict
+    tests_requested: int | None = None
+    tests_generated: int | None = None
     tests_executed: int = 0
     tests_passed: int = 0
     tests_failed: int = 0
@@ -254,10 +258,10 @@ class MutantSummary(BaseModel):
     mutant_id: str
     name: str
     category: str
-    compile_status: Literal["compiled", "compilation_error"]
+    compile_status: Literal["compiled", "compilation_error", "inconclusive", "not_attempted"]
     detected: bool
     detected_by_test_ids: list[str] = Field(default_factory=list)
-    status: Literal["detected", "surviving", "compilation_invalid"]
+    status: Literal["detected", "surviving", "compilation_invalid", "inconclusive"]
 
 
 class MatrixRow(BaseModel):
@@ -278,12 +282,14 @@ class MutationReport(BaseModel):
     complete: bool = True
     mutation_detection_rate_available: bool = True
     mutation_detection_rate: float | None = None
+    tests_requested: int | None = None
     tests_generated: int
     tests_executed: int
     mutants: list[MutantSummary]
     matrix: list[MatrixRow]
     duration_ms: float | None = None
     diagnostics: str | None = None
+    error: StructuredError | None = None
     data_source: str = "mock"
     is_simulated: bool = True
 
@@ -336,7 +342,7 @@ class ValidationSessionRequest(BaseModel):
     problem_id: str
     source_code: str = Field(..., min_length=1)
     language: Literal["cpp17"] = "cpp17"
-    test_count: int = Field(default=30, ge=5, le=200)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     budget_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     selected_strategies: list[str] = Field(default_factory=list)
@@ -350,7 +356,7 @@ class ValidationSessionRequest(BaseModel):
 class RevalidateRequest(BaseModel):
     source_code: str = Field(..., min_length=1)
     language: Literal["cpp17"] = "cpp17"
-    test_count: int = Field(default=30, ge=5, le=200)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     ai_analysis_enabled: bool = True
     mistake_prioritization_enabled: bool = True
@@ -361,8 +367,8 @@ class RevalidateRequest(BaseModel):
 class TestSuiteEvaluateRequest(BaseModel):
     problem_id: str
     reference_solution: str | None = None
-    mutants: list[MutantInput] = Field(..., min_length=1, max_length=25)
-    test_count: int = Field(default=25, ge=5, le=100)
+    mutants: list[MutantInput] = Field(..., min_length=1, max_length=MAX_MUTANT_COUNT)
+    test_count: int = Field(default=20, ge=5, le=MAX_TEST_COUNT)
     seed: int = Field(default=42, ge=0, le=2147483647)
     ai_analysis_enabled: bool = True
 

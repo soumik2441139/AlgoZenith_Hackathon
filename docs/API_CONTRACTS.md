@@ -52,6 +52,12 @@ All inter-service HTTP/JSON contracts conform to `schema_version: "1.0.0"`.
 - `POST /api/v1/evaluate-suite` — Sandboxed C++17 mutation testing returning `MutationReport` with `complete`, `inconclusive_mutants`, and nullable `mutation_detection_rate`.
 
 ## 3. Strategy Registry & Sampling Cap
+
+### Partial mutation reports
+
+`POST /api/v1/evaluate-suite` returns a typed report for completed or partially executed workflows. An HTTP 200 report with `complete=false` is inconclusive, not a successful validation verdict. Its `error`, matrix, compilation states (including `inconclusive` and `not_attempted`), requested/generated/executed counts, and nullable detection rate are preserved. Transport/capacity failures can still return HTTP errors; the backend preserves valid structured engine error envelopes.
+
+The application persists a partial report with workflow status `partially_completed`, verdict `inconclusive`, and the structured error on the session. Production uses a 120-second worker budget and 150-second backend HTTP timeout; the full-stack integration runner uses these same settings. The 12-second development default can legitimately exhaust its budget before all mutants are compiled.
 - All AI strategy recommendations are validated against [`validation-engine/STRATEGIES.md`](../validation-engine/STRATEGIES.md) and [`validation-engine/strategy-compatibility.v1.json`](../validation-engine/strategy-compatibility.v1.json). Unsupported strategies or executable parameters are rejected before reaching the validation engine.
 - The validation engine enforces a **2,048-element sampling cap** per generated array input to keep sandbox runs bounded; this is disclosed as bounded adversarial testing rather than exhaustive coverage of full formal maximum constraints (e.g., `N = 10^5`).
 

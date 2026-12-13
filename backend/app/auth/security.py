@@ -14,10 +14,11 @@ from urllib.parse import urlparse
 
 import bcrypt
 from fastapi import HTTPException, Request, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.config.settings import settings
-from database.models import Profile, UserAccount, UserSession
+from database.models import Profile, UsageQuotaRecord, UserAccount, UserSession
 
 AUTH_COOKIE_NAME = "codedna_session"
 ANON_COOKIE_NAME = "codedna_anon_session"
@@ -266,19 +267,30 @@ class SlidingWindowRateLimiter:
     def reset(self) -> None:
         self._hits.clear()
 
-    def check(self, request: Request, *, bucket: str, limit: int, window_seconds: int = 60) -> None:
+    def check(
+        self,
+        request: Request,
+        *,
+        bucket: str,
+        limit: int,
+        window_seconds: int = 60,
+        key_override: str | None = None,
+    ) -> None:
         if not settings.rate_limit_enabled:
             return
-        peer = request.client.host if request.client else "unknown"
-        # Trust X-Real-IP only when received from genuine loopback or RFC1918/private reverse proxies
-        is_trusted_proxy = False
-        try:
-            ip_obj = ipaddress.ip_address(peer)
-            is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
-        except ValueError:
+        if key_override is not None:
+            client_ip = key_override
+        else:
+            peer = request.client.host if request.client else "unknown"
+            # Trust X-Real-IP only when received from genuine loopback or RFC1918/private reverse proxies
             is_trusted_proxy = False
-        real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
-        client_ip = real_ip or peer
+            try:
+                ip_obj = ipaddress.ip_address(peer)
+                is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
+            except ValueError:
+                is_trusted_proxy = False
+            real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
+            client_ip = real_ip or peer
 
         now = time.monotonic()
         cutoff = now - window_seconds
@@ -300,6 +312,62 @@ class SlidingWindowRateLimiter:
             expired_keys = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
             for k in expired_keys:
                 self._hits.pop(k, None)
+
+
+def resolve_client_ip(request: Request) -> str:
+    """Resolve client IP, trusting X-Real-IP only from loopback or RFC1918/private reverse proxies."""
+    peer = request.client.host if request.client else "unknown"
+    is_trusted_proxy = False
+    try:
+        ip_obj = ipaddress.ip_address(peer)
+        is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
+    except ValueError:
+        is_trusted_proxy = False
+    real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
+    return real_ip or peer
+
+
+def reserve_persistent_quota(
+    db: Session,
+    *,
+    bucket: str,
+    scope_key: str,
+    limit: int,
+) -> None:
+    """Atomically reserve one unit of a daily DB-persisted quota BEFORE executing expensive work.
+
+    Survives restarts and prevents concurrent requests from racing past `limit`.
+    """
+    if not settings.rate_limit_enabled:
+        return
+    day = _utcnow().strftime("%Y-%m-%d")
+    now = _utcnow()
+    # Ensure row exists (safe under concurrent first-hit via try/rollback)
+    existing = db.get(UsageQuotaRecord, (day, bucket, scope_key))
+    if existing is None:
+        try:
+            db.add(UsageQuotaRecord(day_utc=day, bucket=bucket, scope_key=scope_key, count=0, updated_at=now))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+    # Atomic conditional increment: succeeds ONLY if count < limit
+    res = db.execute(
+        text(
+            "UPDATE usage_quotas SET count = count + 1, updated_at = :now "
+            "WHERE day_utc = :day AND bucket = :bucket AND scope_key = :scope AND count < :lim"
+        ),
+        {"now": now, "day": day, "bucket": bucket, "scope": scope_key, "lim": limit},
+    )
+    db.commit()
+    if res.rowcount == 0:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "DAILY_QUOTA_EXCEEDED",
+                "message": f"Daily quota exceeded for '{bucket}' (limit: {limit}/day).",
+            },
+        )
 
 
 rate_limiter = SlidingWindowRateLimiter()
