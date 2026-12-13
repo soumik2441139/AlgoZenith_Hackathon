@@ -24,15 +24,16 @@ import hashlib
 import json
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from sqlalchemy import inspect
+from sqlalchemy import MetaData, Table, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from database.db import DEFAULT_PROFILE_ID, create_db_engine, init_schema
@@ -46,6 +47,7 @@ from database.models import (
     TestResultRecord,
     UserAccount,
     UserSession,
+    UsageQuotaRecord,
     ValidationSession,
 )
 
@@ -61,6 +63,7 @@ MIGRATION_MODELS = [
     AIAnalysisRecord,
     MistakeEntity,
     MutationReportRecord,
+    UsageQuotaRecord,
 ]
 
 
@@ -87,7 +90,9 @@ def _table_content_checksum(rows: list[Any], col_names: list[str], pk_cols: list
         for col in col_names:
             val = getattr(row, col)
             if isinstance(val, datetime):
-                item[col] = val.replace(tzinfo=None).isoformat(timespec="seconds")
+                if val.tzinfo is not None:
+                    val = val.astimezone(timezone.utc)
+                item[col] = val.replace(tzinfo=None).isoformat(timespec="microseconds")
             else:
                 item[col] = val
         sort_key = tuple(str(item[c]) for c in pk_cols)
@@ -98,12 +103,15 @@ def _table_content_checksum(rows: list[Any], col_names: list[str], pk_cols: list
 
 
 def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
-    """Idempotently copy all CodeDNA tables from source_url to target_url and verify counts."""
+    """Copy one consistent source snapshot; commit target data only after full verification.
+
+    Target schema initialization is additive and precedes the data transaction.
+    Target data must be empty or identical; any conflict rolls all inserted rows back.
+    """
     src_engine = create_db_engine(source_url)
     dst_engine = create_db_engine(target_url)
     try:
         init_schema(dst_engine)
-        SrcSession = sessionmaker(bind=src_engine, future=True)
         DstSession = sessionmaker(bind=dst_engine, future=True)
 
         report: dict[str, Any] = {
@@ -112,13 +120,52 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
             "verified": True,
         }
 
-        with SrcSession() as src_db, DstSession() as dst_db:
+        with src_engine.connect() as src_conn, DstSession() as dst_db:
+            if src_engine.dialect.name == "postgresql":
+                src_conn = src_conn.execution_options(isolation_level="REPEATABLE READ")
+            elif src_engine.dialect.name != "sqlite":
+                raise ValueError("Snapshot migration supports SQLite and PostgreSQL sources only")
+            src_conn.begin()
+            if src_engine.dialect.name == "sqlite":
+                # sqlite3's legacy mode does not BEGIN for SELECT; make its
+                # read snapshot explicit before even reflecting the first table.
+                src_conn.exec_driver_sql("BEGIN")
+            else:
+                src_conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            source_tables = set(inspect(src_conn).get_table_names())
+            dst_db.begin()
             for model in MIGRATION_MODELS:
                 table_name = model.__tablename__
                 pk_cols = [c.name for c in inspect(model).primary_key]
                 col_names = [c.name for c in inspect(model).columns]
 
-                src_rows = src_db.query(model).all()
+                if table_name not in source_tables:
+                    if model not in {UserAccount, UserSession, UsageQuotaRecord}:
+                        raise ValueError(f"Required source table is missing: {table_name}")
+                    src_rows = []  # pre-auth / pre-quota historical schema
+                else:
+                    source_table = Table(table_name, MetaData(), autoload_with=src_conn)
+                    missing = set(col_names) - set(source_table.c.keys())
+                    historical_defaults = {
+                        "inconclusive_mutants": 0, "complete": True,
+                        "mutation_detection_rate_available": True,
+                    } if model is MutationReportRecord else {}
+                    if missing - historical_defaults.keys():
+                        raise ValueError(f"Unsupported source columns in {table_name}: {sorted(missing)}")
+                    if set(source_table.c.keys()) - set(col_names):
+                        raise ValueError(f"Unmapped source columns in {table_name}")
+                    src_rows = [SimpleNamespace(**dict(row), **{
+                        key: historical_defaults[key] for key in missing
+                    }) for row in src_conn.execute(select(source_table)).mappings()]
+                if model is SubmissionRecord:
+                    pending = {row.submission_id: row for row in src_rows}
+                    src_rows = []
+                    while pending:
+                        ready = [row for row in pending.values() if row.parent_submission_id not in pending]
+                        if not ready:
+                            raise ValueError("Cyclic submission ancestry requires manual reconciliation")
+                        for row in ready:
+                            src_rows.append(pending.pop(row.submission_id))
                 inserted = 0
                 skipped = 0
 
@@ -133,9 +180,11 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                         continue
                     data = {col: getattr(row, col) for col in col_names}
                     dst_db.add(model(**data))
+                    if model is SubmissionRecord:
+                        dst_db.flush()  # honor self-referential parent ordering
                     inserted += 1
 
-                dst_db.commit()
+                dst_db.flush()
                 dst_rows = dst_db.query(model).all()
                 dst_count = len(dst_rows)
                 src_count = len(src_rows)
@@ -165,6 +214,18 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                     )
                     if legacy_cnt > 0:
                         report["legacy_shared_profile_records"][table_name] = legacy_cnt
+
+            if report["verified"]:
+                if dst_engine.dialect.name == "postgresql":
+                    for name in ("test_results", "ai_analyses", "mutation_reports"):
+                        dst_db.execute(text(
+                            "SELECT setval(pg_get_serial_sequence(:table_name, 'id'), "
+                            "COALESCE((SELECT MAX(id) FROM " + name + "), 1), "
+                            "EXISTS(SELECT 1 FROM " + name + "))"), {"table_name": name})
+                dst_db.commit()
+            else:
+                dst_db.rollback()
+            report["rolled_back"] = not report["verified"]
 
         return report
     finally:
