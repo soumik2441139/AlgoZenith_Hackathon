@@ -39,6 +39,8 @@ class Settings:
     cookie_secure: bool = field(default_factory=lambda: _parse_bool(os.getenv("COOKIE_SECURE"), False))
     allow_anonymous_demo: bool = field(default_factory=lambda: _parse_bool(os.getenv("ALLOW_ANONYMOUS_DEMO"), True))
     rate_limit_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("RATE_LIMIT_ENABLED"), True))
+    max_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_DAILY_VALIDATIONS", "200")))
+    max_user_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_USER_DAILY_VALIDATIONS", "40")))
 
 
 settings = Settings()

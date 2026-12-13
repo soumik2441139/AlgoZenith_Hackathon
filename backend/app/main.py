@@ -484,6 +484,8 @@ async def create_validation_session(
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
 
     actor = resolve_actor(request, response, db)
+    rate_limiter.check(request, bucket="daily_global_validation", limit=settings.max_daily_validations, window_seconds=86400, key_override="global")
+    rate_limiter.check(request, bucket="daily_user_validation", limit=settings.max_user_daily_validations, window_seconds=86400, key_override=actor.profile_id)
     if req.parent_submission_id:
         parent_sub = db.get(SubmissionRecord, req.parent_submission_id)
         if not parent_sub or parent_sub.profile_id != actor.profile_id or parent_sub.problem_id != problem.problem_id:
@@ -599,6 +601,8 @@ async def evaluate_test_suite(
             raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": f"Mutant '{m.name}' exceeds size limit."})
 
     actor = resolve_actor(request, response, db)
+    rate_limiter.check(request, bucket="daily_global_validation", limit=settings.max_daily_validations, window_seconds=86400, key_override="global")
+    rate_limiter.check(request, bucket="daily_user_validation", limit=settings.max_user_daily_validations, window_seconds=86400, key_override=actor.profile_id)
     ai_adapter, validation_adapter = _get_adapters()
     try:
         session = await run_problem_setter_evaluation(
@@ -770,6 +774,7 @@ async def list_history(
     mode: str | None = None,
     problem_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=10000),
     db: Session = Depends(get_db),
 ):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
@@ -778,7 +783,7 @@ async def list_history(
         q = q.filter(ValidationSession.mode == mode)
     if problem_id:
         q = q.filter(ValidationSession.problem_id == problem_id)
-    rows = q.order_by(desc(ValidationSession.started_at)).limit(limit).all()
+    rows = q.order_by(desc(ValidationSession.started_at)).offset(offset).limit(limit).all()
     return [_serialize_session(db, s, include_details=False) for s in rows]
 
 

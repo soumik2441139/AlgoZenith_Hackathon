@@ -266,19 +266,30 @@ class SlidingWindowRateLimiter:
     def reset(self) -> None:
         self._hits.clear()
 
-    def check(self, request: Request, *, bucket: str, limit: int, window_seconds: int = 60) -> None:
+    def check(
+        self,
+        request: Request,
+        *,
+        bucket: str,
+        limit: int,
+        window_seconds: int = 60,
+        key_override: str | None = None,
+    ) -> None:
         if not settings.rate_limit_enabled:
             return
-        peer = request.client.host if request.client else "unknown"
-        # Trust X-Real-IP only when received from genuine loopback or RFC1918/private reverse proxies
-        is_trusted_proxy = False
-        try:
-            ip_obj = ipaddress.ip_address(peer)
-            is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
-        except ValueError:
+        if key_override is not None:
+            client_ip = key_override
+        else:
+            peer = request.client.host if request.client else "unknown"
+            # Trust X-Real-IP only when received from genuine loopback or RFC1918/private reverse proxies
             is_trusted_proxy = False
-        real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
-        client_ip = real_ip or peer
+            try:
+                ip_obj = ipaddress.ip_address(peer)
+                is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
+            except ValueError:
+                is_trusted_proxy = False
+            real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
+            client_ip = real_ip or peer
 
         now = time.monotonic()
         cutoff = now - window_seconds
