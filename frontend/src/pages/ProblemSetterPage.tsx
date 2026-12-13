@@ -23,6 +23,7 @@ export function ProblemSetterPage() {
   const [problemId, setProblemId] = useState('');
   const activeProblemRef = useRef('');
   const requestSeqRef = useRef(0);
+  const nextCustomMutantRef = useRef(1);
   useEffect(() => {
     activeProblemRef.current = problemId;
   }, [problemId]);
@@ -72,13 +73,24 @@ export function ProblemSetterPage() {
     onError: (err: Error) => setErrorMsg(err.message),
   });
 
+  const MAX_MUTANT_COUNT = 10;
+
   const addCustomMutant = () => {
-    const id = `m_custom_${mutants.length + 1}`;
+    if (mutants.length >= MAX_MUTANT_COUNT) {
+      setErrorMsg(`Maximum ${MAX_MUTANT_COUNT} mutants per evaluation (aligned with sandbox engine limit).`);
+      return;
+    }
+    const seq = nextCustomMutantRef.current++;
+    const suffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : `${Date.now().toString(36)}_${seq}`;
+    const id = `m_custom_${suffix}`;
     setMutants([
       ...mutants,
       {
         mutant_id: id,
-        name: `Custom Mutant #${mutants.length + 1}`,
+        name: `Custom Mutant #${seq}`,
         category: 'unclassified_failure',
         source_code: '#include <iostream>\nusing namespace std;\nint main(){cout<<0<<\'\\n\';return 0;}',
       },

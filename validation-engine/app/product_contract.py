@@ -418,7 +418,11 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
     if report.error is not None:
         notes.append(report.error.message)
     if report.inconclusive:
-        notes.append(f"{report.inconclusive} mutant evaluations were inconclusive and are omitted from the summaries.")
+        notes.append(f"{report.inconclusive} mutant evaluations were inconclusive and are marked as 'inconclusive' in the summaries.")
+    if report.surviving:
+        notes.append(
+            f"{report.surviving} mutant(s) survived; surviving mutants may reflect insufficient test coverage or semantically equivalent implementations."
+        )
     if report.detection_rate is None:
         notes.append("Mutation detection rate is unavailable because no executable mutant received a definitive result.")
     summaries = []

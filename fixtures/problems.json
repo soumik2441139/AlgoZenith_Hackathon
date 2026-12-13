@@ -348,9 +348,9 @@
       },
       {
         "mutant_id": "m_miss_last",
-        "name": "Exclusive Upper Bound (l < r)",
+        "name": "Exclusive Upper Bound (l < r skips last/single element)",
         "category": "off_by_one_error",
-        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1;while(l<r){int m=(l+r)/2;if(a[m]<k)l=m+1;else r=m;}cout<<(a[l]==k?l:-1)<<'\\n';}"
+        "source_code": "#include <iostream>\n#include <vector>\nusing namespace std;\nint main(){int n;long long k;cin>>n>>k;vector<long long>a(n);for(auto&x:a)cin>>x;int l=0,r=n-1,ans=-1;while(l<r){int m=l+(r-l)/2;if(a[m]>=k){if(a[m]==k)ans=m;r=m-1;}else l=m+1;}cout<<ans<<'\\n';}"
       }
     ],
     "default_strategies": [
