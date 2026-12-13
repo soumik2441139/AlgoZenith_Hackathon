@@ -98,6 +98,7 @@ class AnalyzeRequest(VersionedEnvelope):
     relevant_mistakes: list[MistakeRecord] = Field(default_factory=list, max_length=100)
     previous_validation_report: ValidationReport | None = None
     analysis_config: AnalysisConfig = Field(default_factory=AnalysisConfig)
+    actor_id: str | None = Field(default=None, max_length=128)
 
 
 class AnalyzeResponse(VersionedEnvelope):
@@ -159,6 +160,7 @@ class ExplainRequest(VersionedEnvelope):
     validation_report: ValidationReport
     previous_assumptions: list[Assumption] = Field(default_factory=list, max_length=32)
     allow_external_ai: bool = True
+    actor_id: str | None = Field(default=None, max_length=128)
 
 
 class ExplainResponse(VersionedEnvelope):

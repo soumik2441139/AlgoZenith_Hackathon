@@ -39,6 +39,9 @@ services:
       AI_MAX_RETRIES: ${AI_MAX_RETRIES:-2}
       AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-8}
       AI_LOG_LEVEL: ${AI_LOG_LEVEL:-INFO}
+      AI_BUDGET_STATE_PATH: /var/lib/codedna-ai/budget_state.json
+    volumes:
+      - codedna_ai_budget:/var/lib/codedna-ai
     expose:
       - "8001"
     networks:
@@ -98,6 +101,8 @@ services:
 
 volumes:
   codedna_sqlite_data:
+    driver: local
+  codedna_ai_budget:
     driver: local
 
 networks:

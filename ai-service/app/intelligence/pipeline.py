@@ -86,21 +86,15 @@ class IntelligencePipeline:
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    def _get_cached(self, key: str) -> AnalyzeResponse | None:
-        if self._settings.ai_cache_max_entries <= 0:
+    def _get_cached(self, actor_id: str | None, key: str) -> AnalyzeResponse | None:
+        if not actor_id or self._settings.ai_cache_max_entries <= 0:
             return None
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
-        return cached
+        return self._budget.get_cached(actor_id, "analyze", key)
 
-    def _put_cached(self, key: str, response: AnalyzeResponse) -> None:
-        if self._settings.ai_cache_max_entries <= 0:
+    def _put_cached(self, actor_id: str | None, key: str, response: AnalyzeResponse) -> None:
+        if not actor_id or self._settings.ai_cache_max_entries <= 0:
             return
-        self._cache[key] = response
-        self._cache.move_to_end(key)
-        while len(self._cache) > self._settings.ai_cache_max_entries:
-            self._cache.popitem(last=False)
+        self._budget.put_cached(actor_id, "analyze", key, response)
 
     def _deterministic_baseline_strategies(
         self,
@@ -360,7 +354,7 @@ class IntelligencePipeline:
         """Execute Stages A–F: problem understanding, source reasoning, assumptions, strategies, ranking."""
         t0 = time.perf_counter()
         cache_key = self._cache_key(req)
-        cached = self._get_cached(cache_key)
+        cached = self._get_cached(req.actor_id, cache_key)
         if cached is not None:
             return cached.model_copy(
                 update={
@@ -434,9 +428,16 @@ class IntelligencePipeline:
         reserved_usd = 0.0
         if should_call_ai and self._provider is not None:
             is_live_provider = self._provider.provider_name != "mock"
-            user_scope = req.candidate.submission_id or req.request_id
+            # Finding #1 & #22: scope quota strictly to authenticated/server actor_id (never submission_id)
+            # and reserve worst-case retry budget upfront.
+            user_scope = req.actor_id or f"unscoped:{req.request_id}"
             if is_live_provider:
-                allowed_budget, budget_reason, reserved_usd = self._budget.reserve_live_call(user_scope)
+                attempts = 1 + max(0, self._settings.ai_max_retries)
+                allowed_budget, budget_reason, reserved_usd = self._budget.reserve_live_call(
+                    user_scope,
+                    estimated_prompt_tokens=800 * attempts,
+                    estimated_completion_tokens=600 * attempts,
+                )
                 if not allowed_budget:
                     warnings.append(
                         f"AI cost control active ({budget_reason}); returning deterministic rule-based intelligence."
@@ -563,7 +564,7 @@ class IntelligencePipeline:
             token_usage=token_usage,
         )
         if status == ResponseStatus.SUCCESS:
-            self._put_cached(cache_key, response)
+            self._put_cached(req.actor_id, cache_key, response)
         return response
 
     async def model_wrong_approaches(
@@ -666,6 +667,22 @@ class IntelligencePipeline:
             status = ResponseStatus.FALLBACK_USED
             warnings.append("External AI provider credentials are not configured; using deterministic explanation.")
 
+        explain_reserved_usd = 0.0
+        if should_call_ai and self._provider is not None and self._provider.provider_name != "mock":
+            explain_scope = req.actor_id or f"unscoped:{req.request_id}"
+            attempts = 1 + max(0, self._settings.ai_max_retries)
+            ok_exp, exp_reason, explain_reserved_usd = self._budget.reserve_live_call(
+                explain_scope,
+                estimated_prompt_tokens=800 * attempts,
+                estimated_completion_tokens=600 * attempts,
+            )
+            if not ok_exp:
+                warnings.append(
+                    f"AI cost control active ({exp_reason}); returning deterministic evidence-grounded explanation."
+                )
+                status = ResponseStatus.FALLBACK_USED
+                should_call_ai = False
+
         if should_call_ai and self._provider is not None:
             primary = next(e for e in explanations if e.counterexample_id is not None and e.hints)
             evidence_summary = {
@@ -688,6 +705,13 @@ class IntelligencePipeline:
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
+                if ai_res.provider != "mock":
+                    usage = token_usage or {}
+                    self._budget.reconcile_usage(
+                        reserved_usd=explain_reserved_usd,
+                        prompt_tokens=int(usage.get("prompt_tokens", 500)),
+                        completion_tokens=int(usage.get("completion_tokens", 300)),
+                    )
                 warnings.extend(ai_res.warnings)
 
                 parsed = ai_res.parsed_json

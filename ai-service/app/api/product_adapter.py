@@ -155,8 +155,10 @@ class ProductAnalyzeRequest(BaseModel):
     problem_id: str = Field(..., min_length=1, max_length=128)
     statement: str = Field(..., min_length=1, max_length=32768)
     constraints: list[str] = Field(default_factory=list, max_length=50)
+    formal_schema: dict[str, Any] = Field(default_factory=dict)
     source_code: str = Field(..., min_length=1, max_length=65536)
     mistake_history: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    actor_id: str | None = Field(default=None, max_length=128)
 
 
 class ProductSuspectedWeakness(BaseModel):
@@ -207,6 +209,7 @@ class ProductExplainRequest(BaseModel):
     statement: str = Field(..., min_length=1, max_length=32768)
     source_code: str = Field(..., min_length=1, max_length=65536)
     validation_report: dict[str, Any] = Field(default_factory=dict)
+    actor_id: str | None = Field(default=None, max_length=128)
 
 
 class ProductProgressiveHint(BaseModel):
@@ -247,49 +250,72 @@ def _parse_int_literal(token: str) -> int | None:
         return None
 
 
-def _constraints_to_input_schema(problem_id: str, statement: str, constraints: list[str]) -> dict[str, Any]:
-    """Translate product prose constraints list into formal JSON Schema bounds."""
-    n_min, n_max = 1, 100000
-    val_min, val_max = -1000000000, 1000000000
+def _constraints_to_input_schema(
+    problem_id: str,
+    statement: str,
+    constraints: list[str],
+    formal_schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build formal JSON Schema bounds, prioritizing authoritative formal_schema over prose parsing."""
+    fs = formal_schema or {}
+    n_min = int(fs["n_min"]) if isinstance(fs.get("n_min"), int) else 1
+    n_max = int(fs["n_max"]) if isinstance(fs.get("n_max"), int) else 100000
+    val_min = int(fs["val_min"]) if isinstance(fs.get("val_min"), int) else -1000000000
+    val_max = int(fs["val_max"]) if isinstance(fs.get("val_max"), int) else 1000000000
+
     joined = f"{problem_id} {statement} " + " ".join(constraints)
     lower = joined.lower()
 
-    for c in constraints:
-        m = re.search(r"(-?10\^\d+|-?\d[\d,]*)\s*<=\s*([a-zA-Z_][a-zA-Z0-9_\[\]]*)\s*<=\s*(-?10\^\d+|-?\d[\d,]*)", c)
-        if not m:
-            continue
-        lo = _parse_int_literal(m.group(1))
-        var = m.group(2).lower()
-        hi = _parse_int_literal(m.group(3))
-        if lo is None or hi is None:
-            continue
-        if var in {"n", "len", "size", "length"}:
-            n_min, n_max = lo, hi
-        elif "[" in var or var in {"a", "arr", "val", "values", "x", "nums"}:
-            val_min, val_max = lo, hi
+    if not fs:
+        for c in constraints:
+            m = re.search(r"(-?10\^\d+|-?\d[\d,]*)\s*<=\s*([a-zA-Z_][a-zA-Z0-9_\[\]]*)\s*<=\s*(-?10\^\d+|-?\d[\d,]*)", c)
+            if not m:
+                continue
+            lo = _parse_int_literal(m.group(1))
+            var = m.group(2).lower()
+            hi = _parse_int_literal(m.group(3))
+            if lo is None or hi is None:
+                continue
+            if var in {"n", "len", "size", "length"}:
+                n_min, n_max = lo, hi
+            elif "[" in var or var in {"a", "arr", "val", "values", "x", "nums"}:
+                val_min, val_max = lo, hi
 
-    unique_items = "distinct" in lower and "not distinct" not in lower and "duplicate" not in lower
+    fs_type = str(fs.get("type") or "").lower()
+    unique_items = (
+        bool(fs["unique"])
+        if "unique" in fs
+        else ("distinct" in lower and "not distinct" not in lower and "duplicate" not in lower)
+    )
     x_sorted = (
         True
-        if ("sorted" in lower and "unsorted" not in lower and "not necessarily sorted" not in lower)
-        else False
+        if ("sorted" in fs_type or fs.get("sorted") is True)
+        else (
+            True
+            if (not fs and "sorted" in lower and "unsorted" not in lower and "not necessarily sorted" not in lower)
+            else False
+        )
     )
 
-    return {
-        "type": "object",
-        "required": ["n", "values"],
-        "properties": {
-            "n": {"type": "integer", "minimum": n_min, "maximum": n_max},
-            "values": {
-                "type": "array",
-                "minItems": n_min,
-                "maxItems": n_max,
-                "uniqueItems": unique_items,
-                "x-sorted": x_sorted,
-                "items": {"type": "integer", "minimum": val_min, "maximum": val_max},
-            },
+    required = ["n", "values"]
+    properties: dict[str, Any] = {
+        "n": {"type": "integer", "minimum": n_min, "maximum": n_max},
+        "values": {
+            "type": "array",
+            "minItems": n_min,
+            "maxItems": n_max,
+            "uniqueItems": unique_items,
+            "x-sorted": x_sorted,
+            "items": {"type": "integer", "minimum": val_min, "maximum": val_max},
         },
     }
+    if "target" in fs_type or "target_min" in fs or "target_max" in fs:
+        t_min = int(fs["target_min"]) if isinstance(fs.get("target_min"), int) else -1000000000
+        t_max = int(fs["target_max"]) if isinstance(fs.get("target_max"), int) else 1000000000
+        required.insert(1, "target")
+        properties["target"] = {"type": "integer", "minimum": t_min, "maximum": t_max}
+
+    return {"type": "object", "required": required, "properties": properties}
 
 
 def _get_pipeline(request: Request) -> IntelligencePipeline:
@@ -299,10 +325,14 @@ def _get_pipeline(request: Request) -> IntelligencePipeline:
 @product_router.post("/analyze", response_model=ProductAIAnalysis)
 async def product_analyze(
     req: ProductAnalyzeRequest,
+    http_request: Request,
     pipeline: IntelligencePipeline = Depends(_get_pipeline),
 ) -> ProductAIAnalysis:
     """Product-compatible analysis endpoint for Sagnik's AIServiceAdapter."""
-    input_schema = _constraints_to_input_schema(req.problem_id, req.statement, req.constraints)
+    input_schema = _constraints_to_input_schema(
+        req.problem_id, req.statement, req.constraints, formal_schema=req.formal_schema
+    )
+    resolved_actor = req.actor_id or (http_request.headers.get("x-actor-id") or "").strip() or None
     problem = ProblemSpec(
         problem_id=req.problem_id,
         revision="1",
@@ -352,6 +382,7 @@ async def product_analyze(
             problem=problem,
             candidate=submission,
             relevant_mistakes=records,
+            actor_id=resolved_actor,
         )
     )
 
