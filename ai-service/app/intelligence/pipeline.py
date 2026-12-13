@@ -39,6 +39,7 @@ from app.schemas import (
     WrongApproach,
 )
 from app.security import detect_prompt_injection, redact_secrets
+from app.security.budget import AIBudgetGuard
 from app.strategies import STRATEGY_REGISTRY, rank_and_filter_strategies, resolve_strategy_kind
 
 logger = logging.getLogger("codedna.ai.pipeline")
@@ -52,6 +53,16 @@ class IntelligencePipeline:
         self._provider = provider if provider is not None else create_provider(settings)
         self._semaphore = asyncio.Semaphore(settings.ai_max_concurrency)
         self._cache: OrderedDict[str, AnalyzeResponse] = OrderedDict()
+        self._budget = AIBudgetGuard(
+            daily_request_limit=settings.ai_daily_request_limit,
+            per_user_daily_limit=settings.ai_per_user_daily_limit,
+            monthly_budget_usd=settings.ai_monthly_budget_usd,
+            cache_max_entries=settings.ai_cache_max_entries,
+        )
+
+    @property
+    def budget(self) -> AIBudgetGuard:
+        return self._budget
 
     @property
     def provider(self) -> BaseAIProvider | None:
@@ -421,6 +432,18 @@ class IntelligencePipeline:
             status = ResponseStatus.FALLBACK_USED
 
         if should_call_ai and self._provider is not None:
+            is_live_provider = self._provider.provider_name != "mock"
+            user_scope = req.candidate.submission_id or req.request_id
+            if is_live_provider:
+                allowed_budget, budget_reason = self._budget.allow_live_call(user_scope)
+                if not allowed_budget:
+                    warnings.append(
+                        f"AI cost control active ({budget_reason}); returning deterministic rule-based intelligence."
+                    )
+                    status = ResponseStatus.FALLBACK_USED
+                    should_call_ai = False
+
+        if should_call_ai and self._provider is not None:
             allowed_list = (
                 sorted(allowed_subset & set(STRATEGY_REGISTRY))
                 if allowed_subset is not None
@@ -439,6 +462,13 @@ class IntelligencePipeline:
                 provider_name = ai_res.provider
                 model_name = ai_res.model
                 token_usage = ai_res.token_usage
+                if ai_res.provider != "mock":
+                    usage = token_usage or {}
+                    self._budget.record_usage(
+                        user_scope=req.candidate.submission_id or req.request_id,
+                        prompt_tokens=int(usage.get("prompt_tokens", 500)),
+                        completion_tokens=int(usage.get("completion_tokens", 300)),
+                    )
                 warnings.extend(ai_res.warnings)
 
                 ai_assumptions, ai_wrong, ai_strategies, parse_warnings = self._parse_ai_analysis_payload(

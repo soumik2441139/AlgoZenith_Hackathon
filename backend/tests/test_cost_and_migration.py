@@ -128,3 +128,32 @@ def test_sqlite_online_backup_and_idempotent_migration_rehearsal(cost_test_env, 
             assert sessions[0].profile_id != DEFAULT_PROFILE_ID
     finally:
         target_eng.dispose()
+
+
+def test_alembic_upgrade_head_creates_all_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect as sa_inspect
+
+    alembic_db = tmp_path / "alembic_rehearsal.db"
+    db_url = f"sqlite:///{alembic_db.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+    cfg = Config("alembic.ini")
+    command.upgrade(cfg, "head")
+
+    eng = create_db_engine(db_url)
+    try:
+        tables = set(sa_inspect(eng).get_table_names())
+        assert {
+            "profiles",
+            "user_accounts",
+            "user_sessions",
+            "problems",
+            "submissions",
+            "validation_sessions",
+            "mutation_reports",
+            "alembic_version",
+        } <= tables
+    finally:
+        eng.dispose()
