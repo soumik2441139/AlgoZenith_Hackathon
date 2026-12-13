@@ -144,9 +144,15 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                 col_names = [c.name for c in inspect(model).columns]
 
                 if table_name not in source_tables:
-                    if model not in {UserAccount, UserSession, UsageQuotaRecord}:
+                    if model not in {
+                        UserAccount,
+                        UserSession,
+                        UsageQuotaRecord,
+                        AsyncValidationJob,
+                        WorkerRuntimeLedger,
+                    }:
                         raise ValueError(f"Required source table is missing: {table_name}")
-                    src_rows = []  # pre-auth / pre-quota historical schema
+                    src_rows = []  # pre-auth / pre-quota / pre-payg historical schema
                 else:
                     source_table = Table(table_name, MetaData(), autoload_with=src_conn)
                     missing = set(col_names) - set(source_table.c.keys())
