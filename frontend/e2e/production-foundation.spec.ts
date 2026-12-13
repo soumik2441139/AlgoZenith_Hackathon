@@ -112,6 +112,7 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
         });
         return;
       }
+      const reqBody = route.request().postDataJSON() as { problem_id?: string };
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -123,7 +124,7 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
           schema_version: '1.0.0',
           session_id: 'ps_incomplete_e2e',
           mode: 'problem_setter',
-          problem_id: 'max-element-negative',
+          problem_id: reqBody?.problem_id || 'max-element-negative',
           verdict: 'inconclusive',
           workflow_status: 'partially_completed',
           is_simulated: false,

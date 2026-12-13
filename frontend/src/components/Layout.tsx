@@ -99,7 +99,6 @@ export function Layout({ children }: { children: ReactNode }) {
     try {
       await api.authLogout();
     } finally {
-      queryClient.clear();
       queryClient.setQueryData(['auth-me'], {
         authenticated: false,
         is_anonymous: true,
@@ -107,7 +106,8 @@ export function Layout({ children }: { children: ReactNode }) {
         email: null,
         display_name: 'Anonymous Demo Session',
       });
-      queryClient.invalidateQueries();
+      await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
+      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
     }
   };
 
