@@ -159,7 +159,10 @@ export interface MutationReport {
   compilation_invalid_mutants: number;
   detected_mutants: number;
   surviving_mutants: number;
-  mutation_detection_rate: number;
+  inconclusive_mutants?: number;
+  complete?: boolean;
+  mutation_detection_rate_available?: boolean;
+  mutation_detection_rate: number | null;
   tests_generated: number;
   tests_executed: number;
   mutants: MutantSummary[];
@@ -167,6 +170,14 @@ export interface MutationReport {
   diagnostics?: string | null;
   is_simulated: boolean;
   data_source: string;
+}
+
+export interface AuthUser {
+  authenticated: boolean;
+  is_anonymous: boolean;
+  user_id?: string | null;
+  email?: string | null;
+  display_name?: string | null;
 }
 
 export interface ValidationSession {

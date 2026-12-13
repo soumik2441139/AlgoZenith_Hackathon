@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   Brain,
@@ -9,8 +9,11 @@ import {
   Dna,
   History,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Settings,
   ShieldAlert,
+  User,
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -51,12 +54,54 @@ function StatusDot({ status, mode, label }: { status?: string; mode?: string; la
 
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const queryClient = useQueryClient();
   const { data: status } = useQuery({
     queryKey: ['services-status'],
     queryFn: api.getServicesStatus,
     refetchInterval: 15000,
     retry: 1,
   });
+  const { data: authUser } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: api.authMe,
+    retry: false,
+  });
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const handleAuthSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      if (authMode === 'register') {
+        await api.authRegister({ email, display_name: displayName, password });
+      } else {
+        await api.authLogin({ email, password });
+      }
+      setAuthModalOpen(false);
+      setPassword('');
+      queryClient.invalidateQueries();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.authLogout();
+    } finally {
+      queryClient.clear();
+    }
+  };
 
   const title = TITLES[location.pathname] || 'CodeDNA';
 
@@ -130,6 +175,32 @@ export function Layout({ children }: { children: ReactNode }) {
               <Activity className="h-3.5 w-3.5 text-pass" />
               <span className="font-mono text-[10px]">C++17</span>
             </div>
+            {authUser?.authenticated ? (
+              <div className="flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs text-ink">
+                <User className="h-3.5 w-3.5 text-engine" />
+                <span className="max-w-[110px] truncate text-[11px]">{authUser.display_name || authUser.email}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Sign out"
+                  className="ml-1 text-ink-muted hover:text-fail"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-border"
+              >
+                <LogIn className="h-3.5 w-3.5 text-engine" />
+                <span>Sign In</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -152,11 +223,87 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="border-b border-border/60 bg-surface/60 px-4 py-1.5 text-[11px] text-ink-subtle lg:px-6">
-          Demo environment: history and Mistake Memory are scoped to your browser session. Please avoid pasting private or proprietary code.
+          {authUser?.authenticated
+            ? `Signed in as ${authUser.email} — submissions, history, and Mistake Memory are scoped to your account.`
+            : 'Anonymous demo session (server-isolated cookie). Sign in to keep your own persistent account history; avoid pasting private code in anonymous mode.'}
         </div>
 
         <main className="flex-1 p-4 lg:p-6">{children}</main>
       </div>
+
+      {authModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-lg border border-border-strong bg-surface p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-ink">
+                {authMode === 'login' ? 'Sign in to CodeDNA' : 'Create CodeDNA Account'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                className="text-xs text-ink-muted hover:text-ink"
+              >
+                Close
+              </button>
+            </div>
+            <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
+              {authMode === 'register' && (
+                <label className="block text-xs text-ink-muted">
+                  Display Name
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  />
+                </label>
+              )}
+              <label className="block text-xs text-ink-muted">
+                Email
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                />
+              </label>
+              <label className="block text-xs text-ink-muted">
+                Password {authMode === 'register' ? '(min 8 chars)' : ''}
+                <input
+                  type="password"
+                  required
+                  minLength={authMode === 'register' ? 8 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                />
+              </label>
+              {authError && <p className="text-xs text-fail">{authError}</p>}
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full rounded-md bg-engine px-3 py-2 text-xs font-semibold text-canvas hover:bg-engine/90 disabled:opacity-50"
+              >
+                {authBusy ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+              </button>
+            </form>
+            <div className="mt-3 text-center text-xs text-ink-muted">
+              {authMode === 'login' ? (
+                <button type="button" onClick={() => setAuthMode('register')} className="text-engine hover:underline">
+                  Need an account? Register
+                </button>
+              ) : (
+                <button type="button" onClick={() => setAuthMode('login')} className="text-engine hover:underline">
+                  Already have an account? Sign in
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

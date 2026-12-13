@@ -439,29 +439,45 @@ async def run_problem_setter_evaluation(
 
     strategies = _build_default_strategies(problem, set())
     ai_status = "skipped"
-    if req.ai_analysis_enabled:
-        try:
-            analysis = await ai_adapter.analyze_submission(problem, reference_sol, [])
-            if analysis.recommended_strategies:
-                strategies = analysis.recommended_strategies
-            ai_status = "simulated" if analysis.is_simulated else "ok"
-            stages[1].status = "completed"
-            stages[1].detail = f"{len(strategies)} strategy(ies) prepared"
-        except ServiceUnavailableError:
-            ai_status = "unavailable"
+    try:
+        if req.ai_analysis_enabled:
+            try:
+                analysis = await ai_adapter.analyze_submission(problem, reference_sol, [])
+                if analysis.recommended_strategies:
+                    strategies = analysis.recommended_strategies
+                ai_status = "simulated" if analysis.is_simulated else "ok"
+                stages[1].status = "completed"
+                stages[1].detail = f"{len(strategies)} strategy(ies) prepared"
+            except ServiceUnavailableError:
+                ai_status = "unavailable"
+                stages[1].status = "skipped"
+                stages[1].detail = "Fallback to deterministic strategies"
+        else:
             stages[1].status = "skipped"
-            stages[1].detail = "Fallback to deterministic strategies"
-    else:
-        stages[1].status = "skipped"
 
-    mutation_report = await validation_adapter.evaluate_test_suite(
-        problem=problem,
-        reference_solution=reference_sol,
-        mutants=req.mutants,
-        strategies=strategies,
-        test_count=req.test_count,
-        seed=req.seed,
-    )
+        mutation_report = await validation_adapter.evaluate_test_suite(
+            problem=problem,
+            reference_solution=reference_sol,
+            mutants=req.mutants,
+            strategies=strategies,
+            test_count=req.test_count,
+            seed=req.seed,
+        )
+    except Exception as exc:
+        # Never leave a session stuck in 'validating' when a remote call fails or is interrupted.
+        stages[2].status = "failed"
+        stages[2].detail = str(exc)[:300]
+        session.workflow_status = WorkflowState.failed.value
+        session.verdict = Verdict.infrastructure_failure.value
+        session.error = (
+            exc.structured_error.model_dump()
+            if isinstance(exc, ServiceUnavailableError)
+            else {"code": "EVALUATION_FAILED", "message": "Problem Setter evaluation failed unexpectedly."}
+        )
+        session.stages = [s.model_dump() for s in stages]
+        session.completed_at = _utcnow()
+        db.commit()
+        raise
     conclusive_mutants = mutation_report.detected_mutants + mutation_report.surviving_mutants
     rate_available = (
         mutation_report.mutation_detection_rate_available
@@ -495,7 +511,10 @@ async def run_problem_setter_evaluation(
             compilation_invalid_mutants=mutation_report.compilation_invalid_mutants,
             detected_mutants=mutation_report.detected_mutants,
             surviving_mutants=mutation_report.surviving_mutants,
-            mutation_detection_rate=mutation_report.mutation_detection_rate if rate_available else 0.0,
+            inconclusive_mutants=mutation_report.inconclusive_mutants,
+            complete=mutation_report.complete,
+            mutation_detection_rate_available=rate_available,
+            mutation_detection_rate=mutation_report.mutation_detection_rate if rate_available else None,
             tests_generated=mutation_report.tests_generated,
             tests_executed=mutation_report.tests_executed,
             mutants=[m.model_dump() for m in mutation_report.mutants],
