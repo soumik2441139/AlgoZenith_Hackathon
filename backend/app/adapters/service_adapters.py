@@ -127,12 +127,19 @@ class ValidationEngineAdapter:
                 resp = await client.get(f"{self.cfg.validation_engine_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
-                return {"status": "ok", "mode": "real", "is_simulated": False, "details": data}
+                return {
+                    "status": "ok",
+                    "mode": "real",
+                    "is_simulated": False,
+                    "sandbox_ready": bool(data.get("sandbox_ready", False)),
+                    "details": data,
+                }
         except Exception as exc:
             return {
                 "status": "unavailable",
                 "mode": "real",
                 "is_simulated": False,
+                "sandbox_ready": False,
                 "error": str(exc),
                 "url": self.cfg.validation_engine_url,
             }

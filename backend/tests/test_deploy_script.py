@@ -168,7 +168,7 @@ exit 0
     shim_posix = bin_dir.as_posix()
     if os.name == "nt" and len(shim_posix) >= 2 and shim_posix[1] == ":":
         shim_posix = f"/{shim_posix[0].lower()}{shim_posix[2:]}"
-    cmd = [bash, "-c", f'export PATH="{shim_posix}:$PATH"; exec "{DEPLOY_SCRIPT.as_posix()}"']
+    cmd = [bash, "-c", f'export PATH="{shim_posix}:$PATH"; exec bash "{DEPLOY_SCRIPT.as_posix()}"']
     return subprocess.run(
         cmd,
         env=env,

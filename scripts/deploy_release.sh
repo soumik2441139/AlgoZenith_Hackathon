@@ -87,10 +87,12 @@ check_status_json() {
   "$PYTHON_BIN" - "$payload" <<'PYEOF'
 import json, sys
 s = json.loads(sys.argv[1])
+ve = s.get("validation_engine", {})
+ve_ready = ve.get("sandbox_ready") is True or ve.get("details", {}).get("sandbox_ready") is True
 ok = (
     s.get("database", {}).get("status") == "ok"
     and s.get("ai_service", {}).get("status") == "ok"
-    and s.get("validation_engine", {}).get("sandbox_ready") is True
+    and ve_ready
 )
 sys.exit(0 if ok else 1)
 PYEOF
