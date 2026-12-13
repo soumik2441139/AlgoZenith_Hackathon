@@ -20,6 +20,13 @@ services:
     image: ${CODEDNA_AI_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-ai-service:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-ai-service
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       AI_SERVICE_HOST: 0.0.0.0
       AI_SERVICE_PORT: 8001
@@ -41,6 +48,13 @@ services:
     image: ${CODEDNA_BACKEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-backend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-backend
     restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.75
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       ai-service:
         condition: service_healthy
@@ -67,6 +81,13 @@ services:
     image: ${CODEDNA_FRONTEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-frontend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-frontend
     restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       backend:
         condition: service_healthy
