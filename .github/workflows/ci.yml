@@ -159,7 +159,7 @@ jobs:
           retention-days: 5
 
   container-images:
-    name: Build, Compose Smoke Test & Publish Images (GHCR)
+    name: Build, Compose Smoke Test & Promote Exact Images (GHCR)
     needs: [frontend, backend, ai-service, validation-sandbox, playwright-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -169,16 +169,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR (main pushes only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build (with BuildKit GHA cache) and publish immutable images
+      - name: Build all 4 images once (loaded locally for smoke test before promotion)
         env:
-          SHOULD_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           OWNER_RAW: ${{ github.repository_owner }}
           SHORT_SHA: ${{ github.sha }}
         run: |
@@ -188,7 +180,6 @@ jobs:
           echo "CODEDNA_REGISTRY_OWNER=${OWNER_LOWER}" >> "$GITHUB_ENV"
           echo "CODEDNA_IMAGE_TAG=${TAG}" >> "$GITHUB_ENV"
 
-          : > release-digests.txt
           for svc in frontend backend ai-service sandbox; do
             case "$svc" in
               frontend)   CTX="."; DF="frontend/Dockerfile" ;;
@@ -197,32 +188,19 @@ jobs:
               sandbox)    CTX="./validation-engine"; DF="validation-engine/Dockerfile" ;;
             esac
             IMG="ghcr.io/${OWNER_LOWER}/codedna-${svc}:${TAG}"
-            if [ "$SHOULD_PUSH" = "true" ]; then
-              docker buildx build \
-                --file "$DF" \
-                --tag "$IMG" \
-                --cache-from "type=gha,scope=${svc}" \
-                --cache-to "type=gha,scope=${svc},mode=max" \
-                --metadata-file "/tmp/${svc}-meta.json" \
-                --push "$CTX"
-              DIGEST=$(python -c "import json; print(json.load(open('/tmp/${svc}-meta.json'))['containerimage.digest'])")
-              echo "${svc}=${IMG}@${DIGEST}" >> release-digests.txt
-            else
-              docker buildx build \
-                --file "$DF" \
-                --tag "$IMG" \
-                --cache-from "type=gha,scope=${svc}" \
-                --cache-to "type=gha,scope=${svc},mode=max" \
-                --load "$CTX"
-            fi
+            docker buildx build \
+              --file "$DF" \
+              --tag "$IMG" \
+              --cache-from "type=gha,scope=${svc}" \
+              --cache-to "type=gha,scope=${svc},mode=max" \
+              --load "$CTX"
           done
-      - name: Multi-container Compose smoke test (PR builds)
-        if: github.event_name == 'pull_request'
+      - name: App-container Compose smoke test (frontend -> backend -> ai-service)
         run: |
           set -euo pipefail
           docker compose -f docker-compose.prod.yml config > /dev/null
           AI_ENABLED=false COOKIE_SECURE=false CORS_ORIGINS=http://127.0.0.1:8080 \
-            docker compose -f docker-compose.prod.yml up -d --no-build
+            docker compose -f docker-compose.prod.yml up -d --no-build --pull never
           trap "docker compose -f docker-compose.prod.yml down -v" EXIT
 
           for i in $(seq 1 30); do
@@ -233,11 +211,36 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8080/api/v1/health | grep -q '"status":"ok"'
           curl -fsS http://127.0.0.1:8080/api/v1/services/status | grep -q '"ai_service":{"status":"ok"'
-          echo "Multi-container Compose smoke test passed (frontend -> backend -> ai-service)."
-      - name: Upload release image digests artifact (main pushes)
+          echo "App-container Compose smoke test passed (frontend -> backend -> ai-service)."
+      - name: Log in to GHCR (main pushes only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote exact tested images to GHCR & record immutable release manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          : > release-digests.txt
+          echo "commit=${GITHUB_SHA}" >> release-digests.txt
+          echo "tag=${CODEDNA_IMAGE_TAG}" >> release-digests.txt
+          echo "## Verified Release Manifest (${CODEDNA_IMAGE_TAG})" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          for svc in frontend backend ai-service sandbox; do
+            IMG="ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-${svc}:${CODEDNA_IMAGE_TAG}"
+            docker push "$IMG"
+            REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMG")
+            echo "${svc}=${REPO_DIGEST}" >> release-digests.txt
+            echo "- \`${svc}\`: \`${REPO_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+          cat release-digests.txt
+      - name: Upload 90-day release manifest artifact (main pushes)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: release-digests-${{ env.CODEDNA_IMAGE_TAG }}
           path: release-digests.txt
-          retention-days: 5
+          retention-days: 90

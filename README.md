@@ -1,98 +1,151 @@
-# CodeDNA — Adversarial Coding Intelligence
+# CodeDNA
 
-> **Don't let AI solve your problem. Let it challenge your solution.**  
-> **Philosophy:** AI hypothesizes. Our engine verifies. The programmer learns.
+**Don't let AI solve your problem. Let it challenge your solution.**
 
-Official Problem Statement IV (Holocron Hackathon): **Adversarial Test Design and Offline Solution Validation Framework**.
+CodeDNA is an adversarial test design and offline C++17 solution validation platform. Instead of immediately rewriting a programmer's code, CodeDNA models likely algorithmic assumptions, recommends targeted adversarial test strategies, executes candidate and reference C++17 solutions inside isolated Docker sandboxes, minimizes failing counterexamples, explains observed failures from verified execution evidence, and guides learners with progressive reasoning hints.
 
----
-
-## Problem & Core Features
-Traditional AI coding assistants rush to patch code, bypassing independent debugging. **CodeDNA** acts as an adversarial reviewer backed by deterministic verification:
-1. **Algorithmic Assumption & Wrong-Approach Modeling (`ai-service/`):** Analyzes formal constraints and C++17 code to hypothesize hidden assumptions and rank targeted adversarial strategies.
-2. **Constraint-Valid Generation & Isolated Execution (`validation-engine/`):** Generates valid inputs (sampling up to 2,048 array elements), compiles and runs C++17 candidate vs. trusted reference in network-disabled Docker sandboxes, minimizes counterexamples, and runs mutation suites.
-3. **Evidence-Grounded Explanations & Progressive Hints (`ai-service/` + `frontend/`):** Separates verified execution facts from inferred root causes and reveals 3-level reasoning hints without leaking complete corrected code.
-4. **Mistake-Aware Personalization (`backend/` + `database/` + `ai-service/`):** Remembers verified mistake patterns in SQLite and prioritizes relevant adversarial strategies on future submissions.
-5. **Fail-Closed & Offline-Capable:** Validation never fabricates execution verdicts when the sandbox is unavailable, and the AI service falls back cleanly to deterministic rule-based intelligence when external AI is disabled or unreachable.
+> **Core Engineering Principle:** *AI hypothesizes. The deterministic engine verifies. The programmer learns.*
 
 ---
 
-## Architecture & Team Responsibilities
+## Core Capabilities
 
-| Subsystem | Directory | Port | Owner | Responsibility |
-| :--- | :--- | :--- | :--- | :--- |
-| **Product UI & Orchestrator** | `frontend/`, `backend/`, `database/`, `contracts/`, `fixtures/` | `5173` / `8000` | Sagnik (`sagnik`) | React/Vite UI, FastAPI orchestration, SQLite persistence, canonical v1.0.0 contracts |
-| **AI Intelligence Service** | `ai-service/` | `8001` | Soumik (`soumik`) | Problem/code reasoning, assumption detection, strategy ranking, explanations, progressive hints, Azure deployment |
-| **Adversarial Validation Engine** | `validation-engine/` | `8002` | Raunak (`raunak`) | Constraint validation, deterministic/adversarial generation, isolated Docker C++17 execution, shrinking, mutation testing |
+- **Programmer Mode:** Submit C++17 solutions against curated or custom problems, receive AI-hypothesized algorithmic weaknesses and targeted strategies, run deterministic differential tests in an isolated Docker sandbox, inspect minimized counterexamples, follow progressive non-spoiling hints, and revalidate revisions.
+- **Problem Setter Mode:** Evaluate an adversarial test suite against a reference solution and up to 25 mutants, inspect the per-test detection matrix, distinguish inconclusive or partial runs honestly, and export reports (`JSON`, `TXT`, `Markdown`).
+- **Evidence-Linked Mistake Memory:** Deduplicates recurring failure fingerprints per user account, keeps simulated runs strictly separate from verified learning history, and prioritizes adversarial strategies targeting past weaknesses.
+- **Server-Side Authentication & Isolation:** `bcrypt` password hashing, 256-bit opaque `HttpOnly` session cookies, CSRF origin validation, sliding-window rate limiting, and isolated anonymous demo sessions.
+- **Deterministic Fallback & Honest Verdicts:** Operates without external LLM credentials using a rule-based fallback engine; never reports incomplete runs as success or finite test passes as mathematical proof of correctness.
 
 ---
 
-## Quick Local Startup (Development)
+## Architecture Overview
 
-### 1. AI Intelligence Service (`localhost:8001`)
-```powershell
+```
+React + TypeScript SPA (frontend/, Nginx)
+        │  /api/v1/*
+        ▼
+Application Backend (backend/ + database/, FastAPI + SQLite WAL :8000)
+   ├──▶ AI Intelligence Service (ai-service/, FastAPI :8001)
+   └──▶ Validation Engine (validation-engine/, FastAPI :8002)
+            └──▶ Isolated C++17 Docker Sandbox (codedna-sandbox:local)
+```
+
+For full architectural details, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+## Technology Stack
+
+| Layer | Stack |
+| :--- | :--- |
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, TanStack Query, Nginx |
+| **Application Backend** | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2, SQLite (WAL), `bcrypt` |
+| **AI Intelligence Service** | Python 3.11+, FastAPI, OpenAI-compatible HTTPX client (OpenAI / Groq / Ollama) + deterministic rule-based fallback |
+| **Validation Engine** | Python 3.11+, FastAPI, Docker Engine (`g++` C++17 in non-root, `--network=none`, `--read-only` containers) |
+| **CI/CD** | GitHub Actions, Docker BuildKit, GitHub Container Registry (GHCR), Azure Linux VM |
+
+---
+
+## Local Development Setup
+
+### Prerequisites
+- Python 3.11+
+- Node.js 22+ and `npm`
+- Docker Engine / Docker Desktop (Linux container mode) for real C++17 sandbox execution
+
+### 1. Configure Environment
+Copy the sanitized templates without committing secrets:
+```bash
+cp .env.example .env
+cp ai-service/.env.example ai-service/.env
+```
+
+### 2. Start the AI Intelligence Service (Port `8001`)
+```bash
 cd ai-service
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-$env:AI_ENABLED="false"; $env:USE_MOCK_AI="false"   # offline deterministic mode (or set AI_API_KEY for live LLM)
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
+*(Runs cleanly in deterministic fallback mode when `AI_ENABLED=false` or no provider API key is set.)*
 
-### 2. Adversarial Validation Engine (`localhost:8002`, requires Linux Docker Engine)
-```powershell
+### 3. Build Sandbox & Start Validation Engine (Port `8002`, Linux / WSL Docker)
+```bash
 cd validation-engine
-pip install -r requirements.txt
 docker build -t codedna-sandbox:local .
-$env:CODEDNA_PRODUCT_WALL_SECONDS="120"
-python -m app serve --host 127.0.0.1 --port 8002
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8002 --workers 1
 ```
+*(To develop the UI/backend without Docker, set `USE_MOCK_VALIDATION=true` in `.env`; all simulated results are explicitly labeled.)*
 
-### 3. Application Backend (`localhost:8000`) & Frontend (`localhost:5173`)
-```powershell
-# Terminal 3 — Backend (from repo root)
+### 4. Start the Application Backend (Port `8000`)
+```bash
+# From repository root
+python -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements.txt
-$env:AI_SERVICE_URL="http://127.0.0.1:8001"
-$env:VALIDATION_ENGINE_URL="http://127.0.0.1:8002"
-$env:USE_MOCK_AI="false"; $env:USE_MOCK_VALIDATION="false"
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
+```
 
-# Terminal 4 — Frontend
-cd frontend && npm install && npm run dev
+### 5. Start the Frontend (Port `5173`)
+```bash
+cd frontend
+npm ci
+npm run dev
 ```
 
 ---
 
-## Testing Commands
-```powershell
-# AI Intelligence Service (offline unit, integration, compatibility, security)
-cd ai-service && python -m unittest discover -s tests -v
-cd ai-service && python evaluation/run_eval.py
+## Testing & Benchmarking
 
-# Validation Engine (see validation-engine/RELEASE_GATE.md for live Docker checks)
-cd validation-engine && python -m unittest discover -s tests -v
+```bash
+# Backend unit, contract, security, concurrency & validation-integrity tests
+pytest backend/tests/ -v
 
-# Backend & Frontend
-python -m pytest backend/tests/ -v
-cd frontend && npm run build
+# AI service unit, integration, compatibility & security tests
+python -m unittest discover -s ai-service/tests -t ai-service -v
+
+# AI deterministic evaluation harness
+python ai-service/evaluation/run_eval.py
+
+# Validation engine tests (set CODEDNA_DOCKER_TESTS=1 on Linux with codedna-sandbox:local built)
+pytest validation-engine/tests/ -v
+
+# Frontend typecheck & production build
+cd frontend && npm ci && npx tsc --noEmit && npm run build
 ```
+
+For the reproducible four-arm adversarial strategy benchmark protocol and Docker release verification runbook, see:
+- [`validation-engine/BENCHMARK_PROTOCOL.md`](validation-engine/BENCHMARK_PROTOCOL.md)
+- [`validation-engine/RELEASE_GATE.md`](validation-engine/RELEASE_GATE.md)
 
 ---
 
-## Honest Verification, Technical Brief & Known Limitations
-- **How CodeDNA Works (Technical Brief):**
-  - *Why samples miss bugs:* Positive-only samples never expose zero-initialization; small samples never expose 32-bit overflow.
-  - *Constraint-enforced generation:* Formal parsers validate lengths, ranges, ordering, and distinctness before any input reaches a program; a candidate is never blamed for out-of-domain inputs.
-  - *Differential testing & minimization:* Trusted reference and candidate run against identical stdin in fresh non-root, network-disabled Docker containers (`--read-only`, `--cap-drop=ALL`, bounded CPU/memory/PIDs). Reductions are accepted only if they preserve the failure category.
-  - *Four-arm benchmark protocol:* See [`validation-engine/BENCHMARK_PROTOCOL.md`](validation-engine/BENCHMARK_PROTOCOL.md) (`evaluate_strategies.py`) for comparing ordinary samples, deterministic defaults, AI recommendations, and mistake-personalized strategies under equal budgets once the Docker release gate passes.
-- **Verified Live AI Telemetry (OpenAI `gpt-4o-mini`):**
-  - `tests/test_live_provider.py` passed (`5.50s`).
-  - Live `/v1/analyze` (`source=hybrid`, `warnings=[]`): `12.63s`, `1,322` total tokens (`996` prompt / `326` completion).
-  - Live `/v1/explain` (`source=hybrid`, `hints=3`, `warnings=[]`): `12.13s`, `963` total tokens (`705` prompt / `258` completion).
-- **Simulated vs. Verified Policy:** Mock responses are explicitly tagged `is_simulated: true` / `data_source: "mock"` and are excluded from real mistake personalization. Passing a finite test suite never claims mathematical correctness.
-- **Validation Sampling Cap:** The validation engine currently samples up to **2,048 array elements** and **32 generated cases** per product request even when formal constraints allow `n <= 100,000`.
-- **Engineering & Deployment Documentation:**
-  - [Production Foundation](docs/PRODUCTION_FOUNDATION.md)
-  - [Security Architecture](docs/SECURITY_ARCHITECTURE.md)
-  - [CI/CD & GHCR Pipeline](docs/CI_CD.md)
-  - [Database Migration Plan](docs/DATABASE_MIGRATION_PLAN.md)
-  - [Known Limitations](docs/KNOWN_LIMITATIONS.md)
-  - [Azure Deployment Guide](AZURE_DEPLOYMENT.md)
+## Deployment
+
+Production containers are built and verified in GitHub Actions (`.github/workflows/ci.yml`), published to GHCR with immutable `sha-*` tags, and rolled out via manual approval in `.github/workflows/deploy-azure.yml`. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) and [`docs/CI_CD.md`](docs/CI_CD.md).
+
+---
+
+## Documentation Index
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System topology, service boundaries, and workflow lifecycle
+- [`docs/API_CONTRACTS.md`](docs/API_CONTRACTS.md) — Versioned HTTP contracts, strategy registry, and benchmark catalog
+- [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md) — Authentication, session cookies, CSRF, rate limiting, and sandbox controls
+- [`docs/PRODUCTION_FOUNDATION.md`](docs/PRODUCTION_FOUNDATION.md) — Phase 1 stabilization audit and async queue evaluation
+- [`docs/DATABASE_MIGRATION_PLAN.md`](docs/DATABASE_MIGRATION_PLAN.md) — SQLite WAL hardening and PostgreSQL migration strategy
+- [`docs/CI_CD.md`](docs/CI_CD.md) — GitHub Actions CI, GHCR publishing, and manual Azure CD
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — Production container topology, configuration, and rollback
+- [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Current technical boundaries and deferred work
+- [`ai-service/README.md`](ai-service/README.md) — AI Intelligence Service reference
+- [`validation-engine/README.md`](validation-engine/README.md) — Validation Engine & C++17 sandbox reference
+- [`validation-engine/STRATEGIES.md`](validation-engine/STRATEGIES.md) — Supported deterministic adversarial generator catalog
+
+---
+
+## Original Contributors
+
+CodeDNA was originally created for the Holocron Hackathon (*Problem Statement IV: Adversarial Test Design and Offline Solution Validation Framework*) by:
+- **Soumik** — AI Intelligence Service, system architecture, integration, and cloud deployment
+- **Raunak** — Adversarial Validation Engine, deterministic generators, and Docker C++17 sandbox
+- **Sagnik** — Product frontend, application backend, orchestration, and database layer
