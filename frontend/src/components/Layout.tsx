@@ -201,6 +201,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => {
                   setAuthError(null);
+                  setAuthMode('login');
                   setAuthModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-border"
