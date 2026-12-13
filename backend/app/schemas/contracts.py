@@ -274,7 +274,10 @@ class MutationReport(BaseModel):
     compilation_invalid_mutants: int
     detected_mutants: int
     surviving_mutants: int
-    mutation_detection_rate: float
+    inconclusive_mutants: int = 0
+    complete: bool = True
+    mutation_detection_rate_available: bool = True
+    mutation_detection_rate: float | None = None
     tests_generated: int
     tests_executed: int
     mutants: list[MutantSummary]

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import desc
@@ -40,6 +41,14 @@ from database.models import (
     TestResultRecord,
     ValidationSession,
 )
+
+
+def _resolve_profile_id(request: Request) -> str:
+    """Scope submissions, history, and Mistake Memory to each visitor's X-Profile-ID."""
+    raw = (request.headers.get("X-Profile-ID") or request.query_params.get("profile_id") or "").strip()
+    if raw and re.fullmatch(r"[A-Za-z0-9_\-]{4,64}", raw):
+        return raw
+    return DEFAULT_PROFILE_ID
 
 
 @asynccontextmanager
@@ -304,13 +313,18 @@ async def create_problem(req: ProblemCreateRequest, db: Session = Depends(get_db
 
 
 @app.post("/api/v1/validation/sessions", status_code=201)
-async def create_validation_session(req: ValidationSessionRequest, db: Session = Depends(get_db)):
+async def create_validation_session(
+    req: ValidationSessionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
         raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."})
     problem = db.get(Problem, req.problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
 
+    profile_id = _resolve_profile_id(request)
     ai_adapter, validation_adapter = _get_adapters()
     session = await run_programmer_validation(
         db=db,
@@ -319,22 +333,25 @@ async def create_validation_session(req: ValidationSessionRequest, db: Session =
         ai_adapter=ai_adapter,
         validation_adapter=validation_adapter,
         parent_submission_id=req.parent_submission_id,
+        profile_id=profile_id,
     )
     return _serialize_session(db, session, include_details=True)
 
 
 @app.get("/api/v1/validation/sessions/{session_id}")
-async def get_validation_session(session_id: str, db: Session = Depends(get_db)):
+async def get_validation_session(session_id: str, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     session = db.get(ValidationSession, session_id)
-    if not session:
+    if not session or session.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     return _serialize_session(db, session, include_details=True)
 
 
 @app.get("/api/v1/validation/sessions/{session_id}/results")
-async def get_validation_results(session_id: str, db: Session = Depends(get_db)):
+async def get_validation_results(session_id: str, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     session = db.get(ValidationSession, session_id)
-    if not session:
+    if not session or session.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     data = _serialize_session(db, session, include_details=True)
     return {
@@ -347,9 +364,10 @@ async def get_validation_results(session_id: str, db: Session = Depends(get_db))
 
 
 @app.get("/api/v1/validation/sessions/{session_id}/hints")
-async def get_validation_hints(session_id: str, db: Session = Depends(get_db)):
+async def get_validation_hints(session_id: str, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     session = db.get(ValidationSession, session_id)
-    if not session:
+    if not session or session.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     explanation = session.explanation or {}
     return {
@@ -360,11 +378,17 @@ async def get_validation_hints(session_id: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/v1/validation/sessions/{session_id}/revalidate", status_code=201)
-async def revalidate_session(session_id: str, req: RevalidateRequest, db: Session = Depends(get_db)):
+async def revalidate_session(
+    session_id: str,
+    req: RevalidateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
         raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."})
+    profile_id = _resolve_profile_id(request)
     prev = db.get(ValidationSession, session_id)
-    if not prev:
+    if not prev or prev.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     problem = db.get(Problem, prev.problem_id)
     if not problem:
@@ -378,6 +402,7 @@ async def revalidate_session(session_id: str, req: RevalidateRequest, db: Sessio
         ai_adapter=ai_adapter,
         validation_adapter=validation_adapter,
         parent_submission_id=prev.submission_id,
+        profile_id=profile_id,
     )
     return {
         "previous_session_id": prev.session_id,
@@ -387,7 +412,11 @@ async def revalidate_session(session_id: str, req: RevalidateRequest, db: Sessio
 
 
 @app.post("/api/v1/test-suites/evaluate", status_code=201)
-async def evaluate_test_suite(req: TestSuiteEvaluateRequest, db: Session = Depends(get_db)):
+async def evaluate_test_suite(
+    req: TestSuiteEvaluateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     problem = db.get(Problem, req.problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
@@ -395,6 +424,7 @@ async def evaluate_test_suite(req: TestSuiteEvaluateRequest, db: Session = Depen
         if len(m.source_code.encode("utf-8")) > settings.max_source_bytes:
             raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": f"Mutant '{m.name}' exceeds size limit."})
 
+    profile_id = _resolve_profile_id(request)
     ai_adapter, validation_adapter = _get_adapters()
     try:
         session = await run_problem_setter_evaluation(
@@ -403,6 +433,7 @@ async def evaluate_test_suite(req: TestSuiteEvaluateRequest, db: Session = Depen
             req=req,
             ai_adapter=ai_adapter,
             validation_adapter=validation_adapter,
+            profile_id=profile_id,
         )
     except ServiceUnavailableError as exc:
         raise HTTPException(status_code=503, detail=exc.structured_error.model_dump()) from exc
@@ -410,9 +441,10 @@ async def evaluate_test_suite(req: TestSuiteEvaluateRequest, db: Session = Depen
 
 
 @app.get("/api/v1/test-suites/{session_id}")
-async def get_test_suite(session_id: str, db: Session = Depends(get_db)):
+async def get_test_suite(session_id: str, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     session = db.get(ValidationSession, session_id)
-    if not session or session.mode != "problem_setter":
+    if not session or session.mode != "problem_setter" or session.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "TEST_SUITE_NOT_FOUND", "message": f"Problem setter session '{session_id}' not found."})
     return _serialize_session(db, session, include_details=True)
 
@@ -420,11 +452,13 @@ async def get_test_suite(session_id: str, db: Session = Depends(get_db)):
 @app.get("/api/v1/test-suites/{session_id}/export")
 async def export_test_suite(
     session_id: str,
+    request: Request,
     format: str = Query("json", pattern=r"^(json|txt|md)$"),
     db: Session = Depends(get_db),
 ):
+    profile_id = _resolve_profile_id(request)
     session = db.get(ValidationSession, session_id)
-    if not session or session.mode != "problem_setter":
+    if not session or session.mode != "problem_setter" or session.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "TEST_SUITE_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     data = _serialize_session(db, session, include_details=True)
     mut = data.get("mutation_report") or {}
@@ -475,12 +509,14 @@ async def export_test_suite(
 
 @app.get("/api/v1/mistakes")
 async def list_mistakes(
+    request: Request,
     category: str | None = None,
     correction_status: str | None = None,
     include_simulated: bool = Query(True),
     db: Session = Depends(get_db),
 ):
-    q = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
+    profile_id = _resolve_profile_id(request)
+    q = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id)
     if not include_simulated:
         q = q.filter(MistakeEntity.is_simulated.is_(False))
     if category:
@@ -492,8 +528,9 @@ async def list_mistakes(
 
 
 @app.get("/api/v1/mistakes/summary")
-async def mistakes_summary(db: Session = Depends(get_db)):
-    rows = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID).all()
+async def mistakes_summary(request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
+    rows = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id).all()
     by_category: dict[str, int] = {}
     resolved = 0
     for m in rows:
@@ -512,17 +549,19 @@ async def mistakes_summary(db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/mistakes/{mistake_id}")
-async def get_mistake(mistake_id: str, db: Session = Depends(get_db)):
+async def get_mistake(mistake_id: str, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     row = db.get(MistakeEntity, mistake_id)
-    if not row:
+    if not row or row.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "MISTAKE_NOT_FOUND", "message": f"Mistake '{mistake_id}' not found."})
     return _serialize_mistake(row)
 
 
 @app.patch("/api/v1/mistakes/{mistake_id}")
-async def update_mistake(mistake_id: str, req: MistakeUpdateRequest, db: Session = Depends(get_db)):
+async def update_mistake(mistake_id: str, req: MistakeUpdateRequest, request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
     row = db.get(MistakeEntity, mistake_id)
-    if not row:
+    if not row or row.profile_id != profile_id:
         raise HTTPException(status_code=404, detail={"code": "MISTAKE_NOT_FOUND", "message": f"Mistake '{mistake_id}' not found."})
     if req.category is not None:
         row.category = req.category
@@ -537,12 +576,14 @@ async def update_mistake(mistake_id: str, req: MistakeUpdateRequest, db: Session
 
 @app.get("/api/v1/history")
 async def list_history(
+    request: Request,
     mode: str | None = None,
     problem_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    q = db.query(ValidationSession)
+    profile_id = _resolve_profile_id(request)
+    q = db.query(ValidationSession).filter(ValidationSession.profile_id == profile_id)
     if mode:
         q = q.filter(ValidationSession.mode == mode)
     if problem_id:
@@ -552,10 +593,21 @@ async def list_history(
 
 
 @app.get("/api/v1/dashboard/summary")
-async def dashboard_summary(db: Session = Depends(get_db)):
-    sessions = db.query(ValidationSession).order_by(desc(ValidationSession.started_at)).all()
-    mistakes = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID).all()
-    mutation_reports = db.query(MutationReportRecord).all()
+async def dashboard_summary(request: Request, db: Session = Depends(get_db)):
+    profile_id = _resolve_profile_id(request)
+    sessions = (
+        db.query(ValidationSession)
+        .filter(ValidationSession.profile_id == profile_id)
+        .order_by(desc(ValidationSession.started_at))
+        .all()
+    )
+    session_ids = [s.session_id for s in sessions]
+    mistakes = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id).all()
+    mutation_reports = (
+        db.query(MutationReportRecord).filter(MutationReportRecord.session_id.in_(session_ids)).all()
+        if session_ids
+        else []
+    )
 
     total_sessions = len(sessions)
     verified_failures = sum(

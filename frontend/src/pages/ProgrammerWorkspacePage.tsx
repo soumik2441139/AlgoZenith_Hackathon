@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Editor from '@monaco-editor/react';
 import {
@@ -33,6 +33,10 @@ export function ProgrammerWorkspacePage() {
   });
 
   const [selectedProblemId, setSelectedProblemId] = useState<string>('');
+  const activeProblemRef = useRef<string>('');
+  useEffect(() => {
+    activeProblemRef.current = selectedProblemId;
+  }, [selectedProblemId]);
   const [sourceCode, setSourceCode] = useState<string>('');
   const [testCount, setTestCount] = useState<number>(30);
   const [seed, setSeed] = useState<number>(42);
@@ -78,14 +82,17 @@ export function ProgrammerWorkspacePage() {
         minimization_enabled: minimizationEnabled,
       }),
     onSuccess: (session) => {
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      if (session.problem_id !== activeProblemRef.current) {
+        return;
+      }
       setErrorMsg(null);
       setActiveSession(session);
       setRevealedHintLevel(0);
       const firstFail = session.results?.find((r) => r.verdict === 'fail');
       setSelectedTestId(firstFail?.test_id || session.results?.[0]?.test_id || null);
-      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -103,13 +110,16 @@ export function ProgrammerWorkspacePage() {
         minimization_enabled: minimizationEnabled,
       }),
     onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      if (res.new_session.problem_id !== activeProblemRef.current) {
+        return;
+      }
       setErrorMsg(null);
       setActiveSession(res.new_session);
       const firstFail = res.new_session.results?.find((r) => r.verdict === 'fail');
       setSelectedTestId(firstFail?.test_id || res.new_session.results?.[0]?.test_id || null);
-      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => setErrorMsg(err.message),
   });
@@ -159,8 +169,9 @@ export function ProgrammerWorkspacePage() {
           <select
             id="problem-select"
             value={selectedProblemId}
+            disabled={isBusy}
             onChange={(e) => handleSelectProblem(e.target.value)}
-            className="mb-4 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs font-medium text-ink focus:border-engine focus:outline-none"
+            className="mb-3 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs font-medium text-ink focus:border-engine focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           >
             {problems.map((p) => (
               <option key={p.problem_id} value={p.problem_id}>
@@ -339,7 +350,7 @@ export function ProgrammerWorkspacePage() {
               </label>
 
               <div className="flex items-center gap-2">
-                {activeSession && (
+                {activeSession && activeSession.problem_id === selectedProblemId && (
                   <button
                     type="button"
                     disabled={isBusy || !sourceCode.trim()}

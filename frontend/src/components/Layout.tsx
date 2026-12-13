@@ -151,6 +151,10 @@ export function Layout({ children }: { children: ReactNode }) {
           ))}
         </nav>
 
+        <div className="border-b border-border/60 bg-surface/60 px-4 py-1.5 text-[11px] text-ink-subtle lg:px-6">
+          Demo environment: history and Mistake Memory are scoped to your browser session. Please avoid pasting private or proprietary code.
+        </div>
+
         <main className="flex-1 p-4 lg:p-6">{children}</main>
       </div>
     </div>

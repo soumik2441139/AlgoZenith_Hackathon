@@ -9,9 +9,31 @@ import type {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
 
+function getVisitorProfileId(): string {
+  const key = 'codedna_visitor_profile_id';
+  try {
+    let id = window.localStorage.getItem(key);
+    if (!id) {
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+          : Math.random().toString(36).slice(2, 14);
+      id = `vis_${rand}`;
+      window.localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return 'default_demo';
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Profile-ID': getVisitorProfileId(),
+      ...(init?.headers || {}),
+    },
     ...init,
   });
   if (!res.ok) {
@@ -76,7 +98,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   exportUrl: (sessionId: string, format: 'json' | 'txt' | 'md') =>
-    `${API_BASE}/test-suites/${sessionId}/export?format=${format}`,
+    `${API_BASE}/test-suites/${sessionId}/export?format=${format}&profile_id=${encodeURIComponent(getVisitorProfileId())}`,
   getMistakes: () => request<MistakeRecord[]>('/mistakes'),
   updateMistake: (
     mistakeId: string,

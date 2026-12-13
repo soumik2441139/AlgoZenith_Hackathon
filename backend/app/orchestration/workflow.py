@@ -199,6 +199,7 @@ async def run_programmer_validation(
     ai_adapter: AIServiceAdapter,
     validation_adapter: ValidationEngineAdapter,
     parent_submission_id: str | None = None,
+    profile_id: str = DEFAULT_PROFILE_ID,
 ) -> ValidationSession:
     stages = [
         WorkflowStage(stage="prepare", label="Preparing problem & submission", status="completed"),
@@ -217,7 +218,7 @@ async def run_programmer_validation(
     submission = SubmissionRecord(
         submission_id=f"sub_{uuid.uuid4().hex[:10]}",
         problem_id=problem.problem_id,
-        profile_id=DEFAULT_PROFILE_ID,
+        profile_id=profile_id,
         parent_submission_id=parent_submission_id,
         revision_number=revision_number,
         language=req.language,
@@ -230,7 +231,7 @@ async def run_programmer_validation(
         session_id=f"ses_{uuid.uuid4().hex[:10]}",
         submission_id=submission.submission_id,
         problem_id=problem.problem_id,
-        profile_id=DEFAULT_PROFILE_ID,
+        profile_id=profile_id,
         mode="programmer",
         workflow_status=WorkflowState.analyzing.value,
         config={
@@ -245,10 +246,12 @@ async def run_programmer_validation(
         started_at=_utcnow(),
     )
     db.add(session)
-    db.flush()
+    # Commit initial session in a short transaction so SQLite's write lock is released
+    # before awaiting remote AI and C++ validation HTTP calls.
+    db.commit()
 
     is_real_pipeline = (not ai_adapter.cfg.use_mock_ai) or (not validation_adapter.cfg.use_mock_validation)
-    mistake_query = db.query(MistakeEntity).filter(MistakeEntity.profile_id == DEFAULT_PROFILE_ID)
+    mistake_query = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id)
     if is_real_pipeline:
         # Never feed simulated mock mistakes as historical weaknesses into real AI or real validation.
         mistake_query = mistake_query.filter(MistakeEntity.is_simulated.is_(False))
@@ -408,6 +411,7 @@ async def run_problem_setter_evaluation(
     req: TestSuiteEvaluateRequest,
     ai_adapter: AIServiceAdapter,
     validation_adapter: ValidationEngineAdapter,
+    profile_id: str = DEFAULT_PROFILE_ID,
 ) -> ValidationSession:
     reference_sol = req.reference_solution or problem.reference_solution
     stages = [
@@ -421,7 +425,7 @@ async def run_problem_setter_evaluation(
         session_id=f"ps_{uuid.uuid4().hex[:10]}",
         submission_id=None,
         problem_id=problem.problem_id,
-        profile_id=DEFAULT_PROFILE_ID,
+        profile_id=profile_id,
         mode="problem_setter",
         workflow_status=WorkflowState.validating.value,
         config={"test_count": req.test_count, "seed": req.seed, "mutant_count": len(req.mutants)},
@@ -430,7 +434,8 @@ async def run_problem_setter_evaluation(
         started_at=_utcnow(),
     )
     db.add(session)
-    db.flush()
+    # Release SQLite write lock before awaiting remote AI / validation-engine HTTP calls.
+    db.commit()
 
     strategies = _build_default_strategies(problem, set())
     ai_status = "skipped"
@@ -457,11 +462,30 @@ async def run_problem_setter_evaluation(
         test_count=req.test_count,
         seed=req.seed,
     )
-    stages[2].status = "completed"
-    stages[2].detail = (
-        f"Detected {mutation_report.detected_mutants}/{mutation_report.executable_mutants} executable mutants "
-        f"({mutation_report.mutation_detection_rate}%)"
+    conclusive_mutants = mutation_report.detected_mutants + mutation_report.surviving_mutants
+    rate_available = (
+        mutation_report.mutation_detection_rate_available
+        and conclusive_mutants > 0
+        and mutation_report.mutation_detection_rate is not None
     )
+    is_inconclusive = (
+        (not mutation_report.complete)
+        or (mutation_report.inconclusive_mutants > 0 and mutation_report.surviving_mutants == 0)
+        or (conclusive_mutants == 0)
+    )
+
+    stages[2].status = "completed" if mutation_report.complete else "failed"
+    if rate_available:
+        stages[2].detail = (
+            f"Detected {mutation_report.detected_mutants}/{conclusive_mutants} conclusive mutants "
+            f"({mutation_report.mutation_detection_rate}%)"
+            + (f"; {mutation_report.inconclusive_mutants} inconclusive" if mutation_report.inconclusive_mutants else "")
+        )
+    else:
+        stages[2].detail = (
+            f"Evaluation inconclusive (complete={mutation_report.complete}, "
+            f"inconclusive_mutants={mutation_report.inconclusive_mutants}, conclusive=0)"
+        )
 
     db.add(
         MutationReportRecord(
@@ -471,7 +495,7 @@ async def run_problem_setter_evaluation(
             compilation_invalid_mutants=mutation_report.compilation_invalid_mutants,
             detected_mutants=mutation_report.detected_mutants,
             surviving_mutants=mutation_report.surviving_mutants,
-            mutation_detection_rate=mutation_report.mutation_detection_rate,
+            mutation_detection_rate=mutation_report.mutation_detection_rate if rate_available else 0.0,
             tests_generated=mutation_report.tests_generated,
             tests_executed=mutation_report.tests_executed,
             mutants=[m.model_dump() for m in mutation_report.mutants],
@@ -483,12 +507,18 @@ async def run_problem_setter_evaluation(
     )
 
     stages[3].status = "completed"
-    session.verdict = (
-        Verdict.no_failure_found.value
-        if mutation_report.surviving_mutants == 0
-        else Verdict.verified_failure_found.value
+    if is_inconclusive:
+        session.verdict = Verdict.inconclusive.value
+    elif mutation_report.surviving_mutants == 0:
+        session.verdict = Verdict.no_failure_found.value
+    else:
+        session.verdict = Verdict.verified_failure_found.value
+
+    session.workflow_status = (
+        WorkflowState.partially_completed.value
+        if not mutation_report.complete
+        else WorkflowState.completed.value
     )
-    session.workflow_status = WorkflowState.completed.value
     session.is_simulated = mutation_report.is_simulated
     session.data_source = mutation_report.data_source
     session.service_status = {
@@ -496,7 +526,10 @@ async def run_problem_setter_evaluation(
         "validation_engine": "simulated" if mutation_report.is_simulated else "ok",
     }
     session.summary_metrics = {
-        "mutation_detection_rate": mutation_report.mutation_detection_rate,
+        "mutation_detection_rate": mutation_report.mutation_detection_rate if rate_available else None,
+        "mutation_detection_rate_available": rate_available,
+        "complete": mutation_report.complete,
+        "inconclusive_mutants": mutation_report.inconclusive_mutants,
         "detected_mutants": mutation_report.detected_mutants,
         "executable_mutants": mutation_report.executable_mutants,
         "surviving_mutants": mutation_report.surviving_mutants,
