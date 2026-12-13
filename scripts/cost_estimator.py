@@ -1,12 +1,21 @@
 """Corrected Azure Central India monthly cost model for CodeDNA (INR, ex-GST and incl. 18% GST).
 
-CRITICAL CORRECTIONS (per Microsoft Azure FinOps documentation):
+CRITICAL INFRASTRUCTURE & FINOPS CORRECTIONS:
   1. Standard Static Public IP addresses incur charges 24/7 (~₹307/mo ex-GST) REGARDLESS
      of VM association or deallocation. Billing stops ONLY when the Public IP resource is
-     deleted or eliminated (e.g., outbound-only Cloudflare Tunnel / zero-PIP worker).
-  2. Distinguishes 12-month Azure for Students free allowances (750 hrs/mo B1s/B2ats_v2/B2pts_v2,
-     750 hrs/mo PostgreSQL Flexible Server B1ms + 32 GB) from sustainable post-12-month costs.
-  3. Separates Fixed vs. Variable monthly costs and models Idle, Low-Traffic, and Max-Quota scenarios.
+     deleted. Removing it relies on outbound internet access for Cloudflare Tunnel; existing
+     subnet `codedna-vmSubnet` currently has legacy default outbound access (`defaultOutboundAccess=None`),
+     which Azure is retiring for newly created subnets (a NAT Gateway ~₹2,800/mo would break ₹500).
+  2. Named Cloudflare Tunnels require a custom domain (~₹85/mo amortized at ~₹1,020/yr).
+  3. Option A post-12-month cost MUST include PostgreSQL Flexible Server B1ms (~₹1,220/mo ex-GST)
+     if PostgreSQL is retained after the 12-month Azure for Students allowance expires.
+  4. Azure Container Apps (ACA) Consumption free grant (180k vCPU-s + 360k GiB-s + 2M req/mo)
+     is SHARED across ALL apps in the subscription (backend + ai-service combined, NOT per app).
+     Setting `maxReplicas=1` is NOT a spending cap: continuous 24/7 traffic on 2 apps (0.25 vCPU /
+     0.5 GiB each) exceeds the free grant (~₹900–₹1,600/mo overrun).
+  5. Azure SQL Free Offer (100k vCore-s/mo = ~55.5h @ 0.5 vCore) pauses the DB until next month
+     when exhausted (hard downtime) + 30–60s cold starts, and MSSQL/pyodbc is NOT yet tested in repo
+     (only SQLite and PostgreSQL 16 are verified).
 """
 
 from __future__ import annotations
@@ -27,10 +36,10 @@ PRICES_INR = {
     "disk_s4_32gb_mo": 130.0,  # Standard HDD 32 GB (billed 24/7 even when VM deallocated)
     "static_pip_mo": 306.60,   # Standard Static Public IP (billed 730h/mo EVEN WHEN DEALLOCATED!)
     "pg_b1ms_32gb_mo": 1220.0, # PostgreSQL Flexible Server B1ms + 32 GB (₹0 for 12m student grant)
-    "azsql_free_mo": 0.0,      # Azure SQL Free Offer (100k vCore-s + 32 GB, lifetime, auto-pause at limit)
+    "azsql_free_mo": 0.0,      # Azure SQL Free Offer (100k vCore-s + 32 GB; pauses at limit; MSSQL untested)
     "swa_free_mo": 0.0,        # Azure Static Web Apps Free (lifetime)
-    "aca_free_grant_mo": 0.0,  # Container Apps Consumption (180k vCPU-s + 360k GiB-s + 2M req/mo free)
-    "cf_tunnel_mo": 0.0,       # Outbound-only Cloudflare Tunnel (eliminates Static Public IP!)
+    "aca_free_grant_mo": 0.0,  # Container Apps Consumption (SHARED 180k vCPU-s + 360k GiB-s across ALL apps)
+    "cf_domain_mo": 85.0,      # Custom domain amortized (~₹1,020/yr) required for named Cloudflare Tunnel
 }
 
 
@@ -46,6 +55,7 @@ class CostBreakdown:
     max_quota_incl_gst_inr: float
     meets_500_student_12m: bool
     meets_500_sustainable: bool
+    operational_caveats: str
 
 
 def build_corrected_cost_model() -> list[CostBreakdown]:
@@ -56,31 +66,28 @@ def build_corrected_cost_model() -> list[CostBreakdown]:
     cur_fixed = PRICES_INR["disk_p4_32gb_mo"] + PRICES_INR["static_pip_mo"]
     cur_var = round(PRICES_INR["vm_b2s_hr"] * 730 + 20.0, 2)
 
-    # Option A: Cheapest Secure 24/7 using Student Benefits (B2ats_v2 worker-only OR B1s+swap;
-    # here: SWA Free + ACA Free + Postgres B1ms Free 12m + B2ats_v2 24/7 worker w/ Cloudflare Tunnel -> NO Static PIP!)
-    a_fixed_12m = PRICES_INR["disk_s4_32gb_mo"]  # S4 32GB (₹130); PIP eliminated via outbound tunnel
-    a_fixed_sust = PRICES_INR["disk_s4_32gb_mo"]  # Migrate DB to AzSQL Free or SQLite before month 13
-    a_var_12m = 20.0  # B2ats_v2 750h free for 12m + Postgres B1ms 750h free for 12m
+    # Option A: 24/7 Split (SWA Free + ACA Shared Free + PG B1ms + B2ats_v2 24/7 + S4 + CF Tunnel + Domain)
+    # Post-12-month sustainable cost HONESTLY includes PostgreSQL B1ms (₹1,220/mo) + B2ats_v2 (₹621/mo)!
+    a_fixed_12m = PRICES_INR["disk_s4_32gb_mo"] + PRICES_INR["cf_domain_mo"]
+    a_fixed_sust = PRICES_INR["disk_s4_32gb_mo"] + PRICES_INR["cf_domain_mo"] + PRICES_INR["pg_b1ms_32gb_mo"]
+    a_var_12m = 20.0
     a_var_sust = round(PRICES_INR["vm_b2ats_v2_hr"] * 730 + 20.0, 2)
 
-    # Option B: Cheapest Secure Scheduled Single VM (NO Static PIP: Cloudflare Tunnel on VM;
-    # B1ms 2 GiB RAM @ 60h/mo = 2h/day, S4 32GB disk, SQLite WAL, AI ₹20)
-    b_fixed = PRICES_INR["disk_s4_32gb_mo"]
+    # Option B: Scheduled Single VM (B1ms 2 GiB RAM @ 60h/mo + S4 32GB + SQLite WAL + CF Tunnel + Domain)
+    # Zero ACA overrun risk, zero managed DB billing cliff, zero MSSQL dialect risk, stays <= ₹500 sustainably!
+    b_fixed = PRICES_INR["disk_s4_32gb_mo"] + PRICES_INR["cf_domain_mo"]
     b_var_60h = round(PRICES_INR["vm_b1ms_hr"] * 60 + 20.0, 2)
     b_var_max_100h = round(PRICES_INR["vm_b1ms_hr"] * 100 + 25.0, 2)
 
-    # Option B-with-Static-PIP (shows why keeping a Static Public IP breaks ₹500!)
+    # Option B-PIP (Comparison): Scheduled Single VM WITH Static Public IP (730h billed even when stopped!)
     b_pip_fixed = PRICES_INR["disk_s4_32gb_mo"] + PRICES_INR["static_pip_mo"]
 
-    # Option C (RECOMMENDED SUSTAINABLE <= ₹500):
-    # SWA Free (24/7 frontend) + ACA Consumption Free (24/7 backend+AI, scale-to-zero)
-    # + PostgreSQL B1ms Free (months 1-12) / AzSQL Free (month 13+)
-    # + On-Demand B2ats_v2 (x64, 1 GiB RAM — measured 530 MB peak worker+g++ RSS!) @ 60h/mo
-    # + S4 32 GB disk + Outbound-only Tunnel (ZERO Static Public IP!)
-    c_fixed = PRICES_INR["disk_s4_32gb_mo"]  # ₹130/mo
-    c_var_12m = 20.0  # B2ats_v2 covered by 750h/mo student grant for 12 months
-    c_var_sust_60h = round(PRICES_INR["vm_b2ats_v2_hr"] * 60 + 20.0, 2)  # ₹51 + ₹20 = ₹71
-    c_var_sust_max_180h = round(PRICES_INR["vm_b2ats_v2_hr"] * 180 + 25.0, 2)  # ₹153 + ₹25 = ₹178
+    # Option C (Conditional <= ₹500 Split): SWA Free + ACA Shared Free + PG(12m)/AzSQL(month 13+)
+    # + On-Demand B2ats_v2 (60h/mo) + S4 + CF Tunnel + Domain
+    c_fixed = PRICES_INR["disk_s4_32gb_mo"] + PRICES_INR["cf_domain_mo"]
+    c_var_12m = 20.0
+    c_var_sust_60h = round(PRICES_INR["vm_b2ats_v2_hr"] * 60 + 20.0, 2)
+    c_var_sust_max_150h = round(PRICES_INR["vm_b2ats_v2_hr"] * 150 + 25.0, 2)
 
     return [
         CostBreakdown(
@@ -94,11 +101,12 @@ def build_corrected_cost_model() -> list[CostBreakdown]:
             max_quota_incl_gst_inr=_incl(cur_fixed + cur_var),
             meets_500_student_12m=False,
             meets_500_sustainable=False,
+            operational_caveats="Consumes ~₹4,642/mo incl. GST; exhausts $100 student credit in ~2 months.",
         ),
         CostBreakdown(
-            option="Option A: Cheapest Secure 24/7 (SWA + ACA + PG B1ms 12m + B2ats_v2 24/7 + S4 + Zero-PIP Tunnel)",
-            availability="24/7 all services (cold start on ACA)",
-            fixed_ex_gst_inr=a_fixed_sust,
+            option="Option A: 24/7 Split (SWA + ACA + PG B1ms + B2ats_v2 24/7 + S4 + CF Tunnel/Domain)",
+            availability="24/7 all services (ACA cold starts)",
+            fixed_ex_gst_inr=round(a_fixed_sust, 2),
             variable_ex_gst_inr=a_var_sust,
             student_12m_incl_gst_inr=_incl(a_fixed_12m + a_var_12m),
             sustainable_ex_gst_inr=round(a_fixed_sust + a_var_sust, 2),
@@ -106,11 +114,15 @@ def build_corrected_cost_model() -> list[CostBreakdown]:
             max_quota_incl_gst_inr=_incl(a_fixed_sust + a_var_sust + 25.0),
             meets_500_student_12m=True,
             meets_500_sustainable=False,
+            operational_caveats=(
+                "Post-12m jumps to ₹2,449/mo incl. GST when PG B1ms (₹1,220/mo) and B2ats_v2 (₹621/mo) "
+                "exit student allowance; ACA free grant is shared across backend + ai-service."
+            ),
         ),
         CostBreakdown(
-            option="Option B: Scheduled Single VM (B1ms 60h/mo + S4 + SQLite + Zero-PIP Tunnel)",
-            availability="Scheduled 2h/day (ENTIRE app offline when VM deallocated)",
-            fixed_ex_gst_inr=b_fixed,
+            option="Option B (Lowest-Risk Sustainable <=500): Scheduled Single VM (B1ms 60h/mo + S4 + SQLite + CF Tunnel/Domain)",
+            availability="Scheduled ~2h/day (ENTIRE app offline when VM deallocated)",
+            fixed_ex_gst_inr=round(b_fixed, 2),
             variable_ex_gst_inr=b_var_60h,
             student_12m_incl_gst_inr=_incl(b_fixed + b_var_60h),
             sustainable_ex_gst_inr=round(b_fixed + b_var_60h, 2),
@@ -118,10 +130,14 @@ def build_corrected_cost_model() -> list[CostBreakdown]:
             max_quota_incl_gst_inr=_incl(b_fixed + b_var_max_100h),
             meets_500_student_12m=True,
             meets_500_sustainable=True,
+            operational_caveats=(
+                "₹428.81/mo incl. GST @ 60h/mo (₹535.72 @ 100h/mo). Zero ACA overrun risk, zero managed DB cliff, "
+                "verified SQLite WAL. Requires existing subnet default outbound access for cloudflared."
+            ),
         ),
         CostBreakdown(
             option="Option B-PIP (Comparison): Scheduled Single VM WITH Static Public IP (730h billed!)",
-            availability="Scheduled 2h/day (ENTIRE app offline when deallocated)",
+            availability="Scheduled ~2h/day (ENTIRE app offline when deallocated)",
             fixed_ex_gst_inr=round(b_pip_fixed, 2),
             variable_ex_gst_inr=b_var_60h,
             student_12m_incl_gst_inr=_incl(b_pip_fixed + b_var_60h),
@@ -130,18 +146,26 @@ def build_corrected_cost_model() -> list[CostBreakdown]:
             max_quota_incl_gst_inr=_incl(b_pip_fixed + b_var_max_100h),
             meets_500_student_12m=False,
             meets_500_sustainable=False,
+            operational_caveats="Static Public IP alone adds ₹361.79/mo incl. GST even when VM is stopped, breaking ₹500.",
         ),
         CostBreakdown(
-            option="Option C (Recommended Sustainable <=500): SWA Free + ACA Free + PG(12m)/AzSQL(lifetime) + On-Demand B2ats_v2 (60h/mo) + S4 + Zero-PIP Tunnel",
-            availability="Frontend/Auth/History/AI 24/7; C++17 Validation on-demand (~60h/mo, max 180h/mo)",
-            fixed_ex_gst_inr=c_fixed,
+            option="Option C (Conditional 24/7 UI <=500): SWA Free + ACA Shared Free + PG(12m)/AzSQL(month 13+) + On-Demand B2ats_v2 (60h/mo) + S4 + CF Tunnel/Domain",
+            availability="Frontend/Auth/History/AI 24/7 (until AzSQL 100k vCore-s exhausted); C++17 Validation on-demand (~60h/mo)",
+            fixed_ex_gst_inr=round(c_fixed, 2),
             variable_ex_gst_inr=c_var_sust_60h,
             student_12m_incl_gst_inr=_incl(c_fixed + c_var_12m),
             sustainable_ex_gst_inr=round(c_fixed + c_var_sust_60h, 2),
             sustainable_incl_gst_inr=_incl(c_fixed + c_var_sust_60h),
-            max_quota_incl_gst_inr=_incl(c_fixed + c_var_sust_max_180h),
+            max_quota_incl_gst_inr=_incl(c_fixed + c_var_sust_max_150h),
             meets_500_student_12m=True,
             meets_500_sustainable=True,
+            operational_caveats=(
+                "₹337.48/mo incl. GST @ 60h/mo ONLY IF: (1) backend+ai-service stay within shared ACA free grant "
+                "(maxReplicas=1 is NOT a spending cap; 24/7 active load can overrun by ₹900-₹1,600/mo), "
+                "(2) MSSQL/pyodbc driver is implemented & tested before month 13 (AzSQL pauses at 100k vCore-s = hard downtime), "
+                "(3) subnet outbound access remains available for cloudflared without NAT Gateway, "
+                "(4) B2ats_v2 (1 GiB RAM) uses swap + strict single-compile concurrency."
+            ),
         ),
     ]
 
