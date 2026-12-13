@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from database.models import Base, Problem, Profile
@@ -37,10 +37,16 @@ def create_db_engine(db_url: str | None = None):
     engine = create_engine(resolved, connect_args=connect_args, future=True)
 
     if resolved.startswith("sqlite"):
+        is_memory = ":memory:" in resolved
+
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragma(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
     return engine
@@ -50,9 +56,26 @@ engine = create_db_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 
 
+def _ensure_non_destructive_columns(eng) -> None:
+    """Add new nullable/defaulted columns to existing SQLite tables without data loss."""
+    inspector = inspect(eng)
+    if "mutation_reports" in inspector.get_table_names():
+        existing_cols = {col["name"] for col in inspector.get_columns("mutation_reports")}
+        additions = [
+            ("inconclusive_mutants", "INTEGER NOT NULL DEFAULT 0"),
+            ("complete", "BOOLEAN NOT NULL DEFAULT 1"),
+            ("mutation_detection_rate_available", "BOOLEAN NOT NULL DEFAULT 1"),
+        ]
+        with eng.begin() as conn:
+            for col_name, col_ddl in additions:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE mutation_reports ADD COLUMN {col_name} {col_ddl}"))
+
+
 def init_db(target_engine=None) -> None:
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
+    _ensure_non_destructive_columns(eng)
     with sessionmaker(bind=eng, future=True)() as db:
         seed_defaults(db)
 

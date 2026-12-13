@@ -34,6 +34,11 @@ class Settings:
     service_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("SERVICE_TIMEOUT_SECONDS", "15")))
     max_source_bytes: int = field(default_factory=lambda: int(os.getenv("MAX_SOURCE_BYTES", "65536")))
     cors_origins: list[str] = field(default_factory=lambda: _parse_origins(os.getenv("CORS_ORIGINS")))
+    session_ttl_hours: int = field(default_factory=lambda: int(os.getenv("SESSION_TTL_HOURS", "72")))
+    anon_session_ttl_hours: int = field(default_factory=lambda: int(os.getenv("ANON_SESSION_TTL_HOURS", "24")))
+    cookie_secure: bool = field(default_factory=lambda: _parse_bool(os.getenv("COOKIE_SECURE"), False))
+    allow_anonymous_demo: bool = field(default_factory=lambda: _parse_bool(os.getenv("ALLOW_ANONYMOUS_DEMO"), True))
+    rate_limit_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("RATE_LIMIT_ENABLED"), True))
 
 
 settings = Settings()

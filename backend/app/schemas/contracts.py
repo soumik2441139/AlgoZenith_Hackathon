@@ -361,7 +361,18 @@ class RevalidateRequest(BaseModel):
 class TestSuiteEvaluateRequest(BaseModel):
     problem_id: str
     reference_solution: str | None = None
-    mutants: list[MutantInput] = Field(..., min_length=1)
+    mutants: list[MutantInput] = Field(..., min_length=1, max_length=25)
     test_count: int = Field(default=25, ge=5, le=100)
     seed: int = Field(default=42, ge=0, le=2147483647)
     ai_analysis_enabled: bool = True
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    display_name: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=8, max_length=72)
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=72)
