@@ -82,12 +82,17 @@ cd frontend && npm run build
   - *Why samples miss bugs:* Positive-only samples never expose zero-initialization; small samples never expose 32-bit overflow.
   - *Constraint-enforced generation:* Formal parsers validate lengths, ranges, ordering, and distinctness before any input reaches a program; a candidate is never blamed for out-of-domain inputs.
   - *Differential testing & minimization:* Trusted reference and candidate run against identical stdin in fresh non-root, network-disabled Docker containers (`--read-only`, `--cap-drop=ALL`, bounded CPU/memory/PIDs). Reductions are accepted only if they preserve the failure category.
-  - *Four-arm benchmark protocol:* See [validation-engine/BENCHMARK_PROTOCOL.md](file:///e:/hackathon_12thDec/validation-engine/BENCHMARK_PROTOCOL.md) (`evaluate_strategies.py`) for comparing ordinary samples, deterministic defaults, AI recommendations, and mistake-personalized strategies under equal budgets once the Docker release gate passes.
+  - *Four-arm benchmark protocol:* See [`validation-engine/BENCHMARK_PROTOCOL.md`](validation-engine/BENCHMARK_PROTOCOL.md) (`evaluate_strategies.py`) for comparing ordinary samples, deterministic defaults, AI recommendations, and mistake-personalized strategies under equal budgets once the Docker release gate passes.
 - **Verified Live AI Telemetry (OpenAI `gpt-4o-mini`):**
   - `tests/test_live_provider.py` passed (`5.50s`).
   - Live `/v1/analyze` (`source=hybrid`, `warnings=[]`): `12.63s`, `1,322` total tokens (`996` prompt / `326` completion).
   - Live `/v1/explain` (`source=hybrid`, `hints=3`, `warnings=[]`): `12.13s`, `963` total tokens (`705` prompt / `258` completion).
 - **Simulated vs. Verified Policy:** Mock responses are explicitly tagged `is_simulated: true` / `data_source: "mock"` and are excluded from real mistake personalization. Passing a finite test suite never claims mathematical correctness.
 - **Validation Sampling Cap:** The validation engine currently samples up to **2,048 array elements** and **32 generated cases** per product request even when formal constraints allow `n <= 100,000`.
-- **Pending Release Gates:** Live Docker C++17 sandbox execution (including GitHub Issue #1 `binary-search-boundary` replay on `3 5 / 5 5 5` and the four-arm benchmark) requires a running Linux Docker daemon.
-- **Deployment:** See [AZURE_DEPLOYMENT.md](file:///e:/hackathon_12thDec/AZURE_DEPLOYMENT.md) for the 2-VM Microsoft Azure architecture (App VM + Private Execution Worker VM).
+- **Engineering & Deployment Documentation:**
+  - [Production Foundation](docs/PRODUCTION_FOUNDATION.md)
+  - [Security Architecture](docs/SECURITY_ARCHITECTURE.md)
+  - [CI/CD & GHCR Pipeline](docs/CI_CD.md)
+  - [Database Migration Plan](docs/DATABASE_MIGRATION_PLAN.md)
+  - [Known Limitations](docs/KNOWN_LIMITATIONS.md)
+  - [Azure Deployment Guide](AZURE_DEPLOYMENT.md)

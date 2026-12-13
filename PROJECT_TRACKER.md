@@ -4,7 +4,9 @@
 - **Project Name:** CodeDNA — Adversarial Coding Intelligence
 - **Tagline:** *Don't let AI solve your problem. Let it challenge your solution.*
 - **Philosophy:** AI hypothesizes. Our engine verifies. The programmer learns.
-- **Current Phase:** Master Integration (`integration/codedna-rc1`) — all 3 subsystems merged (`sagnik` `8d93862`, `raunak` `613b9ef`, `soumik` `db1f69f`); awaiting Docker sandbox verification & live AI key verification before `main` merge.
+- **Current Phase:** Phase 1 Engineering Stabilization (`refactor/production-foundation`) — real bcrypt/HttpOnly session auth, CSRF/rate-limiting, SQLite WAL + short transactions, validation integrity fixes, frontend race guards, GitHub Actions CI/CD + GHCR, and production documentation.
+- **Decisions & Progress Log (Latest):**
+  - **2026-12-13 (Phase 1 Stabilization):** Audited `ec7d230` (found FK crash & spoofing in `X-Profile-ID`, `None -> 0.0` mutation rate coercion, stale session states on outage, and same-problem/ProblemSetter race conditions). Implemented server-side auth (`UserAccount`/`UserSession`), CSRF & rate limiting, SQLite WAL + failure recovery, frontend race guards + minimal auth modal, permanent regression tests, and `.github/workflows/ci.yml` + `deploy-azure.yml` on `refactor/production-foundation`.
 - **Tech Stack:**
   - **Frontend (`frontend/`):** React 18, TypeScript, Vite, Tailwind CSS, Nginx (port `5173` dev / `8080` prod)
   - **Backend (`backend/`, `database/`):** Python, FastAPI, Pydantic v2, SQLAlchemy + SQLite (port `8000`)
