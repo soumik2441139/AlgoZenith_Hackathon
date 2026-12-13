@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Immutable GHCR image tag to deploy (e.g., sha-abc123456789)"
+        description: "Immutable GHCR image tag from a passed CI run on main (e.g., sha-abc123456789)"
         required: true
         type: string
       rollback_tag:
@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: production-azure-deploy
@@ -22,23 +23,48 @@ concurrency:
 
 jobs:
   deploy:
-    name: Pull & Deploy Verified GHCR Images
+    name: Verify CI Provenance & Deploy Release
     runs-on: ubuntu-latest
-    # Requires explicit reviewer approval configured in GitHub Settings -> Environments -> production
+    timeout-minutes: 15
+    # NOTE: Manual reviewer approval must be configured in GitHub Settings -> Environments -> production
     environment: production
     steps:
-      - name: Validate immutable image and rollback tags
+      - name: Validate tag format & verify commit passed mandatory CI on main
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           ROLLBACK_TAG: ${{ inputs.rollback_tag }}
         run: |
-          if ! [[ "$IMAGE_TAG" =~ ^sha-[0-9a-f]{7,40}$ ]]; then
-            echo "ERROR: image_tag must be an immutable commit tag (sha-<hex>)."
+          set -euo pipefail
+          if ! [[ "$IMAGE_TAG" =~ ^sha-[0-9a-f]{12}$ ]]; then
+            echo "ERROR: image_tag must match sha-<12-lowercase-hex>."
             exit 1
           fi
-          if [ -n "$ROLLBACK_TAG" ] && ! [[ "$ROLLBACK_TAG" =~ ^sha-[0-9a-f]{7,40}$ ]]; then
-            echo "ERROR: rollback_tag must be an immutable commit tag (sha-<hex>)."
+          if [ -n "$ROLLBACK_TAG" ] && ! [[ "$ROLLBACK_TAG" =~ ^sha-[0-9a-f]{12}$ ]]; then
+            echo "ERROR: rollback_tag must match sha-<12-lowercase-hex>."
             exit 1
+          fi
+
+          SHORT_SHA="${IMAGE_TAG#sha-}"
+          FULL_SHA=$(gh api "repos/${REPO}/commits/${SHORT_SHA}" --jq '.sha')
+          echo "COMMIT_SHA=${FULL_SHA}" >> "$GITHUB_ENV"
+
+          # Verify the exact commit had a successful CI workflow run on main
+          PASSED_RUN=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${FULL_SHA}&branch=main&status=completed&per_page=10" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')
+          if [ -z "$PASSED_RUN" ]; then
+            echo "ERROR: No successful CI workflow run found on main for commit ${FULL_SHA}."
+            exit 1
+          fi
+          echo "Verified successful CI run #${PASSED_RUN} for commit ${FULL_SHA}."
+
+          if [ -n "$ROLLBACK_TAG" ]; then
+            RB_SHORT="${ROLLBACK_TAG#sha-}"
+            RB_FULL=$(gh api "repos/${REPO}/commits/${RB_SHORT}" --jq '.sha')
+            echo "ROLLBACK_SHA=${RB_FULL}" >> "$GITHUB_ENV"
+          else
+            echo "ROLLBACK_SHA=" >> "$GITHUB_ENV"
           fi
 
       - name: Azure Login (OIDC / Service Principal)
@@ -46,46 +72,151 @@ jobs:
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Pull verified images and perform health-checked rollout on Azure VM
+      - name: Deploy verified GHCR images & versioned validation worker on Azure VM
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
+          COMMIT_SHA: ${{ env.COMMIT_SHA }}
           ROLLBACK_TAG: ${{ inputs.rollback_tag }}
+          ROLLBACK_SHA: ${{ env.ROLLBACK_SHA }}
           GHCR_OWNER: ${{ github.repository_owner }}
           GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           AZURE_RG: ${{ vars.AZURE_RESOURCE_GROUP }}
           AZURE_VM: ${{ vars.AZURE_VM_NAME }}
         run: |
+          set -euo pipefail
           OWNER_LOWER="${GHCR_OWNER,,}"
           RUN_NAME="deploy-${IMAGE_TAG}-$(date +%s)"
+
           az vm run-command create \
             --resource-group "$AZURE_RG" \
             --vm-name "$AZURE_VM" \
             --run-command-name "$RUN_NAME" \
-            --parameters "IMAGE_TAG=${IMAGE_TAG}" "ROLLBACK_TAG=${ROLLBACK_TAG}" "GHCR_OWNER=${OWNER_LOWER}" \
+            --parameters \
+              "IMAGE_TAG=${IMAGE_TAG}" \
+              "COMMIT_SHA=${COMMIT_SHA}" \
+              "ROLLBACK_TAG=${ROLLBACK_TAG}" \
+              "ROLLBACK_SHA=${ROLLBACK_SHA}" \
+              "GHCR_OWNER=${OWNER_LOWER}" \
             --protected-parameters "GHCR_TOKEN=${GHCR_TOKEN}" \
             --script '
               set -euo pipefail
-              cd /opt/codedna/repo
+              REPO_DIR="/opt/codedna/repo"
+              RELEASES_DIR="/opt/codedna/releases"
+              CURRENT_WORKER="/opt/codedna/current-worker"
+              WORKER_ENV="/opt/codedna/worker.env"
+
+              mkdir -p "$RELEASES_DIR"
+              cd "$REPO_DIR"
+              git fetch origin --prune
+
               printf "%s" "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_OWNER" --password-stdin
-              export CODEDNA_IMAGE_TAG="$IMAGE_TAG"
-              docker pull "ghcr.io/${GHCR_OWNER}/codedna-frontend:${IMAGE_TAG}"
-              docker pull "ghcr.io/${GHCR_OWNER}/codedna-backend:${IMAGE_TAG}"
-              docker pull "ghcr.io/${GHCR_OWNER}/codedna-ai-service:${IMAGE_TAG}"
-              docker pull "ghcr.io/${GHCR_OWNER}/codedna-sandbox:${IMAGE_TAG}"
-              docker tag "ghcr.io/${GHCR_OWNER}/codedna-sandbox:${IMAGE_TAG}" codedna-sandbox:local
-              systemctl restart codedna-validation.service
-              docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml up -d --no-build
-              sleep 5
-              if ! curl -fsS http://127.0.0.1:8080/api/v1/services/status | grep -q "\"sandbox_ready\":true"; then
-                echo "Health check failed!"
-                if [ -n "$ROLLBACK_TAG" ]; then
-                  echo "Rolling back all services to $ROLLBACK_TAG"
-                  export CODEDNA_IMAGE_TAG="$ROLLBACK_TAG"
-                  docker tag "ghcr.io/${GHCR_OWNER}/codedna-sandbox:${ROLLBACK_TAG}" codedna-sandbox:local
-                  systemctl restart codedna-validation.service
-                  docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml up -d --no-build
+
+              deploy_release() {
+                local TAG="$1"
+                local SHA="$2"
+                local REL_DIR="${RELEASES_DIR}/${TAG}"
+
+                echo "=== Pulling immutable GHCR images for ${TAG} ==="
+                local FE_IMG="ghcr.io/${GHCR_OWNER}/codedna-frontend:${TAG}"
+                local BE_IMG="ghcr.io/${GHCR_OWNER}/codedna-backend:${TAG}"
+                local AI_IMG="ghcr.io/${GHCR_OWNER}/codedna-ai-service:${TAG}"
+                local SB_IMG="ghcr.io/${GHCR_OWNER}/codedna-sandbox:${TAG}"
+
+                docker pull "$FE_IMG"
+                docker pull "$BE_IMG"
+                docker pull "$AI_IMG"
+                docker pull "$SB_IMG"
+
+                local FE_DIGEST BE_DIGEST AI_DIGEST SB_ID
+                FE_DIGEST=$(docker inspect --format "{{index .RepoDigests 0}}" "$FE_IMG")
+                BE_DIGEST=$(docker inspect --format "{{index .RepoDigests 0}}" "$BE_IMG")
+                AI_DIGEST=$(docker inspect --format "{{index .RepoDigests 0}}" "$AI_IMG")
+                SB_ID=$(docker image inspect --format "{{.Id}}" "$SB_IMG")
+                echo "Resolved digests: FE=${FE_DIGEST} BE=${BE_DIGEST} AI=${AI_DIGEST} SB=${SB_ID}"
+
+                echo "=== Deploying versioned validation-engine worker (${SHA}) ==="
+                if [ ! -d "${REL_DIR}/validation-engine" ]; then
+                  mkdir -p "$REL_DIR"
+                  git -C "$REPO_DIR" archive "$SHA" validation-engine | tar -x -C "$REL_DIR"
+                  python3 -m venv "${REL_DIR}/venv"
+                  "${REL_DIR}/venv/bin/pip" install --no-cache-dir -r "${REL_DIR}/validation-engine/requirements.txt"
+                fi
+                ln -sfn "$REL_DIR" "$CURRENT_WORKER"
+
+                cat > "$WORKER_ENV" <<EOF
+CODEDNA_SANDBOX_IMAGE=${SB_ID}
+CODEDNA_RELEASE_TAG=${TAG}
+CODEDNA_PRODUCT_WALL_SECONDS=120
+EOF
+                chmod 600 "$WORKER_ENV"
+                systemctl restart codedna-validation.service
+
+                echo "=== Deploying Compose stack using resolved immutable digests (no build) ==="
+                git -C "$REPO_DIR" checkout --detach "$SHA"
+                CODEDNA_REGISTRY_OWNER="$GHCR_OWNER" \
+                CODEDNA_IMAGE_TAG="$TAG" \
+                CODEDNA_FRONTEND_IMAGE="$FE_DIGEST" \
+                CODEDNA_BACKEND_IMAGE="$BE_DIGEST" \
+                CODEDNA_AI_IMAGE="$AI_DIGEST" \
+                  docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml \
+                  up -d --no-build --pull never --remove-orphans
+              }
+
+              verify_health() {
+                echo "=== Polling readiness (max 60s) ==="
+                for i in $(seq 1 30); do
+                  if curl -fsS http://127.0.0.1:8080/ >/dev/null 2>&1 \
+                     && STATUS_JSON=$(curl -fsS http://127.0.0.1:8080/api/v1/services/status 2>/dev/null); then
+                    if python3 -c "
+import json, sys
+s = json.loads(sys.argv[1])
+assert s.get(\"database\", {}).get(\"status\") == \"ok\", s
+assert s.get(\"ai_service\", {}).get(\"status\") == \"ok\", s
+assert s.get(\"validation_engine\", {}).get(\"sandbox_ready\") is True, s
+" "$STATUS_JSON"; then
+                      # Verify persistent SQLite volume is readable and problems catalog is intact
+                      curl -fsS http://127.0.0.1:8080/api/v1/problems | grep -q "max-element-negative"
+                      echo "All services healthy (frontend, backend, SQLite, AI, validation sandbox_ready=true)."
+                      return 0
+                    fi
+                  fi
+                  sleep 2
+                done
+                return 1
+              }
+
+              deploy_release "$IMAGE_TAG" "$COMMIT_SHA"
+              if ! verify_health; then
+                echo "ERROR: Deployment health checks failed for ${IMAGE_TAG}!"
+                if [ -n "$ROLLBACK_TAG" ] && [ -n "$ROLLBACK_SHA" ]; then
+                  echo "=== Executing full rollback (app + worker + sandbox) to ${ROLLBACK_TAG} ==="
+                  deploy_release "$ROLLBACK_TAG" "$ROLLBACK_SHA"
+                  verify_health || echo "CRITICAL: Rollback health verification also failed!"
                 fi
                 exit 1
               fi
-              echo "Deployment verified for tag ${IMAGE_TAG}"
+              echo "Deployment succeeded and verified for ${IMAGE_TAG} (${COMMIT_SHA})."
             '
+
+          # Strictly inspect remote execution state & exit code so remote failures ALWAYS fail the workflow
+          STATUS_JSON=$(az vm run-command show \
+            --resource-group "$AZURE_RG" \
+            --vm-name "$AZURE_VM" \
+            --run-command-name "$RUN_NAME" \
+            --expand instanceView \
+            --output json)
+
+          python3 -c '
+import json, sys
+data = json.loads(sys.argv[1])
+iv = data.get("instanceView", {})
+state = iv.get("executionState")
+exit_code = iv.get("exitCode")
+print("=== Remote Execution State:", state, "Exit Code:", exit_code, "===")
+if iv.get("output"):
+    print("--- STDOUT ---\n" + iv["output"])
+if iv.get("error"):
+    print("--- STDERR ---\n" + iv["error"])
+if state != "Succeeded" or exit_code != 0:
+    sys.exit(1)
+' "$STATUS_JSON"
