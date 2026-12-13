@@ -1,6 +1,34 @@
 import { expect, test } from '@playwright/test';
 
 test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mode)', () => {
+  test('keeps mutant IDs unique after remove/add and enforces the ten-mutant cap', async ({ page }) => {
+    await page.goto('/problem-setter');
+    await expect(page.getByRole('heading', { name: /Registered Mutants \([1-9]/ })).toBeVisible();
+
+    const add = page.getByRole('button', { name: 'Add Mutant' });
+    await add.click();
+    await add.click();
+    await page.getByRole('button', { name: 'Remove Custom Mutant #1', exact: true }).click();
+    await add.click();
+    await expect(page.getByRole('button', { name: 'Remove Custom Mutant #2', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove Custom Mutant #3', exact: true })).toBeVisible();
+
+    while ((await page.getByRole('button', { name: /^Remove / }).count()) < 10) {
+      await add.click();
+    }
+    await add.click();
+    await expect(page.getByText('Maximum 10 mutants per evaluation (aligned with sandbox engine limit).')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Registered Mutants (10)', exact: true })).toBeVisible();
+
+    const request = page.waitForRequest((req) =>
+      req.method() === 'POST' && req.url().endsWith('/api/v1/test-suites/evaluate')
+    );
+    await page.getByRole('button', { name: 'Evaluate Test Suite Against 10 Mutants' }).click();
+    const payload = (await request).postDataJSON() as { mutants: { mutant_id: string }[] };
+    expect(payload.mutants).toHaveLength(10);
+    expect(new Set(payload.mutants.map((mutant) => mutant.mutant_id)).size).toBe(10);
+  });
+
   test('auth lifecycle, cross-account isolation, and anonymous visitor isolation', async ({
     browser,
   }) => {

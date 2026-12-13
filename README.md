@@ -11,7 +11,7 @@ CodeDNA is an adversarial test design and offline C++17 solution validation plat
 ## Core Capabilities
 
 - **Programmer Mode:** Submit C++17 solutions against curated or custom problems, receive AI-hypothesized algorithmic weaknesses and targeted strategies, run deterministic differential tests in an isolated Docker sandbox, inspect minimized counterexamples, follow progressive non-spoiling hints, and revalidate revisions.
-- **Problem Setter Mode:** Evaluate an adversarial test suite against a reference solution and up to 25 mutants, inspect the per-test detection matrix, distinguish inconclusive or partial runs honestly, and export reports (`JSON`, `TXT`, `Markdown`).
+- **Problem Setter Mode:** Evaluate an adversarial test suite against a reference solution and up to 10 mutants, inspect the per-test detection matrix, distinguish inconclusive or partial runs honestly, and export reports (`JSON`, `TXT`, `Markdown`).
 - **Evidence-Linked Mistake Memory:** Deduplicates recurring failure fingerprints per user account, keeps simulated runs strictly separate from verified learning history, and prioritizes adversarial strategies targeting past weaknesses.
 - **Server-Side Authentication & Isolation:** `bcrypt` password hashing, 256-bit opaque `HttpOnly` session cookies, CSRF origin validation, sliding-window rate limiting, and isolated anonymous demo sessions.
 - **Deterministic Fallback & Honest Verdicts:** Operates without external LLM credentials using a rule-based fallback engine; never reports incomplete runs as success or finite test passes as mathematical proof of correctness.
