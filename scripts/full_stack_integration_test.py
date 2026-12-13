@@ -142,7 +142,7 @@ def main() -> int:
                 # 2. Real Problem Setter Mode on binary-search-boundary: BOTH m_any_occurrence AND fixed m_miss_last MUST be killed!
                 bs_mutants = problems["binary-search-boundary"]["extra_mutants"]
                 r_ps = client.post(
-                    "/api/v1/problem-setter/evaluate",
+                    "/api/v1/test-suites/evaluate",
                     json={
                         "problem_id": "binary-search-boundary",
                         "mutants": bs_mutants,
@@ -160,7 +160,7 @@ def main() -> int:
 
                 # Verify authoritative 10-mutant cap enforced by backend (11 mutants -> 422)
                 r_cap = client.post(
-                    "/api/v1/problem-setter/evaluate",
+                    "/api/v1/test-suites/evaluate",
                     json={
                         "problem_id": "max-element-negative",
                         "mutants": [
