@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import desc
@@ -18,12 +20,27 @@ from backend.app.adapters.service_adapters import (
     ServiceUnavailableError,
     ValidationEngineAdapter,
 )
+from backend.app.auth.security import (
+    ANON_COOKIE_NAME,
+    AUTH_COOKIE_NAME,
+    clear_session_cookie,
+    create_server_session,
+    ensure_profile,
+    hash_password,
+    rate_limiter,
+    resolve_actor,
+    set_session_cookie,
+    verify_csrf_origin,
+    verify_password,
+)
 from backend.app.config.settings import settings
 from backend.app.orchestration.workflow import (
     run_problem_setter_evaluation,
     run_programmer_validation,
 )
 from backend.app.schemas.contracts import (
+    AuthLoginRequest,
+    AuthRegisterRequest,
     MistakeUpdateRequest,
     ProblemCreateRequest,
     RevalidateRequest,
@@ -31,7 +48,7 @@ from backend.app.schemas.contracts import (
     TestSuiteEvaluateRequest,
     ValidationSessionRequest,
 )
-from database.db import DEFAULT_PROFILE_ID, get_db, init_db
+from database.db import get_db, init_db
 from database.models import (
     AIAnalysisRecord,
     MistakeEntity,
@@ -39,16 +56,13 @@ from database.models import (
     Problem,
     SubmissionRecord,
     TestResultRecord,
+    UserAccount,
+    UserSession,
     ValidationSession,
 )
 
 
-def _resolve_profile_id(request: Request) -> str:
-    """Scope submissions, history, and Mistake Memory to each visitor's X-Profile-ID."""
-    raw = (request.headers.get("X-Profile-ID") or request.query_params.get("profile_id") or "").strip()
-    if raw and re.fullmatch(r"[A-Za-z0-9_\-]{4,64}", raw):
-        return raw
-    return DEFAULT_PROFILE_ID
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 @asynccontextmanager
@@ -201,6 +215,9 @@ def _serialize_session(db: Session, s: ValidationSession, include_details: bool 
                 "compilation_invalid_mutants": mut.compilation_invalid_mutants,
                 "detected_mutants": mut.detected_mutants,
                 "surviving_mutants": mut.surviving_mutants,
+                "inconclusive_mutants": mut.inconclusive_mutants,
+                "complete": mut.complete,
+                "mutation_detection_rate_available": mut.mutation_detection_rate_available,
                 "mutation_detection_rate": mut.mutation_detection_rate,
                 "tests_generated": mut.tests_generated,
                 "tests_executed": mut.tests_executed,
@@ -221,6 +238,130 @@ async def health():
         "schema_version": SCHEMA_VERSION,
         "use_mock_ai": settings.use_mock_ai,
         "use_mock_validation": settings.use_mock_validation,
+    }
+
+
+@app.post("/api/v1/auth/register", status_code=201)
+async def auth_register(
+    req: AuthRegisterRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="register", limit=5, window_seconds=300)
+    email = req.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=422, detail={"code": "INVALID_EMAIL", "message": "Enter a valid email address."})
+
+    existing = db.query(UserAccount).filter(UserAccount.email == email).first()
+    if existing:
+        raise HTTPException(status_code=409, detail={"code": "EMAIL_ALREADY_REGISTERED", "message": "An account with this email already exists."})
+
+    try:
+        pw_hash = hash_password(req.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_PASSWORD", "message": str(exc)}) from exc
+
+    user_id = f"usr_{uuid.uuid4().hex[:12]}"
+    profile_id = user_id
+    ensure_profile(db, profile_id, req.display_name.strip())
+    account = UserAccount(
+        user_id=user_id,
+        email=email,
+        display_name=req.display_name.strip(),
+        password_hash=pw_hash,
+        profile_id=profile_id,
+        is_active=True,
+    )
+    db.add(account)
+    db.commit()
+
+    _, raw_token = create_server_session(
+        db,
+        profile_id=profile_id,
+        user_id=user_id,
+        is_anonymous=False,
+        ttl_hours=settings.session_ttl_hours,
+    )
+    clear_session_cookie(response, ANON_COOKIE_NAME)
+    set_session_cookie(
+        response,
+        name=AUTH_COOKIE_NAME,
+        raw_token=raw_token,
+        max_age_seconds=settings.session_ttl_hours * 3600,
+    )
+    return {
+        "authenticated": True,
+        "is_anonymous": False,
+        "user_id": account.user_id,
+        "email": account.email,
+        "display_name": account.display_name,
+    }
+
+
+@app.post("/api/v1/auth/login")
+async def auth_login(
+    req: AuthLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="auth", limit=20, window_seconds=60)
+    email = req.email.strip().lower()
+    account = db.query(UserAccount).filter(UserAccount.email == email).first()
+    if not account or not account.is_active or not verify_password(req.password, account.password_hash):
+        raise HTTPException(status_code=401, detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email or password."})
+
+    _, raw_token = create_server_session(
+        db,
+        profile_id=account.profile_id,
+        user_id=account.user_id,
+        is_anonymous=False,
+        ttl_hours=settings.session_ttl_hours,
+    )
+    clear_session_cookie(response, ANON_COOKIE_NAME)
+    set_session_cookie(
+        response,
+        name=AUTH_COOKIE_NAME,
+        raw_token=raw_token,
+        max_age_seconds=settings.session_ttl_hours * 3600,
+    )
+    return {
+        "authenticated": True,
+        "is_anonymous": False,
+        "user_id": account.user_id,
+        "email": account.email,
+        "display_name": account.display_name,
+    }
+
+
+@app.post("/api/v1/auth/logout")
+async def auth_logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    verify_csrf_origin(request)
+    from backend.app.auth.security import hash_session_token
+
+    for cookie_name in (AUTH_COOKIE_NAME, ANON_COOKIE_NAME):
+        raw = request.cookies.get(cookie_name)
+        if raw:
+            rec = db.query(UserSession).filter(UserSession.token_hash == hash_session_token(raw)).first()
+            if rec and rec.revoked_at is None:
+                rec.revoked_at = datetime.now(timezone.utc)
+        clear_session_cookie(response, cookie_name)
+    db.commit()
+    return {"authenticated": False, "status": "logged_out"}
+
+
+@app.get("/api/v1/auth/me")
+async def auth_me(request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    return {
+        "authenticated": actor.is_authenticated,
+        "is_anonymous": actor.is_anonymous,
+        "user_id": actor.user_id,
+        "email": actor.email,
+        "display_name": actor.display_name,
     }
 
 
@@ -272,11 +413,26 @@ async def get_problem(problem_id: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/v1/problems", status_code=201)
-async def create_problem(req: ProblemCreateRequest, db: Session = Depends(get_db)):
+async def create_problem(
+    req: ProblemCreateRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="auth", limit=20, window_seconds=60)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    if not actor.is_authenticated:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTHENTICATION_REQUIRED", "message": "Sign in to create custom problems."},
+        )
     if db.get(Problem, req.problem_id):
         raise HTTPException(status_code=409, detail={"code": "PROBLEM_EXISTS", "message": f"Problem '{req.problem_id}' already exists."})
     if len(req.reference_solution.encode("utf-8")) > settings.max_source_bytes:
         raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Reference solution exceeds max allowed size."})
+    if req.flawed_candidate and len(req.flawed_candidate.encode("utf-8")) > settings.max_source_bytes:
+        raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Flawed candidate exceeds max allowed size."})
 
     problem = Problem(
         problem_id=req.problem_id,
@@ -316,15 +472,25 @@ async def create_problem(req: ProblemCreateRequest, db: Session = Depends(get_db
 async def create_validation_session(
     req: ValidationSessionRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
     if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
         raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."})
     problem = db.get(Problem, req.problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
 
-    profile_id = _resolve_profile_id(request)
+    actor = resolve_actor(request, response, db)
+    if req.parent_submission_id:
+        parent_sub = db.get(SubmissionRecord, req.parent_submission_id)
+        if not parent_sub or parent_sub.profile_id != actor.profile_id or parent_sub.problem_id != problem.problem_id:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "PARENT_SUBMISSION_NOT_FOUND", "message": "Referenced parent submission not found."},
+            )
     ai_adapter, validation_adapter = _get_adapters()
     session = await run_programmer_validation(
         db=db,
@@ -333,25 +499,25 @@ async def create_validation_session(
         ai_adapter=ai_adapter,
         validation_adapter=validation_adapter,
         parent_submission_id=req.parent_submission_id,
-        profile_id=profile_id,
+        profile_id=actor.profile_id,
     )
     return _serialize_session(db, session, include_details=True)
 
 
 @app.get("/api/v1/validation/sessions/{session_id}")
-async def get_validation_session(session_id: str, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def get_validation_session(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
-    if not session or session.profile_id != profile_id:
+    if not session or session.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     return _serialize_session(db, session, include_details=True)
 
 
 @app.get("/api/v1/validation/sessions/{session_id}/results")
-async def get_validation_results(session_id: str, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def get_validation_results(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
-    if not session or session.profile_id != profile_id:
+    if not session or session.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     data = _serialize_session(db, session, include_details=True)
     return {
@@ -364,10 +530,10 @@ async def get_validation_results(session_id: str, request: Request, db: Session 
 
 
 @app.get("/api/v1/validation/sessions/{session_id}/hints")
-async def get_validation_hints(session_id: str, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def get_validation_hints(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
-    if not session or session.profile_id != profile_id:
+    if not session or session.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     explanation = session.explanation or {}
     return {
@@ -382,13 +548,16 @@ async def revalidate_session(
     session_id: str,
     req: RevalidateRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
     if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
         raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."})
-    profile_id = _resolve_profile_id(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     prev = db.get(ValidationSession, session_id)
-    if not prev or prev.profile_id != profile_id:
+    if not prev or prev.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     problem = db.get(Problem, prev.problem_id)
     if not problem:
@@ -402,7 +571,7 @@ async def revalidate_session(
         ai_adapter=ai_adapter,
         validation_adapter=validation_adapter,
         parent_submission_id=prev.submission_id,
-        profile_id=profile_id,
+        profile_id=actor.profile_id,
     )
     return {
         "previous_session_id": prev.session_id,
@@ -415,16 +584,21 @@ async def revalidate_session(
 async def evaluate_test_suite(
     req: TestSuiteEvaluateRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
     problem = db.get(Problem, req.problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
+    if req.reference_solution and len(req.reference_solution.encode("utf-8")) > settings.max_source_bytes:
+        raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": "Reference solution exceeds size limit."})
     for m in req.mutants:
         if len(m.source_code.encode("utf-8")) > settings.max_source_bytes:
             raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": f"Mutant '{m.name}' exceeds size limit."})
 
-    profile_id = _resolve_profile_id(request)
+    actor = resolve_actor(request, response, db)
     ai_adapter, validation_adapter = _get_adapters()
     try:
         session = await run_problem_setter_evaluation(
@@ -433,7 +607,7 @@ async def evaluate_test_suite(
             req=req,
             ai_adapter=ai_adapter,
             validation_adapter=validation_adapter,
-            profile_id=profile_id,
+            profile_id=actor.profile_id,
         )
     except ServiceUnavailableError as exc:
         raise HTTPException(status_code=503, detail=exc.structured_error.model_dump()) from exc
@@ -441,10 +615,10 @@ async def evaluate_test_suite(
 
 
 @app.get("/api/v1/test-suites/{session_id}")
-async def get_test_suite(session_id: str, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def get_test_suite(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
-    if not session or session.mode != "problem_setter" or session.profile_id != profile_id:
+    if not session or session.mode != "problem_setter" or session.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "TEST_SUITE_NOT_FOUND", "message": f"Problem setter session '{session_id}' not found."})
     return _serialize_session(db, session, include_details=True)
 
@@ -453,12 +627,13 @@ async def get_test_suite(session_id: str, request: Request, db: Session = Depend
 async def export_test_suite(
     session_id: str,
     request: Request,
+    response: Response,
     format: str = Query("json", pattern=r"^(json|txt|md)$"),
     db: Session = Depends(get_db),
 ):
-    profile_id = _resolve_profile_id(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
-    if not session or session.mode != "problem_setter" or session.profile_id != profile_id:
+    if not session or session.mode != "problem_setter" or session.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "TEST_SUITE_NOT_FOUND", "message": f"Session '{session_id}' not found."})
     data = _serialize_session(db, session, include_details=True)
     mut = data.get("mutation_report") or {}
@@ -483,12 +658,18 @@ async def export_test_suite(
             headers={"Content-Disposition": f'attachment; filename="codedna_{session_id}.txt"'},
         )
     # Markdown evidence report
+    rate_display = (
+        f"{mut['mutation_detection_rate']}%"
+        if mut.get("mutation_detection_rate_available", True) and mut.get("mutation_detection_rate") is not None
+        else "N/A (inconclusive)"
+    )
     md = [
         f"# CodeDNA Evidence Report — {data['problem_title']}",
         "",
         f"- **Session ID:** `{session_id}`",
         f"- **Data Source:** `{data['data_source']}` ({'SIMULATED' if data['is_simulated'] else 'LIVE EXECUTION'})",
-        f"- **Mutation Detection Rate:** {mut.get('mutation_detection_rate', 0)}%",
+        f"- **Complete:** `{mut.get('complete', True)}` (Inconclusive mutants: {mut.get('inconclusive_mutants', 0)})",
+        f"- **Mutation Detection Rate:** {rate_display}",
         f"- **Detected / Executable Mutants:** {mut.get('detected_mutants', 0)} / {mut.get('executable_mutants', 0)}",
         f"- **Compilation-Invalid Mutants:** {mut.get('compilation_invalid_mutants', 0)}",
         "",
@@ -510,13 +691,14 @@ async def export_test_suite(
 @app.get("/api/v1/mistakes")
 async def list_mistakes(
     request: Request,
+    response: Response,
     category: str | None = None,
     correction_status: str | None = None,
     include_simulated: bool = Query(True),
     db: Session = Depends(get_db),
 ):
-    profile_id = _resolve_profile_id(request)
-    q = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    q = db.query(MistakeEntity).filter(MistakeEntity.profile_id == actor.profile_id)
     if not include_simulated:
         q = q.filter(MistakeEntity.is_simulated.is_(False))
     if category:
@@ -528,9 +710,9 @@ async def list_mistakes(
 
 
 @app.get("/api/v1/mistakes/summary")
-async def mistakes_summary(request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
-    rows = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id).all()
+async def mistakes_summary(request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    rows = db.query(MistakeEntity).filter(MistakeEntity.profile_id == actor.profile_id).all()
     by_category: dict[str, int] = {}
     resolved = 0
     for m in rows:
@@ -549,19 +731,26 @@ async def mistakes_summary(request: Request, db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/mistakes/{mistake_id}")
-async def get_mistake(mistake_id: str, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def get_mistake(mistake_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     row = db.get(MistakeEntity, mistake_id)
-    if not row or row.profile_id != profile_id:
+    if not row or row.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "MISTAKE_NOT_FOUND", "message": f"Mistake '{mistake_id}' not found."})
     return _serialize_mistake(row)
 
 
 @app.patch("/api/v1/mistakes/{mistake_id}")
-async def update_mistake(mistake_id: str, req: MistakeUpdateRequest, request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def update_mistake(
+    mistake_id: str,
+    req: MistakeUpdateRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     row = db.get(MistakeEntity, mistake_id)
-    if not row or row.profile_id != profile_id:
+    if not row or row.profile_id != actor.profile_id:
         raise HTTPException(status_code=404, detail={"code": "MISTAKE_NOT_FOUND", "message": f"Mistake '{mistake_id}' not found."})
     if req.category is not None:
         row.category = req.category
@@ -577,13 +766,14 @@ async def update_mistake(mistake_id: str, req: MistakeUpdateRequest, request: Re
 @app.get("/api/v1/history")
 async def list_history(
     request: Request,
+    response: Response,
     mode: str | None = None,
     problem_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    profile_id = _resolve_profile_id(request)
-    q = db.query(ValidationSession).filter(ValidationSession.profile_id == profile_id)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    q = db.query(ValidationSession).filter(ValidationSession.profile_id == actor.profile_id)
     if mode:
         q = q.filter(ValidationSession.mode == mode)
     if problem_id:
@@ -593,16 +783,16 @@ async def list_history(
 
 
 @app.get("/api/v1/dashboard/summary")
-async def dashboard_summary(request: Request, db: Session = Depends(get_db)):
-    profile_id = _resolve_profile_id(request)
+async def dashboard_summary(request: Request, response: Response, db: Session = Depends(get_db)):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     sessions = (
         db.query(ValidationSession)
-        .filter(ValidationSession.profile_id == profile_id)
+        .filter(ValidationSession.profile_id == actor.profile_id)
         .order_by(desc(ValidationSession.started_at))
         .all()
     )
     session_ids = [s.session_id for s in sessions]
-    mistakes = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id).all()
+    mistakes = db.query(MistakeEntity).filter(MistakeEntity.profile_id == actor.profile_id).all()
     mutation_reports = (
         db.query(MutationReportRecord).filter(MutationReportRecord.session_id.in_(session_ids)).all()
         if session_ids
@@ -628,9 +818,14 @@ async def dashboard_summary(request: Request, db: Session = Depends(get_db)):
     for m in mistakes:
         by_category[m.category] = by_category.get(m.category, 0) + m.recurrence_count
 
+    scored_rates = [
+        r.mutation_detection_rate
+        for r in mutation_reports
+        if r.mutation_detection_rate is not None and r.mutation_detection_rate_available
+    ]
     avg_mutation_rate = (
-        round(sum(r.mutation_detection_rate for r in mutation_reports) / len(mutation_reports), 1)
-        if mutation_reports
+        round(sum(scored_rates) / len(scored_rates), 1)
+        if scored_rates
         else None
     )
 

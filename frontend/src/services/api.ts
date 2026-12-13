@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   DashboardSummary,
   MistakeRecord,
   MutantInput,
@@ -9,29 +10,11 @@ import type {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
 
-function getVisitorProfileId(): string {
-  const key = 'codedna_visitor_profile_id';
-  try {
-    let id = window.localStorage.getItem(key);
-    if (!id) {
-      const rand =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-          : Math.random().toString(36).slice(2, 14);
-      id = `vis_${rand}`;
-      window.localStorage.setItem(key, id);
-    }
-    return id;
-  } catch {
-    return 'default_demo';
-  }
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      'X-Profile-ID': getVisitorProfileId(),
       ...(init?.headers || {}),
     },
     ...init,
@@ -50,6 +33,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authMe: () => request<AuthUser>('/auth/me'),
+  authRegister: (payload: { email: string; display_name: string; password: string }) =>
+    request<AuthUser>('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  authLogin: (payload: { email: string; password: string }) =>
+    request<AuthUser>('/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  authLogout: () => request<{ authenticated: boolean; status: string }>('/auth/logout', { method: 'POST' }),
   getServicesStatus: () => request<ServicesStatus>('/services/status'),
   getDashboardSummary: () => request<DashboardSummary>('/dashboard/summary'),
   getProblems: () => request<ProblemSpec[]>('/problems'),
@@ -98,7 +87,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   exportUrl: (sessionId: string, format: 'json' | 'txt' | 'md') =>
-    `${API_BASE}/test-suites/${sessionId}/export?format=${format}&profile_id=${encodeURIComponent(getVisitorProfileId())}`,
+    `${API_BASE}/test-suites/${sessionId}/export?format=${format}`,
   getMistakes: () => request<MistakeRecord[]>('/mistakes'),
   updateMistake: (
     mistakeId: string,

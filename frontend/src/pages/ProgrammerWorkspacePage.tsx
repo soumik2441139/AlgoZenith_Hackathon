@@ -34,6 +34,7 @@ export function ProgrammerWorkspacePage() {
 
   const [selectedProblemId, setSelectedProblemId] = useState<string>('');
   const activeProblemRef = useRef<string>('');
+  const requestSeqRef = useRef<number>(0);
   useEffect(() => {
     activeProblemRef.current = selectedProblemId;
   }, [selectedProblemId]);
@@ -59,6 +60,7 @@ export function ProgrammerWorkspacePage() {
   }, [problems, selectedProblemId]);
 
   const handleSelectProblem = (id: string) => {
+    requestSeqRef.current += 1;
     setSelectedProblemId(id);
     const next = problems.find((p) => p.problem_id === id);
     if (next) {
@@ -71,8 +73,9 @@ export function ProgrammerWorkspacePage() {
   };
 
   const challengeMutation = useMutation({
-    mutationFn: () =>
-      api.createValidationSession({
+    mutationFn: async () => {
+      const seq = ++requestSeqRef.current;
+      const session = await api.createValidationSession({
         problem_id: selectedProblemId,
         source_code: sourceCode,
         test_count: testCount,
@@ -80,12 +83,14 @@ export function ProgrammerWorkspacePage() {
         ai_analysis_enabled: aiEnabled,
         mistake_prioritization_enabled: mistakePrio,
         minimization_enabled: minimizationEnabled,
-      }),
-    onSuccess: (session) => {
+      });
+      return { seq, session };
+    },
+    onSuccess: ({ seq, session }) => {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
-      if (session.problem_id !== activeProblemRef.current) {
+      if (seq !== requestSeqRef.current || session.problem_id !== activeProblemRef.current) {
         return;
       }
       setErrorMsg(null);
@@ -100,20 +105,23 @@ export function ProgrammerWorkspacePage() {
   });
 
   const revalidateMutation = useMutation({
-    mutationFn: (sessionId: string) =>
-      api.revalidateSession(sessionId, {
+    mutationFn: async (sessionId: string) => {
+      const seq = ++requestSeqRef.current;
+      const res = await api.revalidateSession(sessionId, {
         source_code: sourceCode,
         test_count: testCount,
         seed,
         ai_analysis_enabled: aiEnabled,
         mistake_prioritization_enabled: mistakePrio,
         minimization_enabled: minimizationEnabled,
-      }),
-    onSuccess: (res) => {
+      });
+      return { seq, res };
+    },
+    onSuccess: ({ seq, res }) => {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
-      if (res.new_session.problem_id !== activeProblemRef.current) {
+      if (seq !== requestSeqRef.current || res.new_session.problem_id !== activeProblemRef.current) {
         return;
       }
       setErrorMsg(null);

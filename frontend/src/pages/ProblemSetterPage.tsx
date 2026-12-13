@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -21,6 +21,11 @@ export function ProblemSetterPage() {
   });
 
   const [problemId, setProblemId] = useState('');
+  const activeProblemRef = useRef('');
+  const requestSeqRef = useRef(0);
+  useEffect(() => {
+    activeProblemRef.current = problemId;
+  }, [problemId]);
   const [mutants, setMutants] = useState<MutantInput[]>([]);
   const [testCount, setTestCount] = useState(25);
   const [seed, setSeed] = useState(42);
@@ -35,6 +40,7 @@ export function ProblemSetterPage() {
   }, [problems, problemId]);
 
   const handleSelectProblem = (id: string) => {
+    requestSeqRef.current += 1;
     setProblemId(id);
     const next = problems.find((p) => p.problem_id === id);
     setMutants(next?.extra_mutants || []);
@@ -43,19 +49,25 @@ export function ProblemSetterPage() {
   };
 
   const evaluateMutation = useMutation({
-    mutationFn: () =>
-      api.evaluateTestSuite({
+    mutationFn: async () => {
+      const seq = ++requestSeqRef.current;
+      const res = await api.evaluateTestSuite({
         problem_id: problemId,
         mutants,
         test_count: testCount,
         seed,
         ai_analysis_enabled: true,
-      }),
-    onSuccess: (res) => {
-      setErrorMsg(null);
-      setSession(res);
+      });
+      return { seq, res };
+    },
+    onSuccess: ({ seq, res }) => {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
+      if (seq !== requestSeqRef.current || res.problem_id !== activeProblemRef.current) {
+        return;
+      }
+      setErrorMsg(null);
+      setSession(res);
     },
     onError: (err: Error) => setErrorMsg(err.message),
   });
@@ -89,8 +101,9 @@ export function ProblemSetterPage() {
             Problem
             <select
               value={problemId}
+              disabled={evaluateMutation.isPending}
               onChange={(e) => handleSelectProblem(e.target.value)}
-              className="mt-1 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink"
+              className="mt-1 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink disabled:cursor-not-allowed disabled:opacity-60"
             >
               {problems.map((p) => (
                 <option key={p.problem_id} value={p.problem_id}>
@@ -221,12 +234,35 @@ export function ProblemSetterPage() {
             </div>
           </div>
 
+          {(report.complete === false || (report.inconclusive_mutants ?? 0) > 0 || report.mutation_detection_rate_available === false) && (
+            <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <strong>Incomplete / Inconclusive Evaluation:</strong>{' '}
+                {report.complete === false
+                  ? 'Validation engine did not finish all mutant evaluations within budget.'
+                  : 'Some or all mutants could not be conclusively evaluated.'}{' '}
+                Inconclusive mutants: {report.inconclusive_mutants ?? 0}.
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             {[
-              { label: 'Detection Rate', value: `${report.mutation_detection_rate}%`, tone: 'text-engine' },
+              {
+                label: 'Detection Rate',
+                value:
+                  report.mutation_detection_rate_available === false || report.mutation_detection_rate === null
+                    ? 'N/A'
+                    : `${report.mutation_detection_rate}%`,
+                tone:
+                  report.mutation_detection_rate_available === false || report.mutation_detection_rate === null
+                    ? 'text-warn'
+                    : 'text-engine',
+              },
               { label: 'Detected', value: report.detected_mutants, tone: 'text-pass' },
               { label: 'Surviving', value: report.surviving_mutants, tone: report.surviving_mutants > 0 ? 'text-fail' : 'text-ink' },
-              { label: 'Executable', value: report.executable_mutants, tone: 'text-ink' },
+              { label: 'Inconclusive', value: report.inconclusive_mutants ?? 0, tone: (report.inconclusive_mutants ?? 0) > 0 ? 'text-warn' : 'text-ink' },
               { label: 'Compile Invalid', value: report.compilation_invalid_mutants, tone: 'text-warn' },
             ].map((k) => (
               <Surface key={k.label} className="p-3">

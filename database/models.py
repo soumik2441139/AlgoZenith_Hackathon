@@ -37,6 +37,34 @@ class Profile(Base):
     mistakes = relationship("MistakeEntity", back_populates="profile")
 
 
+class UserAccount(Base):
+    __tablename__ = "user_accounts"
+
+    user_id = Column(String(64), primary_key=True)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    display_name = Column(String(120), nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, unique=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    __table_args__ = (
+        Index("ix_user_sessions_profile_expires", "profile_id", "expires_at"),
+    )
+
+    session_id = Column(String(64), primary_key=True)
+    token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    user_id = Column(String(64), ForeignKey("user_accounts.user_id"), nullable=True, index=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    is_anonymous = Column(Boolean, nullable=False, default=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class Problem(Base):
     __tablename__ = "problems"
 
@@ -83,6 +111,9 @@ class SubmissionRecord(Base):
 
 class ValidationSession(Base):
     __tablename__ = "validation_sessions"
+    __table_args__ = (
+        Index("ix_session_profile_started", "profile_id", "started_at"),
+    )
 
     session_id = Column(String(64), primary_key=True)
     submission_id = Column(String(64), ForeignKey("submissions.submission_id"), nullable=True, index=True)
@@ -150,6 +181,7 @@ class MistakeEntity(Base):
     __table_args__ = (
         UniqueConstraint("profile_id", "fingerprint", name="uq_profile_fingerprint"),
         Index("ix_mistake_profile_category", "profile_id", "category"),
+        Index("ix_mistake_profile_last_obs", "profile_id", "last_observed_at"),
     )
 
     mistake_id = Column(String(64), primary_key=True)
@@ -185,7 +217,10 @@ class MutationReportRecord(Base):
     compilation_invalid_mutants = Column(Integer, nullable=False, default=0)
     detected_mutants = Column(Integer, nullable=False, default=0)
     surviving_mutants = Column(Integer, nullable=False, default=0)
-    mutation_detection_rate = Column(Float, nullable=False, default=0.0)
+    inconclusive_mutants = Column(Integer, nullable=False, default=0)
+    complete = Column(Boolean, nullable=False, default=True)
+    mutation_detection_rate_available = Column(Boolean, nullable=False, default=True)
+    mutation_detection_rate = Column(Float, nullable=True)
     tests_generated = Column(Integer, nullable=False, default=0)
     tests_executed = Column(Integer, nullable=False, default=0)
     mutants = Column(JSON, nullable=False, default=list)

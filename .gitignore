@@ -1,26 +1,73 @@
-# Environment & secrets
+# Internal AI agents, local trackers & private developer workspace
+.agents/
+AGENTS.md
+PROJECT_TRACKER.md
+.internal/
+.claude/
+.cursor/
+.gemini/
+
+# Environment & secrets (preserve sanitized templates)
 .env
 .env.*
 !.env.example
 !.env.prod.example
+!ai-service/.env.example
 
-# Dependencies & builds
+# Private keys & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# Local databases & SQLite WAL/SHM journal files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Dependencies & virtual environments
 node_modules/
+.venv/
+venv/
+env/
+ENV/
+
+# Build & compiled artifacts
 .next/
 dist/
 build/
-.venv/
-venv/
+*.egg-info/
+*.whl
 __pycache__/
-*.pyc
-*.db
-*.sqlite3
+*.py[cod]
+*$py.class
+
+# Tests, coverage & Playwright artifacts
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
 e2e-screenshots/
 test-results/
 playwright-report/
+blob-report/
 
-# OS / Editor noise
+# IDE & OS local files
+.vscode/
+.idea/
+*.swp
+*.swo
 .DS_Store
 Thumbs.db
 *.log
