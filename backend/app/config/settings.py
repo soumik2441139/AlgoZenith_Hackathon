@@ -41,6 +41,7 @@ class Settings:
     rate_limit_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("RATE_LIMIT_ENABLED"), True))
     max_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_DAILY_VALIDATIONS", "200")))
     max_user_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_USER_DAILY_VALIDATIONS", "40")))
+    max_anon_ip_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_ANON_IP_DAILY_VALIDATIONS", "15")))
 
 
 settings = Settings()

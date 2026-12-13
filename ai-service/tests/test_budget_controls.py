@@ -48,6 +48,27 @@ class TestAIBudgetControls(unittest.TestCase):
         self.assertGreater(estimate_cost_usd(1000, 500), 0.0)
         self.assertEqual(estimate_cost_usd(0, 0), 0.0)
 
+    def test_budget_reservation_persists_across_restart_and_prevents_overrun(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "budget_state.json"
+            g1 = AIBudgetGuard(daily_request_limit=2, per_user_daily_limit=2, monthly_budget_usd=1.0, state_path=state_file)
+            ok1, _, cost1 = g1.reserve_live_call("u1")
+            ok2, _, _ = g1.reserve_live_call("u1")
+            self.assertTrue(ok1 and ok2)
+            self.assertGreater(cost1, 0.0)
+
+            # Simulate restart by instantiating fresh guard from persisted state file
+            g2 = AIBudgetGuard(daily_request_limit=2, per_user_daily_limit=2, monthly_budget_usd=1.0, state_path=state_file)
+            ok3, reason3, _ = g2.reserve_live_call("u1")
+            self.assertFalse(ok3)
+            self.assertEqual(reason3, "daily_global_quota_exhausted")
+            snap = g2.snapshot()
+            self.assertFalse(snap["provider_enforced"])
+            self.assertEqual(snap["daily_requests_used"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

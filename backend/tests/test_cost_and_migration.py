@@ -74,6 +74,24 @@ def test_daily_validation_quota_and_history_pagination(cost_test_env):
     assert page_1[0]["session_id"] != page_2[0]["session_id"]
 
 
+def test_persistent_quota_survives_restart_and_blocks_anonymous_cookie_churn(cost_test_env, monkeypatch):
+    monkeypatch.setattr(settings, "max_anon_ip_daily_validations", 2)
+    payload = {
+        "problem_id": "max-element-negative",
+        "source_code": "#include <iostream>\nint main(){return 0;}\n",
+        "test_count": 5,
+        "seed": 42,
+    }
+    # Three brand-new anonymous browser clients from the same IP cannot bypass daily anon IP cap
+    assert TestClient(app).post("/api/v1/validation/sessions", json=payload).status_code == 201
+    # Simulate process restart by resetting in-memory rate_limiter
+    rate_limiter.reset()
+    assert TestClient(app).post("/api/v1/validation/sessions", json=payload).status_code == 201
+    rate_limiter.reset()
+    # 3rd fresh anonymous session from same IP is STILL blocked (429) by DB-persisted quota!
+    assert TestClient(app).post("/api/v1/validation/sessions", json=payload).status_code == 429
+
+
 def test_sqlite_online_backup_and_idempotent_migration_rehearsal(cost_test_env, tmp_path: Path):
     source_db, TestSession = cost_test_env
     client = TestClient(app)

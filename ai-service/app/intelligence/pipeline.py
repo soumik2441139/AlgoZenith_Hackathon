@@ -431,11 +431,12 @@ class IntelligencePipeline:
             warnings.append("External AI provider credentials are not configured; using deterministic fallback.")
             status = ResponseStatus.FALLBACK_USED
 
+        reserved_usd = 0.0
         if should_call_ai and self._provider is not None:
             is_live_provider = self._provider.provider_name != "mock"
             user_scope = req.candidate.submission_id or req.request_id
             if is_live_provider:
-                allowed_budget, budget_reason = self._budget.allow_live_call(user_scope)
+                allowed_budget, budget_reason, reserved_usd = self._budget.reserve_live_call(user_scope)
                 if not allowed_budget:
                     warnings.append(
                         f"AI cost control active ({budget_reason}); returning deterministic rule-based intelligence."
@@ -464,8 +465,8 @@ class IntelligencePipeline:
                 token_usage = ai_res.token_usage
                 if ai_res.provider != "mock":
                     usage = token_usage or {}
-                    self._budget.record_usage(
-                        user_scope=req.candidate.submission_id or req.request_id,
+                    self._budget.reconcile_usage(
+                        reserved_usd=reserved_usd,
                         prompt_tokens=int(usage.get("prompt_tokens", 500)),
                         completion_tokens=int(usage.get("completion_tokens", 300)),
                     )

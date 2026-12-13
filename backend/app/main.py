@@ -28,7 +28,9 @@ from backend.app.auth.security import (
     ensure_profile,
     hash_password,
     rate_limiter,
+    reserve_persistent_quota,
     resolve_actor,
+    resolve_client_ip,
     set_session_cookie,
     verify_csrf_origin,
     verify_password,
@@ -484,8 +486,15 @@ async def create_validation_session(
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."})
 
     actor = resolve_actor(request, response, db)
-    rate_limiter.check(request, bucket="daily_global_validation", limit=settings.max_daily_validations, window_seconds=86400, key_override="global")
-    rate_limiter.check(request, bucket="daily_user_validation", limit=settings.max_user_daily_validations, window_seconds=86400, key_override=actor.profile_id)
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
     if req.parent_submission_id:
         parent_sub = db.get(SubmissionRecord, req.parent_submission_id)
         if not parent_sub or parent_sub.profile_id != actor.profile_id or parent_sub.problem_id != problem.problem_id:
@@ -601,8 +610,15 @@ async def evaluate_test_suite(
             raise HTTPException(status_code=413, detail={"code": "SOURCE_TOO_LARGE", "message": f"Mutant '{m.name}' exceeds size limit."})
 
     actor = resolve_actor(request, response, db)
-    rate_limiter.check(request, bucket="daily_global_validation", limit=settings.max_daily_validations, window_seconds=86400, key_override="global")
-    rate_limiter.check(request, bucket="daily_user_validation", limit=settings.max_user_daily_validations, window_seconds=86400, key_override=actor.profile_id)
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
     ai_adapter, validation_adapter = _get_adapters()
     try:
         session = await run_problem_setter_evaluation(

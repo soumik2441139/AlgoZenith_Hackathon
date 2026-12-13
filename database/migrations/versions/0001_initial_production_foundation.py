@@ -10,7 +10,7 @@ from __future__ import annotations
 from alembic import op
 from database.models import Base
 
-revision = "0001_initial_production_foundation"
+revision = "0001_initial_foundation"
 down_revision = None
 branch_labels = None
 depends_on = None
