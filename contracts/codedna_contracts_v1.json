@@ -91,11 +91,11 @@
     },
     "ValidationReport": {
       "required": ["schema_version", "verdict", "tests_executed", "tests_passed", "tests_failed", "tests_inconclusive", "results", "data_source", "is_simulated"],
-      "optional": ["duration_ms", "strategies_used", "seed", "runtime_info", "diagnostics", "error"]
+      "optional": ["duration_ms", "strategies_used", "seed", "runtime_info", "diagnostics", "error", "tests_requested", "tests_generated", "first_failure_ms"]
     },
     "MutationReport": {
       "required": ["schema_version", "total_mutants", "executable_mutants", "compilation_invalid_mutants", "detected_mutants", "surviving_mutants", "mutation_detection_rate", "tests_generated", "tests_executed", "mutants", "matrix", "data_source", "is_simulated"],
-      "optional": ["duration_ms", "diagnostics"]
+      "optional": ["duration_ms", "diagnostics", "error", "complete", "inconclusive_mutants", "mutation_detection_rate_available", "tests_requested"]
     },
     "AIAnalysis": {
       "required": ["schema_version", "suspected_weaknesses", "recommended_strategies", "verification_status", "data_source", "is_simulated"],

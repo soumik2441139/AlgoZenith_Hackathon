@@ -91,13 +91,20 @@ def test_product_honors_minimization_flag_and_fails_closed():
         report = client.post("/api/v1/validate", json=payload).json()
         assert report["verdict"] == "infrastructure_failure"
         assert report["results"] == [] and report["tests_executed"] == 0
+        assert report["tests_generated"] == payload["test_count"]
         assert report["error"]["service"] == "validation-engine"
         assert report["data_source"] == "real" and not report["is_simulated"]
         response = client.post("/api/v1/evaluate-suite", json={
             **product_request(), "mutants": [{"mutant_id": "mutant", "name": "test",
                                               "source_code": "CANDIDATE"}],
         })
-        assert response.status_code == 503
+        assert response.status_code == 200, response.text
+        unavailable = response.json()
+        assert unavailable["complete"] is False
+        assert unavailable["error"]["code"] == "SANDBOX_FAILURE"
+        assert unavailable["tests_executed"] == 0
+        assert unavailable["mutation_detection_rate"] is None
+        assert unavailable["mutants"][0]["compile_status"] == "not_attempted"
 
 
 def test_product_mutation_matrix_and_non_executable_mutants():
@@ -116,15 +123,20 @@ def test_product_mutation_matrix_and_non_executable_mutants():
     assert any(row["cells"]["wrong"] == "detected" for row in body["matrix"])
 
 
-def test_partial_mutation_does_not_look_completed_to_product():
+def test_partial_mutation_preserves_evidence_and_error_for_product():
     payload = {**product_request(), "mutants": [
         {"mutant_id": "wrong", "name": "Wrong", "source_code": "CANDIDATE"},
         {"mutant_id": "pending", "name": "Pending", "source_code": "UNAVAILABLE"},
     ]}
     with TestClient(create_app(SimulatedProductRunner())) as client:
         response = client.post("/api/v1/evaluate-suite", json=payload)
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "SANDBOX_FAILURE"
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["complete"] is False
+    assert body["error"]["code"] == "SANDBOX_FAILURE"
+    assert body["inconclusive_mutants"] > 0
+    assert len(body["mutants"]) == 2
+    assert body["matrix"]
 
 
 def test_product_schema_rejects_non_declarative_schema():
@@ -134,6 +146,36 @@ def test_product_schema_rejects_non_declarative_schema():
         response = client.post("/api/v1/validate", json=payload)
     assert response.status_code == 422
     assert response.json()["error"]["service"] == "validation-engine"
+
+
+def test_mutation_budget_exhaustion_returns_partial_reference_evidence(monkeypatch):
+    import app.engine as engine_module
+    clock = [0.0]
+    monkeypatch.setattr(engine_module, "monotonic", lambda: clock[0])
+
+    class SlowRunner(SimulatedProductRunner):
+        def compile(self, source, timeout):
+            clock[0] += 1
+            return super().compile(source, timeout)
+
+        def run(self, artifact, stdin, timeout):
+            clock[0] += 1
+            return super().run(artifact, stdin, timeout)
+
+    monkeypatch.setenv("CODEDNA_PRODUCT_WALL_SECONDS", "12")
+    payload = {**product_request(), "test_count": 12, "mutants": [
+        {"mutant_id": "pending", "name": "Pending", "source_code": "CANDIDATE"},
+    ]}
+    with TestClient(create_app(SlowRunner())) as client:
+        response = client.post("/api/v1/evaluate-suite", json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["complete"] is False
+    assert body["error"]["code"] == "BUDGET_EXHAUSTED"
+    assert body["tests_generated"] == 12
+    assert 0 < body["tests_executed"] < 12
+    assert body["mutants"][0]["compile_status"] == "not_attempted"
+    assert body["matrix"] and body["mutation_detection_rate"] is None
 
 
 def test_product_rejects_unsupported_strategy_parameters():

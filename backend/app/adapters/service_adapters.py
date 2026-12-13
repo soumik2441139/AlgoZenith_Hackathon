@@ -240,6 +240,13 @@ class ValidationEngineAdapter:
                 resp.raise_for_status()
                 return MutationReport.model_validate(resp.json())
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError):
+                try:
+                    engine_error = StructuredError.model_validate(exc.response.json()["error"])
+                except (ValueError, KeyError, TypeError):
+                    pass
+                else:
+                    raise ServiceUnavailableError(engine_error) from exc
             raise ServiceUnavailableError(
                 StructuredError(
                     code="VALIDATION_ENGINE_UNAVAILABLE",

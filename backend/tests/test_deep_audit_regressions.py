@@ -267,8 +267,42 @@ def test_inconclusive_mutant_summary_schema_accepted():
         assert m.compile_status == cs
 
 
-def test_partial_programmer_workflow_with_partially_completed_verdict_and_zero_failures(audit_env):
-    """Partial programmer workflow with Verdict.partially_completed and 0 failures must NOT be marked completed."""
+def test_partial_mutation_error_survives_backend_persistence(audit_env):
+    from backend.app.orchestration.workflow import run_problem_setter_evaluation
+    from backend.app.adapters.service_adapters import AIServiceAdapter
+    from backend.app.schemas.contracts import MutationReport, TestSuiteEvaluateRequest
+
+    class PartialAdapter:
+        async def evaluate_test_suite(self, **kwargs):
+            return MutationReport.model_validate({
+                "total_mutants": 1, "executable_mutants": 0, "compilation_invalid_mutants": 0,
+                "detected_mutants": 0, "surviving_mutants": 0, "inconclusive_mutants": 1,
+                "complete": False, "mutation_detection_rate_available": False,
+                "mutation_detection_rate": None, "tests_requested": 12,
+                "tests_generated": 12, "tests_executed": 8, "mutants": [], "matrix": [],
+                "is_simulated": False, "data_source": "real",
+                "error": {"code": "BUDGET_EXHAUSTED", "message": "Wall-time budget ended.",
+                    "service": "validation-engine", "retryable": False},
+            })
+
+    _, _, session_factory = audit_env
+    with session_factory() as db:
+        problem = db.get(Problem, "binary-search-boundary")
+        req = TestSuiteEvaluateRequest(problem_id=problem.problem_id, mutants=[{
+            "mutant_id": "m", "name": "M", "source_code": "int main(){}",
+        }], test_count=12, ai_analysis_enabled=False)
+        session = asyncio.run(run_problem_setter_evaluation(
+            db, problem, req, AIServiceAdapter(settings), PartialAdapter(), profile_id=DEFAULT_PROFILE_ID))
+        assert session.workflow_status == "partially_completed"
+        assert session.verdict == "inconclusive"
+        assert session.error["code"] == "BUDGET_EXHAUSTED"
+        assert session.summary_metrics["tests_generated"] == 12
+        assert session.summary_metrics["tests_executed"] == 8
+
+
+@pytest.mark.parametrize("partial_verdict", [Verdict.partially_completed, Verdict.verified_failure_found])
+def test_partial_programmer_workflow_with_partially_completed_verdict_and_zero_failures(audit_env, partial_verdict):
+    """A budget-limited workflow stays partial even when an executed case verified a failure."""
     _, _, TestSession = audit_env
     db = TestSession()
     try:
@@ -278,18 +312,20 @@ def test_partial_programmer_workflow_with_partially_completed_verdict_and_zero_f
 
             async def validate_solution(self, **kwargs):
                 return ValidationReport(
-                    verdict=Verdict.partially_completed,
+                    verdict=partial_verdict,
                     tests_requested=20,
                     tests_generated=12,
                     tests_executed=5,
-                    tests_passed=5,
-                    tests_failed=0,
+                    tests_passed=4 if partial_verdict == Verdict.verified_failure_found else 5,
+                    tests_failed=1 if partial_verdict == Verdict.verified_failure_found else 0,
                     tests_inconclusive=0,
                     duration_ms=95,
                     results=[],
                     verification_status=VerificationStatus.verified_execution,
                     data_source="validation-engine",
                     is_simulated=False,
+                    error={"code": "BUDGET_EXHAUSTED", "message": "Workflow budget ended.",
+                           "service": "validation-engine", "retryable": False},
                 )
 
         from backend.app.adapters.service_adapters import AIServiceAdapter

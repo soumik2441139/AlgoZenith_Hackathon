@@ -289,6 +289,7 @@ class MutationReport(BaseModel):
     matrix: list[MatrixRow]
     duration_ms: float | None = None
     diagnostics: str | None = None
+    error: StructuredError | None = None
     data_source: str = "mock"
     is_simulated: bool = True
 

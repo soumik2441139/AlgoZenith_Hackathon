@@ -64,6 +64,9 @@ def main() -> int:
         # 2. Start real Validation Engine (real Docker C++17 sandbox)
         ve_env = {
             **env_base,
+            # Match the existing production worker configuration. The 12-second
+            # development default exhausts reference execution before mutation.
+            "CODEDNA_PRODUCT_WALL_SECONDS": "120",
             "CODEDNA_SANDBOX_IMAGE": sandbox_image,
             "CODEDNA_PRODUCT_ROOT": str(REPO_ROOT),
             "CODEDNA_SHARED_FIXTURES": str(REPO_ROOT / "fixtures" / "problems.json"),
@@ -84,6 +87,7 @@ def main() -> int:
             "USE_MOCK_VALIDATION": "false",
             "AI_SERVICE_URL": "http://127.0.0.1:18001",
             "VALIDATION_ENGINE_URL": "http://127.0.0.1:18002",
+            "SERVICE_TIMEOUT_SECONDS": "150",
             "COOKIE_SECURE": "false",
             "RATE_LIMIT_ENABLED": "false",
             "PYTHONPATH": str(REPO_ROOT),
@@ -101,7 +105,7 @@ def main() -> int:
             _wait_ready("http://127.0.0.1:18002/health")
             _wait_ready("http://127.0.0.1:18000/api/v1/capabilities")
 
-            with httpx.Client(base_url="http://127.0.0.1:18000", timeout=90.0) as client:
+            with httpx.Client(base_url="http://127.0.0.1:18000", timeout=180.0) as client:
                 # Verify real service connectivity & sandbox readiness
                 st = client.get("/api/v1/services/status").json()
                 assert st["ai_service"]["status"] == "ok", st
@@ -155,6 +159,8 @@ def main() -> int:
                 ps_body = r_ps.json()
                 mrep = ps_body["mutation_report"]
                 assert mrep["is_simulated"] is False, mrep
+                assert mrep["complete"] is True, mrep
+                assert mrep["inconclusive_mutants"] == 0, mrep
                 assert mrep["detected_mutants"] == 2, f"Expected both mutants killed (incl. fixed m_miss_last): {mrep}"
                 assert mrep["surviving_mutants"] == 0, mrep
 
@@ -228,6 +234,7 @@ def main() -> int:
                     p.wait(timeout=5)
                 except Exception:
                     p.kill()
+                    p.wait(timeout=5)
 
 
 if __name__ == "__main__":

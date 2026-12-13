@@ -357,7 +357,7 @@ def product_validation_report(report: ValidationReport, request: ProductValidati
     return ProductValidationReport(
         verdict=verdict,
         tests_requested=request.test_count,
-        tests_generated=len(report.cases),
+        tests_generated=report.planned_cases,
         tests_executed=len(results),
         tests_passed=passed,
         tests_failed=len(results) - passed - inconclusive, tests_inconclusive=inconclusive, results=results,

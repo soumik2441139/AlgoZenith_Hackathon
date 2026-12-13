@@ -152,6 +152,15 @@ export interface MatrixRow {
   cells: Record<string, 'detected' | 'no_failure' | 'inconclusive' | 'not_executed'>;
 }
 
+export interface StructuredError {
+  code: string;
+  message: string;
+  service: string;
+  retryable?: boolean;
+  details?: Record<string, unknown>;
+  timestamp?: string;
+}
+
 export interface MutationReport {
   schema_version: string;
   total_mutants: number;
@@ -168,6 +177,7 @@ export interface MutationReport {
   mutants: MutantSummary[];
   matrix: MatrixRow[];
   diagnostics?: string | null;
+  error?: StructuredError | null;
   is_simulated: boolean;
   data_source: string;
 }
