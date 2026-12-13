@@ -186,6 +186,7 @@ def test_4_14_backend_restart_preserves_queued_and_completed_results(payg_env):
         headers={"X-Worker-Token": "test-worker-secret-token"},
         json={
             "worker_id": "vm-restarted",
+            "lease_token": claim.json()["job"]["lease_token"],
             "status": "completed",
             "result_summary": {"verdict": "verified_failure_found", "tests_executed": 10},
             "elapsed_seconds": 18,

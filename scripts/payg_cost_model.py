@@ -27,10 +27,17 @@ from scripts.cost_estimator import GST_RATE, PLANNED_CEILING_INR, PRICES_INR, TO
 VM_BOOT_SECONDS = 50.0          # Azure VM boot + Docker + sandbox_ready check
 EXEC_SECONDS_PER_SUB = 25.0     # Compile + differential validation + reduction average
 SUBS_PER_USER_SESSION = 4.0     # Typical user submits ~4 times per active session
-ACA_FREE_VCPU_SEC = 180_000.0   # Shared across backend + ai-service per month
+ACA_FREE_VCPU_SEC = 180_000.0   # Shared across backend + ai-service + watchdog job per month
 ACA_FREE_GIB_SEC = 360_000.0
 ACA_OVERAGE_VCPU_INR = 0.0020   # Approximate INR per vCPU-second above free grant
 ACA_OVERAGE_GIB_INR = 0.0003    # Verified INR per GiB-second (prices.azure.com)
+# Newly required controller / storage / networking line items (Central India, INR ex-GST)
+WATCHDOG_RUNS_PER_MONTH = 8640  # */5 * * * * (12 runs/hr * 24 * 30)
+WATCHDOG_VCPU_SEC_MO = WATCHDOG_RUNS_PER_MONTH * 2.0 * 0.25   # 4,320 vCPU-s/mo
+WATCHDOG_GIB_SEC_MO = WATCHDOG_RUNS_PER_MONTH * 2.0 * 0.50    # 8,640 GiB-s/mo
+AZURE_FILES_STATE_MO_INR = 12.00   # Standard_LRS 2x 1 GiB Azure Files shares (ai-budget + watchdog-state)
+NAT_GATEWAY_MO_INR = 3285.00       # Azure NAT Gateway (730h * ~₹4.50/hr) if new VNet disables default outbound
+EPHEMERAL_PIP_HR_INR = 0.4645      # Standard PIP billed ONLY while worker VM is running if ephemeral attach used
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,7 @@ class WorkloadEstimate:
     worker_sku: str
     worker_compute_ex_gst_inr: float
     worker_disk_ex_gst_inr: float
+    state_storage_ex_gst_inr: float
     aca_overage_ex_gst_inr: float
     db_post_promo_pg_ex_gst_inr: float
     db_post_promo_azsql_ex_gst_inr: float
@@ -49,6 +57,8 @@ class WorkloadEstimate:
     student_12m_incl_gst_inr: float
     post_promo_pg_incl_gst_inr: float
     post_promo_azsql_incl_gst_inr: float
+    post_promo_azsql_with_ephemeral_pip_incl_gst_inr: float
+    post_promo_azsql_with_nat_gw_incl_gst_inr: float
     meets_450_student_12m: bool
     meets_450_post_promo_azsql: bool
     meets_500_post_promo_azsql: bool
@@ -66,11 +76,10 @@ def estimate_billable_vm_hours(monthly_submissions: int, idle_window_minutes: in
 
 
 def _aca_overage_ex_gst(monthly_submissions: int) -> float:
-    """Estimate ACA overage beyond shared free grant (180k vCPU-s, 360k GiB-s) for backend+AI (0.5 vCPU, 1 GiB combined)."""
-    # Assume each submission + UI browsing keeps backend+AI warm for ~180s combined
+    """Estimate ACA overage beyond shared free grant (180k vCPU-s, 360k GiB-s) for backend + AI + 5-min watchdog job."""
     active_sec = monthly_submissions * 180.0
-    vcpu_sec = active_sec * 0.5
-    gib_sec = active_sec * 1.0
+    vcpu_sec = active_sec * 0.5 + WATCHDOG_VCPU_SEC_MO
+    gib_sec = active_sec * 1.0 + WATCHDOG_GIB_SEC_MO
     over_vcpu = max(0.0, vcpu_sec - ACA_FREE_VCPU_SEC) * ACA_OVERAGE_VCPU_INR
     over_gib = max(0.0, gib_sec - ACA_FREE_GIB_SEC) * ACA_OVERAGE_GIB_INR
     return round(over_vcpu + over_gib, 2)
@@ -84,6 +93,7 @@ def build_workload_scenarios(
     vm_rate = PRICES_INR["vm_b2ats_v2_hr"] if worker_sku == "Standard_B2ats_v2" else PRICES_INR["vm_b1ms_hr"]
     disk_mo = round(PRICES_INR["disk_s4_32gb_mo"], 2)
     pg_mo = round(PRICES_INR["pg_b1ms_hr"] * 730 + PRICES_INR["pg_32gb_storage_mo"], 2)
+    state_mo = AZURE_FILES_STATE_MO_INR
 
     scenarios = [
         ("Idle", 0, 0.0),
@@ -98,11 +108,13 @@ def build_workload_scenarios(
         comp_post = round(hrs * vm_rate, 2)
         comp_12m = 0.0 if (worker_sku == "Standard_B2ats_v2" and hrs <= 750.0) else comp_post
         aca_over = _aca_overage_ex_gst(subs)
+        ephemeral_pip_ex = round(hrs * EPHEMERAL_PIP_HR_INR, 2)
 
-        # No custom domain required for SWA (*.azurestaticapps.net) + ACA (*.azurecontainerapps.io) + pull-based worker!
-        s12m_inc = round((comp_12m + disk_mo + aca_over + ai_inr) * (1.0 + GST_RATE), 2)
-        pg_inc = round((comp_post + disk_mo + aca_over + pg_mo + ai_inr) * (1.0 + GST_RATE), 2)
-        azsql_inc = round((comp_post + disk_mo + aca_over + ai_inr) * (1.0 + GST_RATE), 2)
+        s12m_inc = round((comp_12m + disk_mo + state_mo + aca_over + ai_inr) * (1.0 + GST_RATE), 2)
+        pg_inc = round((comp_post + disk_mo + state_mo + aca_over + pg_mo + ai_inr) * (1.0 + GST_RATE), 2)
+        azsql_inc = round((comp_post + disk_mo + state_mo + aca_over + ai_inr) * (1.0 + GST_RATE), 2)
+        azsql_epip_inc = round((comp_post + disk_mo + state_mo + aca_over + ai_inr + ephemeral_pip_ex) * (1.0 + GST_RATE), 2)
+        azsql_nat_inc = round((comp_post + disk_mo + state_mo + aca_over + ai_inr + NAT_GATEWAY_MO_INR) * (1.0 + GST_RATE), 2)
 
         results.append(
             WorkloadEstimate(
@@ -113,6 +125,7 @@ def build_workload_scenarios(
                 worker_sku=worker_sku,
                 worker_compute_ex_gst_inr=comp_post,
                 worker_disk_ex_gst_inr=disk_mo,
+                state_storage_ex_gst_inr=state_mo,
                 aca_overage_ex_gst_inr=aca_over,
                 db_post_promo_pg_ex_gst_inr=pg_mo,
                 db_post_promo_azsql_ex_gst_inr=0.0,
@@ -120,6 +133,8 @@ def build_workload_scenarios(
                 student_12m_incl_gst_inr=s12m_inc,
                 post_promo_pg_incl_gst_inr=pg_inc,
                 post_promo_azsql_incl_gst_inr=azsql_inc,
+                post_promo_azsql_with_ephemeral_pip_incl_gst_inr=azsql_epip_inc,
+                post_promo_azsql_with_nat_gw_incl_gst_inr=azsql_nat_inc,
                 meets_450_student_12m=s12m_inc <= PLANNED_CEILING_INR,
                 meets_450_post_promo_azsql=azsql_inc <= PLANNED_CEILING_INR,
                 meets_500_post_promo_azsql=azsql_inc <= TOTAL_CEILING_INR,
@@ -131,10 +146,11 @@ def build_workload_scenarios(
 def build_runtime_tier_table() -> list[dict[str, float | int | bool]]:
     disk_mo = round(PRICES_INR["disk_s4_32gb_mo"], 2)
     ai_mo = PRICES_INR["ai_api_cap_mo"]
+    state_mo = AZURE_FILES_STATE_MO_INR
     rows = []
     for hrs in (10, 30, 55, 70, 100):
-        b2ats_post = round((hrs * PRICES_INR["vm_b2ats_v2_hr"] + disk_mo + ai_mo) * (1.0 + GST_RATE), 2)
-        b1ms_post = round((hrs * PRICES_INR["vm_b1ms_hr"] + disk_mo + ai_mo) * (1.0 + GST_RATE), 2)
+        b2ats_post = round((hrs * PRICES_INR["vm_b2ats_v2_hr"] + disk_mo + state_mo + ai_mo) * (1.0 + GST_RATE), 2)
+        b1ms_post = round((hrs * PRICES_INR["vm_b1ms_hr"] + disk_mo + state_mo + ai_mo) * (1.0 + GST_RATE), 2)
         rows.append(
             {
                 "worker_hours_mo": hrs,

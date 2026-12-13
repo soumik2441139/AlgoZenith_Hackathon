@@ -15,7 +15,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, ASYNC_JOBS_ENABLED, pollAsyncJobUntilDone } from '../services/api';
 import type { ProblemSpec, ValidationSession } from '../types/contracts';
 import {
   formatCategory,
@@ -49,6 +49,7 @@ export function ProgrammerWorkspacePage() {
   const [revealedHintLevel, setRevealedHintLevel] = useState<number>(0);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [asyncStatus, setAsyncStatus] = useState<string | null>(null);
 
   const problem: ProblemSpec | undefined = problems.find((p) => p.problem_id === selectedProblemId);
 
@@ -75,7 +76,7 @@ export function ProgrammerWorkspacePage() {
   const challengeMutation = useMutation({
     mutationFn: async () => {
       const seq = ++requestSeqRef.current;
-      const session = await api.createValidationSession({
+      const payload = {
         problem_id: selectedProblemId,
         source_code: sourceCode,
         test_count: testCount,
@@ -83,10 +84,27 @@ export function ProgrammerWorkspacePage() {
         ai_analysis_enabled: aiEnabled,
         mistake_prioritization_enabled: mistakePrio,
         minimization_enabled: minimizationEnabled,
-      });
+      };
+      if (ASYNC_JOBS_ENABLED) {
+        setAsyncStatus('Queuing validation job...');
+        const idemKey =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `req_${Date.now()}`;
+        const job = await api.submitAsyncValidationJob(payload, idemKey);
+        const session = await pollAsyncJobUntilDone(job.job_id, (j) => {
+          if (seq !== requestSeqRef.current) return;
+          if (j.status === 'starting_worker') setAsyncStatus('Starting on-demand C++17 validation worker...');
+          else if (j.status === 'running') setAsyncStatus('Running adversarial tests in isolated sandbox...');
+          else if (j.status === 'queued') setAsyncStatus('Queued for validation worker...');
+        });
+        return { seq, session };
+      }
+      const session = await api.createValidationSession(payload);
       return { seq, session };
     },
     onSuccess: ({ seq, session }) => {
+      setAsyncStatus(null);
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
@@ -100,6 +118,7 @@ export function ProgrammerWorkspacePage() {
       setSelectedTestId(firstFail?.test_id || session.results?.[0]?.test_id || null);
     },
     onError: (err: Error) => {
+      setAsyncStatus(null);
       setErrorMsg(err.message);
     },
   });
@@ -384,6 +403,13 @@ export function ProgrammerWorkspacePage() {
                 </button>
               </div>
             </div>
+
+            {asyncStatus && (
+              <div className="mt-3 flex items-center gap-2 rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink-muted">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                <span>{asyncStatus}</span>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="mt-3 flex items-center gap-2 rounded-md border border-fail/40 bg-fail/10 px-3 py-2 text-xs text-fail">

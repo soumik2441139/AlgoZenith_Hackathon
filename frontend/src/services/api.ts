@@ -1,4 +1,5 @@
 import type {
+  AsyncJobStatus,
   AuthUser,
   DashboardSummary,
   MistakeRecord,
@@ -9,6 +10,7 @@ import type {
 } from '../types/contracts';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+export const ASYNC_JOBS_ENABLED = import.meta.env.VITE_ASYNC_JOBS === 'true';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -99,4 +101,70 @@ export const api = {
     }),
   getHistory: (mode?: string) =>
     request<ValidationSession[]>(mode ? `/history?mode=${encodeURIComponent(mode)}` : '/history'),
+
+  // Event-driven PAYG async job queue endpoints
+  submitAsyncValidationJob: (
+    payload: {
+      problem_id: string;
+      source_code: string;
+      test_count: number;
+      seed: number;
+      selected_strategies?: string[];
+      ai_analysis_enabled: boolean;
+      mistake_prioritization_enabled: boolean;
+      minimization_enabled: boolean;
+      label?: string;
+    },
+    idempotencyKey?: string
+  ) =>
+    request<AsyncJobStatus>('/jobs/validation', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(payload),
+    }),
+  submitAsyncTestSuiteJob: (
+    payload: {
+      problem_id: string;
+      mutants: MutantInput[];
+      test_count: number;
+      seed: number;
+      ai_analysis_enabled: boolean;
+    },
+    idempotencyKey?: string
+  ) =>
+    request<AsyncJobStatus>('/jobs/test-suites', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(payload),
+    }),
+  getAsyncJob: (jobId: string) => request<AsyncJobStatus>(`/jobs/${jobId}`),
+  cancelAsyncJob: (jobId: string) =>
+    request<AsyncJobStatus>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
 };
+
+export async function pollAsyncJobUntilDone(
+  jobId: string,
+  onStatus?: (job: AsyncJobStatus) => void,
+  pollIntervalMs = 2000,
+  timeoutMs = 240000
+): Promise<ValidationSession> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const job = await api.getAsyncJob(jobId);
+    onStatus?.(job);
+    if (job.status === 'completed' || job.status === 'partially_completed') {
+      if (job.session) {
+        return job.session;
+      }
+      if (job.session_id) {
+        return api.getValidationSession(job.session_id);
+      }
+      throw new Error('Validation job finished without an attached session.');
+    }
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      throw new Error(job.error?.message || `Validation job ${job.status}.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+  throw new Error('Timed out waiting for on-demand validation worker.');
+}

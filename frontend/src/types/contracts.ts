@@ -297,3 +297,24 @@ export interface DashboardSummary {
     is_simulated: boolean;
   }>;
 }
+
+export interface AsyncJobStatus {
+  job_id: string;
+  idempotency_key?: string | null;
+  profile_id: string;
+  problem_id: string;
+  mode: 'programmer' | 'problem_setter';
+  status: 'queued' | 'starting_worker' | 'running' | 'completed' | 'partially_completed' | 'failed' | 'cancelled';
+  session_id?: string | null;
+  worker_id?: string | null;
+  attempts: number;
+  max_attempts: number;
+  deadline_seconds: number;
+  result_summary?: Record<string, unknown> | null;
+  error?: { code?: string; message?: string; retryable?: boolean } | null;
+  session?: ValidationSession | null;
+  created_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  updated_at?: string | null;
+}
