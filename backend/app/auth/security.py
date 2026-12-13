@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 import time
 import uuid
@@ -269,8 +270,13 @@ class SlidingWindowRateLimiter:
         if not settings.rate_limit_enabled:
             return
         peer = request.client.host if request.client else "unknown"
-        # Trust X-Real-IP only when received from loopback or private reverse-proxy subnets
-        is_trusted_proxy = peer in {"127.0.0.1", "::1"} or peer.startswith(("10.", "172.", "192.168."))
+        # Trust X-Real-IP only when received from genuine loopback or RFC1918/private reverse proxies
+        is_trusted_proxy = False
+        try:
+            ip_obj = ipaddress.ip_address(peer)
+            is_trusted_proxy = ip_obj.is_loopback or ip_obj.is_private
+        except ValueError:
+            is_trusted_proxy = False
         real_ip = (request.headers.get("x-real-ip") or "").strip() if is_trusted_proxy else ""
         client_ip = real_ip or peer
 

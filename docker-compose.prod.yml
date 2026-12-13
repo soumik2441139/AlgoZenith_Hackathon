@@ -1,18 +1,23 @@
-# CodeDNA Production Docker Compose — Application Azure Linux VM
+# CodeDNA Production Release Docker Compose — Application Azure Linux VM
+#
+# Consumes ONLY pre-built, CI-verified immutable GHCR images (no build: blocks).
+# For local source builds, layer docker-compose.build.yml:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up --build
 #
 # Architecture:
-#   - App VM (this file): frontend (Nginx) + backend (FastAPI/SQLite) + ai-service (FastAPI)
-#   - Separate Private Worker VM: validation-engine host Python service + local Docker Engine
-#     running isolated C++17 containers (validation-engine/Dockerfile builds the sandbox image,
-#     NOT an API container; never mount /var/run/docker.sock into App VM containers).
+#   - App VM (this file): frontend (Nginx) + backend (FastAPI/SQLite WAL) + ai-service (FastAPI)
+#   - Execution Worker: host-side Python validation-engine service + local Docker Engine
+#     launching isolated codedna-sandbox containers (never mount /var/run/docker.sock here).
 #
-# Defaults strictly disable mocks (USE_MOCK_AI=false, USE_MOCK_VALIDATION=false).
+# Required env vars for release deployment:
+#   CODEDNA_REGISTRY_OWNER (lowercase GitHub owner, e.g. soumik2441139)
+#   CODEDNA_IMAGE_TAG      (immutable commit tag, e.g. sha-a9d96f512345)
+# Optional digest overrides (preferred for immutable production rollouts):
+#   CODEDNA_FRONTEND_IMAGE, CODEDNA_BACKEND_IMAGE, CODEDNA_AI_IMAGE
 
 services:
   ai-service:
-    build:
-      context: ./ai-service
-      dockerfile: Dockerfile
+    image: ${CODEDNA_AI_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-ai-service:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-ai-service
     restart: unless-stopped
     environment:
@@ -33,9 +38,7 @@ services:
       - codedna-net
 
   backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+    image: ${CODEDNA_BACKEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-backend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-backend
     restart: unless-stopped
     depends_on:
@@ -50,6 +53,8 @@ services:
       SERVICE_TIMEOUT_SECONDS: ${SERVICE_TIMEOUT_SECONDS:-150}
       MAX_SOURCE_BYTES: ${MAX_SOURCE_BYTES:-65536}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ALLOW_ANONYMOUS_DEMO: ${ALLOW_ANONYMOUS_DEMO:-true}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://your-codedna-domain.example}
     volumes:
       - codedna_sqlite_data:/data
@@ -59,11 +64,7 @@ services:
       - codedna-net
 
   frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+    image: ${CODEDNA_FRONTEND_IMAGE:-ghcr.io/${CODEDNA_REGISTRY_OWNER:?Set CODEDNA_REGISTRY_OWNER}/codedna-frontend:${CODEDNA_IMAGE_TAG:?Set CODEDNA_IMAGE_TAG}}
     container_name: codedna-frontend
     restart: unless-stopped
     depends_on:

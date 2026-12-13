@@ -99,7 +99,15 @@ export function Layout({ children }: { children: ReactNode }) {
     try {
       await api.authLogout();
     } finally {
-      queryClient.clear();
+      queryClient.setQueryData(['auth-me'], {
+        authenticated: false,
+        is_anonymous: true,
+        user_id: null,
+        email: null,
+        display_name: 'Anonymous Demo Session',
+      });
+      await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
+      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
     }
   };
 
@@ -193,6 +201,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => {
                   setAuthError(null);
+                  setAuthMode('login');
                   setAuthModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-border"

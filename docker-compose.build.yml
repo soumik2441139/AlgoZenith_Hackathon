@@ -1,0 +1,22 @@
+# Local build override for docker-compose.prod.yml
+# Usage (local development/testing only — NEVER used on production VMs):
+#   CODEDNA_REGISTRY_OWNER=local CODEDNA_IMAGE_TAG=dev \
+#     docker compose -f docker-compose.prod.yml -f docker-compose.build.yml up --build
+
+services:
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
