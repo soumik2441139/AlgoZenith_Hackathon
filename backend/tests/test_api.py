@@ -86,6 +86,17 @@ def test_programmer_workflow_failure_and_revalidation():
 
 def test_mistake_memory_and_deduplication():
     with _get_client() as client:
+        prob = client.get("/api/v1/problems/max-element-negative").json()
+        res = client.post(
+            "/api/v1/validation/sessions",
+            json={
+                "problem_id": "max-element-negative",
+                "source_code": prob["flawed_candidate"],
+                "test_count": 10,
+                "seed": 42,
+            },
+        )
+        assert res.status_code == 201
         before = client.get("/api/v1/mistakes").json()
         assert len(before) >= 1
         mst = before[0]
