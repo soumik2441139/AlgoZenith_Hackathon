@@ -330,10 +330,40 @@ def apply_remote_retention(
 
 
 def run_pg_restore(dump_path: Path, target_database_url: str) -> dict[str, Any]:
-    """Restore a custom-format PostgreSQL dump into a disposable target database (H8)."""
+    """Restore a custom-format PostgreSQL dump into a disposable target database (H8).
+
+    Uses `pg_restore` to emit SQL and applies via `psql --set ON_ERROR_STOP=1` when `psql`
+    is present (filtering PG17's `SET transaction_timeout` for PG16 server compatibility),
+    falling back to direct `pg_restore --dbname=...`.
+    """
     pg_restore = shutil.which("pg_restore")
     if not pg_restore:
         raise FileNotFoundError("pg_restore binary not found in PATH.")
+
+    psql = shutil.which("psql")
+    if psql:
+        extract = subprocess.run(
+            [pg_restore, "--clean", "--if-exists", "--no-owner", "--no-privileges", str(dump_path)],
+            capture_output=True,
+            check=False,
+        )
+        if extract.returncode != 0:
+            raise RuntimeError(f"pg_restore extract failed: {extract.stderr.decode('utf-8', errors='replace')}")
+        sql_lines = [
+            line
+            for line in extract.stdout.decode("utf-8", errors="replace").splitlines()
+            if not line.strip().startswith("SET transaction_timeout")
+        ]
+        apply_proc = subprocess.run(
+            [psql, "--set", "ON_ERROR_STOP=1", target_database_url],
+            input=("\n".join(sql_lines) + "\n").encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+        if apply_proc.returncode != 0:
+            raise RuntimeError(f"psql restore failed: {apply_proc.stderr.decode('utf-8', errors='replace')}")
+        return {"restored": True, "dump_path": str(dump_path)}
+
     proc = subprocess.run(
         [
             pg_restore,
