@@ -1,3 +1,7 @@
 # Optional dependencies for Modal Sandboxes execution provider (CODEDNA_EXECUTION_PROVIDER=modal)
+# Pinned to the verified Modal 0.73+ <1.0 Sandbox API contract supporting hard (request, limit) tuples
+# plus SQLAlchemy/psycopg for shared transactional spending ledgers (H5, H6).
 # Not required for default local Docker execution (CODEDNA_EXECUTION_PROVIDER=docker).
-modal>=0.73.0
+modal>=0.73.0,<1.0.0
+sqlalchemy>=2.0.0
+psycopg[binary]>=3.2.0

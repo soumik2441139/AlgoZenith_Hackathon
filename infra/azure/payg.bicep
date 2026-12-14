@@ -38,6 +38,14 @@ param backendImage string = 'ghcr.io/soumik2441139/codedna-backend@sha256:REPLAC
 param aiServiceImage string = 'ghcr.io/soumik2441139/codedna-ai-service@sha256:REPLACE_WITH_VERIFIED_DIGEST'
 param sandboxImage string = 'ghcr.io/soumik2441139/codedna-sandbox@sha256:REPLACE_WITH_VERIFIED_DIGEST'
 
+@description('Pinned repository URL & commit SHA installed on fresh Azure validation worker VMs (H9)')
+param repoUrl string = 'https://github.com/soumik2441139/AlgoZenith_Hackathon.git'
+param releaseCommitSha string = 'REPLACE_WITH_VERIFIED_COMMIT_SHA'
+
+@description('AI budget ledger backend: file (single-replica Azure Files default) or postgres (shared DB ledger, H2)')
+@allowed(['file', 'postgres'])
+param aiBudgetBackend string = 'file'
+
 @description('GHCR credentials for pulling private/rate-limited images')
 param registryServer string = 'ghcr.io'
 param registryUsername string = 'soumik2441139'
@@ -176,6 +184,7 @@ resource aiApp 'Microsoft.App/containerApps@2024-03-01' = {
       ]
       secrets: [
         { name: 'ghcr-password', value: registryPassword }
+        { name: 'database-url', value: databaseUrl }
       ]
       ingress: {
         external: false
@@ -202,6 +211,8 @@ resource aiApp 'Microsoft.App/containerApps@2024-03-01' = {
           env: [
             { name: 'AI_ENABLED', value: 'false' }
             { name: 'USE_MOCK_AI', value: 'false' }
+            { name: 'AI_BUDGET_BACKEND', value: aiBudgetBackend }
+            { name: 'AI_BUDGET_DATABASE_URL', secretRef: 'database-url' }
             { name: 'AI_BUDGET_STATE_PATH', value: '/var/lib/codedna-ai/budget_state.json' }
           ]
           volumeMounts: [
@@ -353,6 +364,8 @@ var workerCloudInit = '''#cloud-config
 package_update: true
 packages:
   - docker.io
+  - git
+  - curl
   - python3-venv
   - python3-pip
 write_files:
@@ -361,11 +374,21 @@ write_files:
     content: |
       CODEDNA_BACKEND_URL=https://${backendApp.properties.configuration.ingress.fqdn}
       CODEDNA_LOCAL_ENGINE_URL=http://127.0.0.1:8002
+      CODEDNA_EXECUTION_PROVIDER=docker
       CODEDNA_PRODUCT_WALL_SECONDS=120
       CODEDNA_SANDBOX_IMAGE=${sandboxImage}
+      CODEDNA_REPO_URL=${repoUrl}
+      CODEDNA_RELEASE_SHA=${releaseCommitSha}
+      WORKER_SHARED_SECRET=${workerSharedSecret}
 runcmd:
   - systemctl enable --now docker
   - usermod -aG docker ${adminUsername}
+  - mkdir -p /opt/codedna
+  - git clone --no-checkout "${repoUrl}" /opt/codedna/repo
+  - git -C /opt/codedna/repo fetch --depth 1 origin "${releaseCommitSha}"
+  - git -C /opt/codedna/repo checkout --force "${releaseCommitSha}"
+  - chmod +x /opt/codedna/repo/scripts/bootstrap_azure_worker.sh
+  - /opt/codedna/repo/scripts/bootstrap_azure_worker.sh
 '''
 
 resource workerVm 'Microsoft.Compute/virtualMachines@2024-03-01' = {

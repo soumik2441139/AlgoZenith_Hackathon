@@ -2,18 +2,23 @@
 
 Security & Execution Integrity Invariants:
   - Uses Modal's gVisor user-space kernel isolation with IRREVOCABLE `block_network=True`.
-  - Runs the exact same trusted CodeDNA sandbox image & `/usr/local/lib/codedna-sandbox.py`
-    launcher protocol (ELF verification, START_MARKER check, 16 KiB output caps, RLIMIT_*).
+  - Enforces explicit hard CPU & memory ceilings via Modal's `(request, limit)` tuples:
+    `cpu=(1.0, 1.0)` and `memory=(512, 512)` (compile) / `(128, 128)` (run) — no bursting (H6).
+  - Runs the trusted CodeDNA sandbox image & `/usr/local/lib/codedna-sandbox.py` launcher
+    protocol (ELF verification, START_MARKER check, 16 KiB output caps, subprocess timeout).
   - Enforces immutable digest-pinned image references (`@sha256:<64 hex>`) in production.
-  - Genuinely bounded chunked output reading (stops at `limit + 1` bytes; never buffers unbounded stdout).
-  - Enforces total wall-clock execution deadline INCLUDING sandbox startup overhead.
-  - Explicit cleanup failure tracking (`cleanup_failures`, `last_cleanup_error`) if `terminate()` fails.
-  - Persistent pre-admission execution spending control (monthly USD ceiling) before launching any sandbox.
+  - Strictly bounded chunked output reading — fails closed on streams that do not support
+    bounded `read(n)` (never calls unbounded `read()`) (M1).
+  - Enforces ONE overall wall-clock execution deadline across sandbox creation, stdin write,
+    wait, output reading, and bounded termination cleanup (H7).
+  - Persists failed termination records (`sandbox_cleanup_failures`) for retry/auditing (H7).
+  - Shared transactional pre-admission spending guard (`DatabaseModalSpendGuard`) safe across
+    concurrent processes and restarts; fails closed in production if durable storage is absent (H5).
   - Passes an explicit EMPTY environment (`env={}`) into every sandbox — zero secrets exposed.
   - Fails closed whenever credentials, digest policy, spending cap, or SDK checks fail.
 
-NOTE: Phase A/A.1 tests exercise this adapter via mocked SDK factories only.
-Live Modal sandbox execution requires a separately authorized Phase B staging run.
+NOTE: Offline tests exercise this adapter via mocked SDK factories only.
+Live Modal sandbox execution requires a separately authorized staging run.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import re
 import struct
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -45,19 +51,59 @@ _DIGEST_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 # Modal Sandbox non-preemptible 3x rates (USD/sec)
 MODAL_SB_CPU_USD_PER_SEC = 0.0000131 * 3.0
 MODAL_SB_MEM_USD_PER_GIB_SEC = 0.00000222 * 3.0
+MODAL_CPU_HARD_TUPLE = (1.0, 1.0)
+
+
+class UnsupportedStreamError(RuntimeError):
+    """Raised when a stream does not support bounded reads (fail-closed, M1)."""
+
+
+class _OperationDeadlineExceeded(TimeoutError):
+    """Raised when a blocking SDK/control operation exceeds the remaining wall-clock deadline (H7)."""
 
 
 def _infra_error(message: str) -> ExecutionResult:
     return ExecutionResult(status="infrastructure_error", stderr=message)
 
 
-def _read_bounded_stream(stream: Any, limit: int, chunk_size: int = 4096) -> tuple[bytes, bool]:
-    """Read at most `limit` bytes from a Modal/binary stream without ever buffering unbounded output.
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
-    Supports:
-      - File-like streams with `.read(n)` (reads in 4 KiB chunks and stops immediately on overflow)
-      - Iterable chunk streams (e.g. Modal `StreamReader` yielding chunks/lines)
-      - Direct `bytes` / `bytearray` / `str` objects in test doubles
+
+def _run_with_deadline(fn: Callable[[], Any], deadline: float, op_name: str) -> Any:
+    """Execute a blocking SDK/control call bounded by one overall wall-clock deadline (H7)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _OperationDeadlineExceeded(f"Modal sandbox {op_name} exceeded wall-clock deadline.")
+
+    result_box: list[Any] = []
+    error_box: list[BaseException] = []
+    done = threading.Event()
+
+    def _target() -> None:
+        try:
+            result_box.append(fn())
+        except BaseException as exc:  # pragma: no cover - propagated to caller
+            error_box.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_target, daemon=True, name=f"modal-{op_name}")
+    worker.start()
+    finished = done.wait(timeout=remaining)
+    if not finished:
+        raise _OperationDeadlineExceeded(f"Modal sandbox {op_name} stalled past wall-clock deadline.")
+    if error_box:
+        raise error_box[0]
+    return result_box[0] if result_box else None
+
+
+def _read_bounded_stream(stream: Any, limit: int, chunk_size: int = 4096) -> tuple[bytes, bool]:
+    """Read at most `limit` bytes from a Modal/binary stream without ever buffering unbounded output (M1).
+
+    Fail-closed:
+      - Rejects streams whose `.read()` does not accept a byte-count argument `read(n)` (no bare `read()` fallback).
+      - Accepts `bytes` / `bytearray` / `str`, chunked `read(n)` streams, and iterable chunk streams.
     """
     if stream is None:
         return b"", False
@@ -73,7 +119,6 @@ def _read_bounded_stream(stream: Any, limit: int, chunk_size: int = 4096) -> tup
     read_fn = getattr(stream, "read", None)
 
     if callable(read_fn):
-        # Attempt chunked read(n) first to guarantee bounded memory usage
         try:
             while True:
                 remaining = (limit - len(buf)) + 1
@@ -88,44 +133,328 @@ def _read_bounded_stream(stream: Any, limit: int, chunk_size: int = 4096) -> tup
                     break
                 buf.extend(raw_piece)
             return bytes(buf), overflowed
-        except TypeError:
-            # Fallback for stream doubles whose read() takes zero arguments
-            data = read_fn()
-            raw = data.encode("utf-8", errors="replace") if isinstance(data, str) else bytes(data or b"")
-            return raw[:limit], len(raw) > limit
+        except TypeError as exc:
+            # M1: NEVER fall back to unbounded bare read_fn()
+            raise UnsupportedStreamError(
+                f"Stream {type(stream).__name__}.read() does not accept a byte bound (refusing unbounded read)."
+            ) from exc
 
     # Iterable chunk stream (Modal StreamReader protocol)
     try:
-        for chunk in stream:
-            raw_chunk = chunk.encode("utf-8", errors="replace") if isinstance(chunk, str) else bytes(chunk)
-            if len(buf) + len(raw_chunk) > limit:
-                take = max(0, limit - len(buf))
-                buf.extend(raw_chunk[:take])
-                overflowed = True
-                break
-            buf.extend(raw_chunk)
-    except TypeError:
-        pass
+        iterator = iter(stream)
+    except TypeError as exc:
+        raise UnsupportedStreamError(
+            f"Stream {type(stream).__name__} supports neither bounded read(n) nor chunk iteration."
+        ) from exc
+
+    max_single_chunk = max(chunk_size * 8, limit + 1)
+    for chunk in iterator:
+        raw_chunk = chunk.encode("utf-8", errors="replace") if isinstance(chunk, str) else bytes(chunk)
+        if len(raw_chunk) > max_single_chunk:
+            take = max(0, limit - len(buf))
+            buf.extend(raw_chunk[:take])
+            overflowed = True
+            break
+        if len(buf) + len(raw_chunk) > limit:
+            take = max(0, limit - len(buf))
+            buf.extend(raw_chunk[:take])
+            overflowed = True
+            break
+        buf.extend(raw_chunk)
     return bytes(buf), overflowed
 
 
+def _normalize_db_url(url: str) -> str:
+    if url.startswith("postgresql://") and "+psycopg" not in url:
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg://", 1)
+    return url
+
+
+class DatabaseModalSpendGuard:
+    """Shared transactional SQLAlchemy spending guard for Modal Sandboxes (H5).
+
+    Uses `SELECT ... FOR UPDATE` on PostgreSQL and `BEGIN IMMEDIATE` on SQLite so
+    concurrent worker processes and restarts never exceed or overwrite the monthly cap.
+    """
+
+    def __init__(
+        self,
+        *,
+        database_url: str,
+        max_monthly_usd: float = 4.0,
+        provider: str = "modal",
+    ) -> None:
+        from sqlalchemy import (
+            Boolean,
+            Column,
+            DateTime,
+            Float,
+            Integer,
+            MetaData,
+            String,
+            Table,
+            Text,
+            create_engine,
+        )
+        from sqlalchemy.orm import sessionmaker
+
+        self.max_monthly_usd = max(0.0, float(max_monthly_usd))
+        self.provider = provider
+        self._meta = MetaData()
+        self._ledger_tbl = Table(
+            "execution_spend_ledger",
+            self._meta,
+            Column("provider", String(32), primary_key=True),
+            Column("day_utc", String(16), nullable=False),
+            Column("month_utc", String(16), nullable=False),
+            Column("daily_usd", Float, nullable=False, default=0.0),
+            Column("monthly_usd", Float, nullable=False, default=0.0),
+            Column("daily_invocations", Integer, nullable=False, default=0),
+            Column("monthly_invocations", Integer, nullable=False, default=0),
+            Column("updated_at", DateTime(timezone=True), nullable=False),
+        )
+        self._res_tbl = Table(
+            "execution_spend_reservations",
+            self._meta,
+            Column("reservation_id", String(64), primary_key=True),
+            Column("provider", String(32), nullable=False),
+            Column("day_utc", String(16), nullable=False),
+            Column("month_utc", String(16), nullable=False),
+            Column("reserved_usd", Float, nullable=False),
+            Column("settled_usd", Float, nullable=True),
+            Column("status", String(32), nullable=False, default="reserved"),
+            Column("created_at", DateTime(timezone=True), nullable=False),
+            Column("updated_at", DateTime(timezone=True), nullable=False),
+        )
+        self._cleanup_tbl = Table(
+            "sandbox_cleanup_failures",
+            self._meta,
+            Column("id", Integer, primary_key=True, autoincrement=True),
+            Column("provider", String(32), nullable=False),
+            Column("sandbox_id", String(128), nullable=False),
+            Column("error_message", Text, nullable=False),
+            Column("attempts", Integer, nullable=False, default=1),
+            Column("resolved", Boolean, nullable=False, default=False),
+            Column("created_at", DateTime(timezone=True), nullable=False),
+            Column("updated_at", DateTime(timezone=True), nullable=False),
+        )
+
+        norm_url = _normalize_db_url(database_url.strip())
+        connect_args = {"check_same_thread": False, "timeout": 30} if norm_url.startswith("sqlite") else {}
+        self._engine = create_engine(norm_url, pool_pre_ping=True, future=True, connect_args=connect_args)
+        self._session_factory = sessionmaker(bind=self._engine, autoflush=False, autocommit=False, future=True)
+        self._corrupt = False
+        try:
+            self._meta.create_all(self._engine)
+        except Exception:
+            self._corrupt = True
+
+    def reserve(self, *, estimated_usd: float) -> tuple[bool, str]:
+        from sqlalchemy import select, text
+
+        if self._corrupt or not math.isfinite(estimated_usd) or estimated_usd < 0:
+            return False, "Modal database spend ledger is unavailable or invalid (fail-closed)."
+
+        now = _utcnow()
+        day_utc = now.strftime("%Y-%m-%d")
+        month_utc = now.strftime("%Y-%m")
+        try:
+            with self._session_factory() as db:
+                is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+                if not is_pg and db.bind is not None and db.bind.dialect.name == "sqlite":
+                    db.execute(text("BEGIN IMMEDIATE"))
+
+                stmt = select(self._ledger_tbl).where(self._ledger_tbl.c.provider == self.provider)
+                if is_pg:
+                    stmt = stmt.with_for_update()
+                row = db.execute(stmt).mappings().first()
+                if row is None:
+                    db.execute(
+                        self._ledger_tbl.insert().values(
+                            provider=self.provider,
+                            day_utc=day_utc,
+                            month_utc=month_utc,
+                            daily_usd=0.0,
+                            monthly_usd=0.0,
+                            daily_invocations=0,
+                            monthly_invocations=0,
+                            updated_at=now,
+                        )
+                    )
+                    db.flush()
+                    row = db.execute(stmt).mappings().first()
+                    assert row is not None
+
+                cur_daily_usd = float(row["daily_usd"]) if row["day_utc"] == day_utc else 0.0
+                cur_daily_inv = int(row["daily_invocations"]) if row["day_utc"] == day_utc else 0
+                cur_monthly_usd = float(row["monthly_usd"]) if row["month_utc"] == month_utc else 0.0
+                cur_monthly_inv = int(row["monthly_invocations"]) if row["month_utc"] == month_utc else 0
+
+                if cur_monthly_usd + estimated_usd > self.max_monthly_usd + 1e-12:
+                    db.rollback()
+                    return (
+                        False,
+                        f"Modal monthly execution ceiling reached (${cur_monthly_usd:.4f} / ${self.max_monthly_usd:.4f}).",
+                    )
+
+                new_monthly_usd = round(cur_monthly_usd + estimated_usd, 8)
+                new_daily_usd = round(cur_daily_usd + estimated_usd, 8)
+                db.execute(
+                    self._ledger_tbl.update()
+                    .where(self._ledger_tbl.c.provider == self.provider)
+                    .values(
+                        day_utc=day_utc,
+                        month_utc=month_utc,
+                        daily_usd=new_daily_usd,
+                        monthly_usd=new_monthly_usd,
+                        daily_invocations=cur_daily_inv + 1,
+                        monthly_invocations=cur_monthly_inv + 1,
+                        updated_at=now,
+                    )
+                )
+                db.execute(
+                    self._res_tbl.insert().values(
+                        reservation_id=f"exres_{uuid.uuid4().hex[:16]}",
+                        provider=self.provider,
+                        day_utc=day_utc,
+                        month_utc=month_utc,
+                        reserved_usd=estimated_usd,
+                        settled_usd=estimated_usd,
+                        status="settled",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                db.commit()
+                return True, "ok"
+        except Exception as exc:
+            return False, f"Modal database spend reservation failed closed: {exc}"
+
+    def record_cleanup_failure(self, *, sandbox_id: str, error_message: str) -> None:
+        now = _utcnow()
+        try:
+            with self._session_factory() as db:
+                db.execute(
+                    self._cleanup_tbl.insert().values(
+                        provider=self.provider,
+                        sandbox_id=sandbox_id[:128],
+                        error_message=error_message[:1000],
+                        attempts=1,
+                        resolved=False,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                db.commit()
+        except Exception as exc:
+            _LOG.error("Failed to persist sandbox cleanup failure record: %s", exc)
+
+    def snapshot(self) -> dict[str, Any]:
+        from sqlalchemy import select
+
+        now = _utcnow()
+        month_utc = now.strftime("%Y-%m")
+        if self._corrupt:
+            return {"month": month_utc, "spent_usd": 0.0, "invocations": 0, "max_monthly_usd": self.max_monthly_usd, "corrupt": True, "backend": "database"}
+        try:
+            with self._session_factory() as db:
+                row = db.execute(
+                    select(self._ledger_tbl).where(self._ledger_tbl.c.provider == self.provider)
+                ).mappings().first()
+                if row is None or row["month_utc"] != month_utc:
+                    spent = 0.0
+                    inv = 0
+                else:
+                    spent = float(row["monthly_usd"])
+                    inv = int(row["monthly_invocations"])
+                return {
+                    "month": month_utc,
+                    "spent_usd": spent,
+                    "invocations": inv,
+                    "max_monthly_usd": self.max_monthly_usd,
+                    "corrupt": False,
+                    "backend": "database",
+                }
+        except Exception:
+            return {"month": month_utc, "spent_usd": 0.0, "invocations": 0, "max_monthly_usd": self.max_monthly_usd, "corrupt": True, "backend": "database"}
+
+
 class ModalSpendGuard:
-    """Persistent fail-closed monthly pre-admission spending guard for Modal Sandbox invocations."""
+    """Fail-closed monthly pre-admission spending guard for Modal Sandbox invocations (H5).
+
+    Prefers shared transactional `DatabaseModalSpendGuard` whenever `database_url` is provided.
+    In local file mode (`state_path`), acquires an exclusive cross-process lock and reloads
+    disk state on every reservation so concurrent guards never overwrite each other's spend.
+    Fails closed when `require_durable=True` and neither `database_url` nor `state_path` is set.
+    """
 
     def __init__(
         self,
         *,
         max_monthly_usd: float = 4.0,
         state_path: Path | None = None,
+        database_url: str | None = None,
+        require_durable: bool = False,
     ) -> None:
         self.max_monthly_usd = max(0.0, float(max_monthly_usd))
         self.state_path = state_path
+        self.database_url = (database_url or "").strip() or None
+        self.require_durable = require_durable
         self._lock = threading.Lock()
         self._month = datetime.now(timezone.utc).strftime("%Y-%m")
         self._spent_usd = 0.0
         self._invocations = 0
         self._corrupt = False
-        self._load()
+        self._db_guard: DatabaseModalSpendGuard | None = None
+
+        if self.database_url:
+            self._db_guard = DatabaseModalSpendGuard(
+                database_url=self.database_url,
+                max_monthly_usd=self.max_monthly_usd,
+            )
+            self._corrupt = self._db_guard._corrupt
+        elif self.state_path is None and self.require_durable:
+            self._corrupt = True
+        else:
+            self._load()
+
+    def _acquire_file_lock(self):
+        """Acquire a cross-process lockfile next to `state_path`."""
+        assert self.state_path is not None
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_path.with_suffix(self.state_path.suffix + ".lock")
+        fh = open(lock_path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            fh.close()
+            raise
+        return fh
+
+    @staticmethod
+    def _release_file_lock(fh) -> None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
 
     def _load(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -145,7 +474,7 @@ class ModalSpendGuard:
             return True
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_path.with_suffix(".tmp")
+            tmp = self.state_path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
             tmp.write_text(
                 json.dumps(
                     {
@@ -163,33 +492,55 @@ class ModalSpendGuard:
             return False
 
     def reserve(self, *, estimated_usd: float) -> tuple[bool, str]:
+        if self._db_guard is not None:
+            return self._db_guard.reserve(estimated_usd=estimated_usd)
+
         with self._lock:
             if self._corrupt:
-                return False, "Modal spend ledger is corrupt or unwritable (fail-closed)."
-            cur_month = datetime.now(timezone.utc).strftime("%Y-%m")
-            if cur_month != self._month:
-                self._month = cur_month
-                self._spent_usd = 0.0
-                self._invocations = 0
-            if self._spent_usd + estimated_usd > self.max_monthly_usd + 1e-12:
-                return (
-                    False,
-                    f"Modal monthly execution ceiling reached (${self._spent_usd:.4f} / ${self.max_monthly_usd:.4f}).",
-                )
-            self._spent_usd = round(self._spent_usd + estimated_usd, 8)
-            self._invocations += 1
-            if not self._save():
-                return False, "Failed to persist Modal spend reservation (fail-closed)."
-            return True, "ok"
+                return False, "Modal spend ledger is unconfigured, corrupt, or unwritable (fail-closed)."
+            lock_fh = self._acquire_file_lock() if self.state_path else None
+            try:
+                if self.state_path:
+                    # Always reload fresh state under lock to prevent multi-instance overwrites (H5)
+                    self._load()
+                    if self._corrupt:
+                        return False, "Modal spend ledger is corrupt (fail-closed)."
+                cur_month = datetime.now(timezone.utc).strftime("%Y-%m")
+                if cur_month != self._month:
+                    self._month = cur_month
+                    self._spent_usd = 0.0
+                    self._invocations = 0
+                if self._spent_usd + estimated_usd > self.max_monthly_usd + 1e-12:
+                    return (
+                        False,
+                        f"Modal monthly execution ceiling reached (${self._spent_usd:.4f} / ${self.max_monthly_usd:.4f}).",
+                    )
+                self._spent_usd = round(self._spent_usd + estimated_usd, 8)
+                self._invocations += 1
+                if not self._save():
+                    return False, "Failed to persist Modal spend reservation (fail-closed)."
+                return True, "ok"
+            finally:
+                if lock_fh is not None:
+                    self._release_file_lock(lock_fh)
+
+    def record_cleanup_failure(self, *, sandbox_id: str, error_message: str) -> None:
+        if self._db_guard is not None:
+            self._db_guard.record_cleanup_failure(sandbox_id=sandbox_id, error_message=error_message)
 
     def snapshot(self) -> dict[str, Any]:
+        if self._db_guard is not None:
+            return self._db_guard.snapshot()
         with self._lock:
+            if self.state_path and self.state_path.exists() and not self._corrupt:
+                self._load()
             return {
                 "month": self._month,
                 "spent_usd": self._spent_usd,
                 "invocations": self._invocations,
                 "max_monthly_usd": self.max_monthly_usd,
                 "corrupt": self._corrupt,
+                "backend": "file" if self.state_path else "memory",
             }
 
 
@@ -206,8 +557,9 @@ class ModalSandboxRunner:
         token_secret: str | None = None,
         app_name: str | None = None,
         require_digest: bool | None = None,
-        spend_guard: ModalSpendGuard | None = None,
+        spend_guard: ModalSpendGuard | DatabaseModalSpendGuard | None = None,
         sandbox_factory: Callable[..., Any] | None = None,
+        cleanup_timeout_seconds: float = 5.0,
     ) -> None:
         self.image_ref = (
             image_ref
@@ -220,11 +572,11 @@ class ModalSandboxRunner:
         ).strip()
         self.app_name = (app_name or os.environ.get("CODEDNA_MODAL_APP_NAME", "codedna-sandbox")).strip()
 
+        is_prod = os.environ.get("CODEDNA_ENV", "").strip().lower() == "production" or (
+            os.environ.get("PAYG_MODE", "").strip().lower() in {"1", "true", "yes"}
+        )
         if require_digest is None:
             env_req = os.environ.get("CODEDNA_MODAL_REQUIRE_DIGEST", "").strip().lower()
-            is_prod = os.environ.get("CODEDNA_ENV", "").strip().lower() == "production" or (
-                os.environ.get("PAYG_MODE", "").strip().lower() in {"1", "true", "yes"}
-            )
             self.require_digest = (env_req in {"1", "true", "yes"}) if env_req else is_prod
         else:
             self.require_digest = require_digest
@@ -232,17 +584,22 @@ class ModalSandboxRunner:
         if spend_guard is not None:
             self.spend_guard = spend_guard
         else:
+            db_url = os.environ.get("CODEDNA_MODAL_SPEND_DATABASE_URL", "").strip()
             ledger_path_raw = os.environ.get("CODEDNA_MODAL_SPEND_LEDGER_PATH", "").strip()
             max_usd = float(os.environ.get("CODEDNA_MODAL_MAX_MONTHLY_USD", "4.0"))
             self.spend_guard = ModalSpendGuard(
                 max_monthly_usd=max_usd,
                 state_path=Path(ledger_path_raw) if ledger_path_raw else None,
+                database_url=db_url or None,
+                require_durable=is_prod,
             )
 
         self._sandbox_factory = sandbox_factory
+        self._cleanup_timeout_seconds = max(0.1, float(cleanup_timeout_seconds))
         self.invocation_count = 0
         self.cleanup_failures = 0
         self.last_cleanup_error: str | None = None
+        self.pending_cleanup_records: list[dict[str, Any]] = []
 
     def _has_credentials(self) -> bool:
         return bool(self._token_id and self._token_secret)
@@ -301,14 +658,15 @@ class ModalSandboxRunner:
         memory_mib: int,
         timeout_seconds: int,
     ) -> Any:
-        # Official Modal SDK binary stdin/stdout stream compatibility:
-        # block_network=True (irrevocable loopback-only netstack), env={} (zero secrets)
+        # H6: Pass explicit hard (request, limit) tuples — never scalar requests that can burst
+        cpu_hard = MODAL_CPU_HARD_TUPLE
+        memory_hard = (memory_mib, memory_mib)
         spec = {
             "command": ["/usr/bin/python3", "-I", "/usr/local/lib/codedna-sandbox.py", operation],
             "image_ref": self.image_ref,
             "app_name": self.app_name,
-            "cpu": 1.0,
-            "memory_mib": memory_mib,
+            "cpu": cpu_hard,
+            "memory_mib": memory_hard,
             "timeout_seconds": timeout_seconds,
             "block_network": True,
             "env": {},
@@ -324,11 +682,32 @@ class ModalSandboxRunner:
             *spec["command"],
             app=app,
             image=image,
-            cpu=spec["cpu"],
-            memory=spec["memory_mib"],
+            cpu=cpu_hard,
+            memory=memory_hard,
             timeout=spec["timeout_seconds"],
             block_network=True,
             env={},
+        )
+
+    def _record_cleanup_failure(self, sb: Any, exc: BaseException) -> None:
+        self.cleanup_failures += 1
+        err_msg = str(exc)[:300]
+        self.last_cleanup_error = err_msg
+        sandbox_id = str(getattr(sb, "object_id", None) or getattr(sb, "id", None) or f"unknown-{self.invocation_count}")
+        record = {
+            "provider": "modal",
+            "sandbox_id": sandbox_id,
+            "error_message": err_msg,
+            "recorded_at": _utcnow().isoformat(),
+        }
+        self.pending_cleanup_records.append(record)
+        if hasattr(self.spend_guard, "record_cleanup_failure"):
+            self.spend_guard.record_cleanup_failure(sandbox_id=sandbox_id, error_message=err_msg)
+        _LOG.error(
+            "CRITICAL: Failed to terminate Modal sandbox %s (cleanup_failures=%d): %s",
+            sandbox_id,
+            self.cleanup_failures,
+            exc,
         )
 
     def _sandbox(self, operation: str, payload: bytes, timeout: float) -> tuple[bytes, ExecutionResult]:
@@ -345,13 +724,15 @@ class ModalSandboxRunner:
 
         started = time.monotonic()
         bounded_timeout = max(1, min(60, math.ceil(timeout)))
-        deadline = started + bounded_timeout
+        # Honor fractional test deadlines as well as integer production ceilings
+        effective_budget = min(float(bounded_timeout), float(timeout))
+        deadline = started + effective_budget
         compiling = operation == "compile"
         memory_mib = 512 if compiling else 128
 
-        # Pre-admission spending reservation (conservative upper bound for this sandbox invocation)
+        # Pre-admission spending reservation (conservative upper bound for hard limits)
         est_usd = (
-            bounded_timeout * 1.0 * MODAL_SB_CPU_USD_PER_SEC
+            bounded_timeout * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
             + bounded_timeout * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
         )
         allowed, reason = self.spend_guard.reserve(estimated_usd=est_usd)
@@ -363,40 +744,42 @@ class ModalSandboxRunner:
 
         sb = None
         try:
-            sb = self._create_modal_sandbox(
-                operation=operation,
-                memory_mib=memory_mib,
-                timeout_seconds=bounded_timeout,
+            # H7: Every blocking control/IO operation shares one overall wall-clock deadline
+            sb = _run_with_deadline(
+                lambda: self._create_modal_sandbox(
+                    operation=operation,
+                    memory_mib=memory_mib,
+                    timeout_seconds=bounded_timeout,
+                ),
+                deadline,
+                "create",
             )
             self.invocation_count += 1
 
-            # Enforce wall-clock deadline INCLUDING sandbox startup overhead
-            if time.monotonic() >= deadline:
-                return b"", ExecutionResult(
-                    status="timeout",
-                    stderr="Modal sandbox startup exhausted execution deadline.",
-                    duration_ms=round((time.monotonic() - started) * 1000),
-                )
-
             stdin_stream = getattr(sb, "stdin", None)
             if stdin_stream is not None:
-                stdin_stream.write(payload)
-                if hasattr(stdin_stream, "write_eof"):
-                    stdin_stream.write_eof()
-                if hasattr(stdin_stream, "drain"):
-                    stdin_stream.drain()
+                def _write_stdin() -> None:
+                    stdin_stream.write(payload)
+                    if hasattr(stdin_stream, "write_eof"):
+                        stdin_stream.write_eof()
+                    if hasattr(stdin_stream, "drain"):
+                        stdin_stream.drain()
 
-            sb.wait()
-            if time.monotonic() > deadline:
-                return b"", ExecutionResult(
-                    status="timeout",
-                    stderr="Modal sandbox exceeded wall-clock deadline.",
-                    duration_ms=round((time.monotonic() - started) * 1000),
-                )
+                _run_with_deadline(_write_stdin, deadline, "stdin")
+
+            _run_with_deadline(lambda: sb.wait(), deadline, "wait")
 
             returncode = getattr(sb, "returncode", None)
-            raw_stdout, out_overflow = _read_bounded_stream(getattr(sb, "stdout", None), stdout_limit)
-            raw_stderr, err_overflow = _read_bounded_stream(getattr(sb, "stderr", None), stderr_limit)
+            raw_stdout, out_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stdout", None), stdout_limit),
+                deadline,
+                "stdout_read",
+            )
+            raw_stderr, err_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stderr", None), stderr_limit),
+                deadline,
+                "stderr_read",
+            )
 
             if not raw_stderr.startswith(START_MARKER):
                 return b"", _infra_error("Modal sandbox did not confirm that the isolated program started.")
@@ -443,23 +826,21 @@ class ModalSandboxRunner:
                 duration_ms=round((time.monotonic() - started) * 1000),
                 exit_code=returncode,
             )
-        except TimeoutError:
+        except (_OperationDeadlineExceeded, TimeoutError) as exc:
             return b"", ExecutionResult(
                 status="timeout",
+                stderr=str(exc) or "Modal sandbox exceeded wall-clock deadline.",
                 duration_ms=round((time.monotonic() - started) * 1000),
             )
+        except UnsupportedStreamError as exc:
+            return b"", _infra_error(f"Modal sandbox stream safety violation: {exc}")
         except Exception as exc:
             _LOG.warning("Modal sandbox execution error: %s", exc)
             return b"", _infra_error(f"Modal sandbox control error: {exc}")
         finally:
             if sb is not None:
+                cleanup_deadline = time.monotonic() + self._cleanup_timeout_seconds
                 try:
-                    sb.terminate()
-                except Exception as cleanup_exc:
-                    self.cleanup_failures += 1
-                    self.last_cleanup_error = str(cleanup_exc)[:300]
-                    _LOG.error(
-                        "CRITICAL: Failed to terminate Modal sandbox (cleanup_failures=%d): %s",
-                        self.cleanup_failures,
-                        cleanup_exc,
-                    )
+                    _run_with_deadline(lambda: sb.terminate(), cleanup_deadline, "terminate")
+                except BaseException as cleanup_exc:
+                    self._record_cleanup_failure(sb, cleanup_exc)

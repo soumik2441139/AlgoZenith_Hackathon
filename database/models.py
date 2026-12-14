@@ -267,6 +267,11 @@ class AsyncValidationJob(Base):
     reserved_seconds = Column(Integer, nullable=False, default=0)
     result_summary = Column(JSON, nullable=True)
     error = Column(JSON, nullable=True)
+    finalization_status = Column(String(32), nullable=False, default="pending", index=True)
+    finalization_attempts = Column(Integer, nullable=False, default=0)
+    finalization_error = Column(Text, nullable=True)
+    raw_engine_report = Column(JSON, nullable=True)
+    raw_target_status = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
@@ -308,8 +313,10 @@ class JobDispatchOutbox(Base):
     provider = Column(String(32), nullable=False, default="qstash")
     destination_url = Column(Text, nullable=False)
     payload = Column(JSON, nullable=False, default=dict)  # opaque job_id only, never user source code
-    status = Column(String(32), nullable=False, default="pending", index=True)  # pending | published | failed
+    status = Column(String(32), nullable=False, default="pending", index=True)  # pending | publishing | published | failed
     attempts = Column(Integer, nullable=False, default=0)
+    lease_token = Column(String(64), nullable=True, index=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
     next_attempt_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
     published_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(Text, nullable=True)
@@ -351,3 +358,49 @@ class AISpendReservationRecord(Base):
     billing_outcome = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     settled_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ExecutionSpendLedger(Base):
+    """Shared transactional execution-provider spending ledger (replaces process-local JSON)."""
+
+    __tablename__ = "execution_spend_ledger"
+
+    provider = Column(String(32), primary_key=True)
+    day_utc = Column(String(16), nullable=False)
+    month_utc = Column(String(16), nullable=False)
+    daily_usd = Column(Float, nullable=False, default=0.0)
+    monthly_usd = Column(Float, nullable=False, default=0.0)
+    daily_invocations = Column(Integer, nullable=False, default=0)
+    monthly_invocations = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ExecutionSpendReservation(Base):
+    """Per-invocation execution spending reservation for atomic multi-process settlement."""
+
+    __tablename__ = "execution_spend_reservations"
+
+    reservation_id = Column(String(64), primary_key=True)
+    provider = Column(String(32), nullable=False, index=True)
+    day_utc = Column(String(16), nullable=False)
+    month_utc = Column(String(16), nullable=False)
+    reserved_usd = Column(Float, nullable=False)
+    settled_usd = Column(Float, nullable=True)
+    status = Column(String(32), nullable=False, default="reserved", index=True)  # reserved | settled | released
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class SandboxCleanupFailure(Base):
+    """Durable record of failed sandbox terminations for auditing and cleanup retry."""
+
+    __tablename__ = "sandbox_cleanup_failures"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider = Column(String(32), nullable=False, default="modal")
+    sandbox_id = Column(String(128), nullable=False, index=True)
+    error_message = Column(Text, nullable=False)
+    attempts = Column(Integer, nullable=False, default=1)
+    resolved = Column(Boolean, nullable=False, default=False, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)

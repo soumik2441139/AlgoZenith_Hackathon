@@ -218,6 +218,16 @@ def test_2_qstash_atomic_outbox_reconcile_recovery_terminal_failure_and_modal_pr
     app_main.app.dependency_overrides[app_main.get_db] = _override_db
     app_main.app.state.worker_controller = ctrl
     app_main.app.state.qstash_dispatcher = disp
+    from backend.app.orchestration.modal_dispatcher import ConsumerTriggerResult
+
+    modal_triggered: list[str] = []
+
+    class _FakeModalTrigger:
+        def trigger_consumer(self, *, job_id: str) -> ConsumerTriggerResult:
+            modal_triggered.append(job_id)
+            return ConsumerTriggerResult(triggered=True, trigger_mode="azure_aca_job", execution_id=f"exec_{job_id}")
+
+    app_main.app.state.modal_consumer_trigger = _FakeModalTrigger()
     app_main.rate_limiter._hits.clear()
 
     try:

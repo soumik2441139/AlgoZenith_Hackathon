@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from backend.app.config.settings import Settings, settings as default_settings
 from database.models import AsyncValidationJob, WorkerRuntimeLedger
 
-ACTIVE_JOB_STATES = ("queued", "starting_worker", "running")
+ACTIVE_JOB_STATES = ("queued", "starting_worker", "running", "finalizing")
 ARM_API_VERSION = "2024-03-01"
 ARM_RESOURCE = "https://management.azure.com/"
 

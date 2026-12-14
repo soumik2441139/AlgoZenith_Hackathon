@@ -493,10 +493,12 @@ def test_7_encrypted_r2_backup_sentry_scrubbing_and_hybrid_cost_model(tmp_path: 
     assert scrubbed["request"]["cookies"] == "[REDACTED]"
     assert scrubbed["request"]["headers"]["Authorization"] == "[REDACTED]"
 
-    # Hybrid Modal Sandbox cost model invariants
+    # Hybrid Modal Sandbox cost model invariants (M3 exact engine counts: 66 programmer, 91 setter)
     report = build_full_hybrid_report()
+    assert report["per_submission_modal_sandbox"]["programmer"]["sandbox_invocations"] == 66
+    assert report["per_submission_modal_sandbox"]["problem_setter"]["sandbox_invocations"] == 91
     assert report["per_submission_modal_sandbox"]["problem_setter"]["raw_usd"] > (
-        2.0 * report["per_submission_modal_sandbox"]["programmer"]["raw_usd"]
+        report["per_submission_modal_sandbox"]["programmer"]["raw_usd"]
     )
     blended_500 = evaluate_hybrid_workload(500, workload_profile="blended_80_20")
     assert blended_500.meets_450_current is True

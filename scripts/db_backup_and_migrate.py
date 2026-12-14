@@ -42,11 +42,14 @@ from database.models import (
     AISpendLedger,
     AISpendReservationRecord,
     AsyncValidationJob,
+    ExecutionSpendLedger,
+    ExecutionSpendReservation,
     JobDispatchOutbox,
     MistakeEntity,
     MutationReportRecord,
     Problem,
     Profile,
+    SandboxCleanupFailure,
     SubmissionRecord,
     TestResultRecord,
     UserAccount,
@@ -74,6 +77,9 @@ MIGRATION_MODELS = [
     JobDispatchOutbox,
     AISpendLedger,
     AISpendReservationRecord,
+    ExecutionSpendLedger,
+    ExecutionSpendReservation,
+    SandboxCleanupFailure,
 ]
 
 
@@ -159,16 +165,35 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                         JobDispatchOutbox,
                         AISpendLedger,
                         AISpendReservationRecord,
+                        ExecutionSpendLedger,
+                        ExecutionSpendReservation,
+                        SandboxCleanupFailure,
                     }:
                         raise ValueError(f"Required source table is missing: {table_name}")
                     src_rows = []  # pre-auth / pre-quota / pre-payg historical schema
                 else:
                     source_table = Table(table_name, MetaData(), autoload_with=src_conn)
                     missing = set(col_names) - set(source_table.c.keys())
-                    historical_defaults = {
-                        "inconclusive_mutants": 0, "complete": True,
-                        "mutation_detection_rate_available": True,
-                    } if model is MutationReportRecord else {}
+                    historical_defaults = {}
+                    if model is MutationReportRecord:
+                        historical_defaults = {
+                            "inconclusive_mutants": 0,
+                            "complete": True,
+                            "mutation_detection_rate_available": True,
+                        }
+                    elif model is AsyncValidationJob:
+                        historical_defaults = {
+                            "finalization_status": "pending",
+                            "finalization_attempts": 0,
+                            "finalization_error": None,
+                            "raw_engine_report": None,
+                            "raw_target_status": None,
+                        }
+                    elif model is JobDispatchOutbox:
+                        historical_defaults = {
+                            "lease_token": None,
+                            "lease_expires_at": None,
+                        }
                     if missing - historical_defaults.keys():
                         raise ValueError(f"Unsupported source columns in {table_name}: {sorted(missing)}")
                     if set(source_table.c.keys()) - set(col_names):

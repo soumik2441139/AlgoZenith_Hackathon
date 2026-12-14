@@ -11,8 +11,11 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import math
+import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -242,10 +245,39 @@ class PostgresBudgetGuardAdapter:
         self,
         session_factory: sessionmaker,
         ledger: PostgresAISpendLedger,
+        *,
+        cache_max_entries: int = 256,
     ) -> None:
         self._session_factory = session_factory
         self._ledger = ledger
+        self.cache_max_entries = cache_max_entries
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[str, Any] = OrderedDict()
         self.last_reservation_id: str | None = None
+
+    def cache_key(self, user_scope: str, problem_id: str, source_code: str) -> str:
+        raw = f"{user_scope}::{problem_id}::{source_code}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def get_cached(self, user_scope: str, task_name: str, key: str) -> Any | None:
+        if self.cache_max_entries <= 0:
+            return None
+        scoped = f"{user_scope}:{task_name}:{key}"
+        with self._lock:
+            val = self._cache.get(scoped)
+            if val is not None:
+                self._cache.move_to_end(scoped)
+            return val
+
+    def put_cached(self, user_scope: str, task_name: str, key: str, value: Any) -> None:
+        if self.cache_max_entries <= 0:
+            return
+        scoped = f"{user_scope}:{task_name}:{key}"
+        with self._lock:
+            self._cache[scoped] = value
+            self._cache.move_to_end(scoped)
+            while len(self._cache) > self.cache_max_entries:
+                self._cache.popitem(last=False)
 
     def reserve_live_call_with_id(
         self,

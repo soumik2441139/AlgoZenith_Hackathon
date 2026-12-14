@@ -213,11 +213,46 @@ def seed_defaults(db: Session) -> None:
     db.commit()
 
 
+def probe_session_connection(
+    session_factory: sessionmaker,
+    *,
+    max_attempts: int = 3,
+    base_delay_seconds: float = 0.25,
+) -> Session:
+    """Open a fresh Session and verify connectivity (e.g. Neon scale-to-zero wake-up) (M2).
+
+    On transient `OperationalError`, invalidates and closes the failed Session before opening
+    a brand-new Session on the next attempt (preventing `PendingRollbackError`). Never replays
+    arbitrary application writes — only the pre-yield read-only `SELECT 1` probe.
+    """
+    attempt = 0
+    while True:
+        attempt += 1
+        db = session_factory()
+        try:
+            db.execute(text("SELECT 1"))
+            db.rollback()
+            return db
+        except OperationalError:
+            try:
+                db.invalidate()
+            except Exception:
+                pass
+            try:
+                db.close()
+            except Exception:
+                pass
+            if attempt >= max_attempts:
+                raise
+            time.sleep(base_delay_seconds * (2 ** (attempt - 1)))
+
+
 def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
+    if engine.dialect.name == "postgresql":
+        db = probe_session_connection(SessionLocal)
+    else:
+        db = SessionLocal()
     try:
-        if db.bind is not None and db.bind.dialect.name == "postgresql":
-            run_with_db_retry(lambda: db.execute(text("SELECT 1")))
         yield db
     finally:
         db.close()

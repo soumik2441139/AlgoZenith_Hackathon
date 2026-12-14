@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from database.models import AsyncValidationJob, JobDispatchOutbox
@@ -174,11 +175,13 @@ class QStashDispatcher:
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 10.0,
         max_attempts: int = 5,
+        publish_lease_seconds: int = 30,
     ) -> None:
         self.token = (token or "").strip()
         self._http_client = http_client
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max_attempts
+        self.publish_lease_seconds = max(5, int(publish_lease_seconds))
 
     def _mark_terminal_dispatch_failure(
         self,
@@ -212,16 +215,30 @@ class QStashDispatcher:
         now: datetime | None = None,
     ) -> bool:
         cur = now or _utcnow()
-        # Atomic claim: prevents duplicate publishing across concurrent controller instances
+        claim_token = uuid.uuid4().hex
+        lease_until = cur + timedelta(seconds=self.publish_lease_seconds)
+
+        # Atomic fenced claim: claims pending rows OR stale publishing rows whose lease expired.
         claimed = (
             db.query(JobDispatchOutbox)
             .filter(
                 JobDispatchOutbox.outbox_id == row.outbox_id,
-                JobDispatchOutbox.status == "pending",
+                or_(
+                    JobDispatchOutbox.status == "pending",
+                    (
+                        (JobDispatchOutbox.status == "publishing")
+                        & or_(
+                            JobDispatchOutbox.lease_expires_at.is_(None),
+                            JobDispatchOutbox.lease_expires_at <= cur,
+                        )
+                    ),
+                ),
             )
             .update(
                 {
                     JobDispatchOutbox.status: "publishing",
+                    JobDispatchOutbox.lease_token: claim_token,
+                    JobDispatchOutbox.lease_expires_at: lease_until,
                     JobDispatchOutbox.updated_at: cur,
                 },
                 synchronize_session=False,
@@ -234,15 +251,31 @@ class QStashDispatcher:
         db.refresh(row)
 
         if not self.token:
-            row.attempts += 1
-            row.last_error = "QSTASH_TOKEN is not configured (fail-closed)."
-            row.next_attempt_at = cur + timedelta(seconds=30 * row.attempts)
-            row.updated_at = cur
-            if row.attempts >= self.max_attempts:
-                row.status = "failed"
+            next_attempts = row.attempts + 1
+            terminal = next_attempts >= self.max_attempts
+            updated = (
+                db.query(JobDispatchOutbox)
+                .filter(
+                    JobDispatchOutbox.outbox_id == row.outbox_id,
+                    JobDispatchOutbox.status == "publishing",
+                    JobDispatchOutbox.lease_token == claim_token,
+                )
+                .update(
+                    {
+                        JobDispatchOutbox.attempts: next_attempts,
+                        JobDispatchOutbox.last_error: "QSTASH_TOKEN is not configured (fail-closed).",
+                        JobDispatchOutbox.next_attempt_at: cur + timedelta(seconds=30 * next_attempts),
+                        JobDispatchOutbox.status: "failed" if terminal else "pending",
+                        JobDispatchOutbox.lease_token: None,
+                        JobDispatchOutbox.lease_expires_at: None,
+                        JobDispatchOutbox.updated_at: cur,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            if updated == 1 and terminal:
+                db.refresh(row)
                 self._mark_terminal_dispatch_failure(db, row, controller=controller, now=cur)
-            else:
-                row.status = "pending"
             db.commit()
             return False
 
@@ -260,25 +293,90 @@ class QStashDispatcher:
                 with httpx.Client(timeout=self.timeout_seconds) as client:
                     resp = client.post(url, headers=headers, json=row.payload)
             resp.raise_for_status()
-            row.status = "published"
-            row.attempts += 1
-            row.published_at = cur
-            row.last_error = None
-            row.updated_at = cur
+            # Fenced completion: only transition if our publish claim_token is still active
+            updated = (
+                db.query(JobDispatchOutbox)
+                .filter(
+                    JobDispatchOutbox.outbox_id == row.outbox_id,
+                    JobDispatchOutbox.status == "publishing",
+                    JobDispatchOutbox.lease_token == claim_token,
+                )
+                .update(
+                    {
+                        JobDispatchOutbox.status: "published",
+                        JobDispatchOutbox.attempts: row.attempts + 1,
+                        JobDispatchOutbox.published_at: cur,
+                        JobDispatchOutbox.last_error: None,
+                        JobDispatchOutbox.lease_token: None,
+                        JobDispatchOutbox.lease_expires_at: None,
+                        JobDispatchOutbox.updated_at: cur,
+                    },
+                    synchronize_session=False,
+                )
+            )
             db.commit()
-            return True
+            return updated == 1
         except Exception as exc:
-            row.attempts += 1
-            row.last_error = str(exc)[:500]
-            row.next_attempt_at = cur + timedelta(seconds=min(300, 15 * (2 ** (row.attempts - 1))))
-            if row.attempts >= self.max_attempts:
-                row.status = "failed"
+            next_attempts = row.attempts + 1
+            terminal = next_attempts >= self.max_attempts
+            updated = (
+                db.query(JobDispatchOutbox)
+                .filter(
+                    JobDispatchOutbox.outbox_id == row.outbox_id,
+                    JobDispatchOutbox.status == "publishing",
+                    JobDispatchOutbox.lease_token == claim_token,
+                )
+                .update(
+                    {
+                        JobDispatchOutbox.attempts: next_attempts,
+                        JobDispatchOutbox.last_error: str(exc)[:500],
+                        JobDispatchOutbox.next_attempt_at: cur + timedelta(seconds=min(300, 15 * (2 ** (next_attempts - 1)))),
+                        JobDispatchOutbox.status: "failed" if terminal else "pending",
+                        JobDispatchOutbox.lease_token: None,
+                        JobDispatchOutbox.lease_expires_at: None,
+                        JobDispatchOutbox.updated_at: cur,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            if updated == 1 and terminal:
+                db.refresh(row)
                 self._mark_terminal_dispatch_failure(db, row, controller=controller, now=cur)
-            else:
-                row.status = "pending"
-            row.updated_at = cur
             db.commit()
             return False
+
+    def reclaim_stale_publishing(
+        self,
+        db: Session,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """Reclaim outbox rows stranded in `publishing` after a process crash."""
+        cur = now or _utcnow()
+        reclaimed = (
+            db.query(JobDispatchOutbox)
+            .filter(
+                JobDispatchOutbox.status == "publishing",
+                or_(
+                    JobDispatchOutbox.lease_expires_at.is_(None),
+                    JobDispatchOutbox.lease_expires_at <= cur,
+                ),
+            )
+            .update(
+                {
+                    JobDispatchOutbox.status: "pending",
+                    JobDispatchOutbox.lease_token: None,
+                    JobDispatchOutbox.lease_expires_at: None,
+                    JobDispatchOutbox.next_attempt_at: cur,
+                    JobDispatchOutbox.last_error: "Recovered stale publishing lease after crash",
+                    JobDispatchOutbox.updated_at: cur,
+                },
+                synchronize_session=False,
+            )
+        )
+        if reclaimed:
+            db.commit()
+        return int(reclaimed or 0)
 
     def flush_pending_outbox(
         self,
@@ -288,8 +386,9 @@ class QStashDispatcher:
         limit: int = 20,
         now: datetime | None = None,
     ) -> dict[str, int]:
-        """Recover pending outbox rows whose initial publication failed after DB commit."""
+        """Recover stale publishing leases AND pending outbox rows whose publication failed."""
         cur = now or _utcnow()
+        reclaimed = self.reclaim_stale_publishing(db, now=cur)
         rows = (
             db.query(JobDispatchOutbox)
             .filter(
@@ -307,4 +406,9 @@ class QStashDispatcher:
                 published += 1
             else:
                 failed += 1
-        return {"scanned": len(rows), "published": published, "deferred_or_failed": failed}
+        return {
+            "reclaimed_stale_publishing": reclaimed,
+            "scanned": len(rows),
+            "published": published,
+            "deferred_or_failed": failed,
+        }

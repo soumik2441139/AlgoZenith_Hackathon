@@ -907,7 +907,7 @@ async def finalize_programmer_async_job(
     else:
         session.workflow_status = WorkflowState.completed.value
 
-    if session.submission_id:
+    if session.submission_id and session.completed_at is None:
         record_mistake_from_session(db, session, problem, session.submission_id, report, explanation)
     stages[4].status = "completed"
     stages[4].detail = "Saved report & mistake memory"

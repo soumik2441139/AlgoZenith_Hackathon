@@ -1,0 +1,201 @@
+"""Regression tests for Modal Sandbox hardening (H5, H6, H7, M1)."""
+
+from __future__ import annotations
+
+import io
+import time
+from pathlib import Path
+
+import pytest
+
+from app.execution import START_MARKER
+from app.modal_sandbox import (
+    DatabaseModalSpendGuard,
+    MODAL_CPU_HARD_TUPLE,
+    ModalSandboxRunner,
+    ModalSpendGuard,
+    UnsupportedStreamError,
+    _read_bounded_stream,
+)
+
+DIGEST_IMAGE = "ghcr.io/soumik2441139/codedna-sandbox@sha256:" + "a" * 64
+
+
+class _CooperativeFakeSandbox:
+    def __init__(
+        self,
+        *,
+        stdout=b"",
+        stderr=START_MARKER,
+        returncode=0,
+        wait_delay=0.0,
+        terminate_delay=0.0,
+        terminate_error: Exception | None = None,
+        object_id="sb_test_1",
+    ):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+        self._wait_delay = wait_delay
+        self._terminate_delay = terminate_delay
+        self._terminate_error = terminate_error
+        self.object_id = object_id
+        self.terminated = False
+
+    def wait(self):
+        if self._wait_delay:
+            time.sleep(self._wait_delay)
+
+    def terminate(self):
+        if self._terminate_delay:
+            time.sleep(self._terminate_delay)
+        if self._terminate_error:
+            raise self._terminate_error
+        self.terminated = True
+
+
+# ---------------------------------------------------------------------------
+# H5: Shared transactional spending ledger (no stale overwrite / restart reset)
+# ---------------------------------------------------------------------------
+
+
+def test_h5_database_spend_guard_blocks_concurrent_overcommit_and_persists(tmp_path: Path):
+    db_url = f"sqlite:///{(tmp_path / 'modal_spend.db').as_posix()}"
+    g1 = DatabaseModalSpendGuard(database_url=db_url, max_monthly_usd=1.0)
+    g2 = DatabaseModalSpendGuard(database_url=db_url, max_monthly_usd=1.0)
+
+    ok1, _ = g1.reserve(estimated_usd=0.75)
+    ok2, reason2 = g2.reserve(estimated_usd=0.75)
+    assert ok1 is True
+    assert ok2 is False
+    assert "ceiling reached" in reason2.lower()
+
+    # Restarting a fresh guard against the same DB preserves the $0.75 spend
+    g3 = DatabaseModalSpendGuard(database_url=db_url, max_monthly_usd=1.0)
+    snap = g3.snapshot()
+    assert snap["spent_usd"] == pytest.approx(0.75)
+    assert snap["invocations"] == 1
+
+
+def test_h5_file_spend_guard_reloads_under_lock_preventing_stale_overwrite(tmp_path: Path):
+    ledger = tmp_path / "modal.json"
+    g1 = ModalSpendGuard(max_monthly_usd=1.0, state_path=ledger)
+    g2 = ModalSpendGuard(max_monthly_usd=1.0, state_path=ledger)
+
+    ok1, _ = g1.reserve(estimated_usd=0.75)
+    ok2, _ = g2.reserve(estimated_usd=0.75)
+    assert ok1 is True
+    assert ok2 is False
+    assert g2.snapshot()["spent_usd"] == pytest.approx(0.75)
+
+
+def test_h5_require_durable_fails_closed_without_storage():
+    guard = ModalSpendGuard(max_monthly_usd=4.0, state_path=None, database_url=None, require_durable=True)
+    ok, reason = guard.reserve(estimated_usd=0.01)
+    assert ok is False
+    assert "fail-closed" in reason.lower()
+
+
+# ---------------------------------------------------------------------------
+# H6: Hard (request, limit) CPU/memory tuples & pinned Modal SDK range
+# ---------------------------------------------------------------------------
+
+
+def test_h6_modal_passes_hard_resource_tuples_and_pins_sdk_range():
+    captured_specs: list[dict] = []
+
+    def _factory(**spec):
+        captured_specs.append(spec)
+        return _CooperativeFakeSandbox(stdout=b"\x7fELFcompiled", stderr=START_MARKER, returncode=0)
+
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=_factory,
+    )
+    art, res = runner.compile("int main(){}", timeout=5.0)
+    assert res.status == "ok" and art is not None
+    assert captured_specs[0]["cpu"] == MODAL_CPU_HARD_TUPLE == (1.0, 1.0)
+    assert captured_specs[0]["memory_mib"] == (512, 512)
+    assert captured_specs[0]["block_network"] is True
+    assert captured_specs[0]["env"] == {}
+
+    req_txt = (Path(__file__).resolve().parents[1] / "requirements-modal.txt").read_text(encoding="utf-8")
+    assert "modal>=0.73.0,<1.0.0" in req_txt
+
+
+# ---------------------------------------------------------------------------
+# H7: Single overall deadline across create/wait/read/terminate + persisted cleanup failure
+# ---------------------------------------------------------------------------
+
+
+def test_h7_stalled_create_and_stalled_wait_bound_by_deadline():
+    def _stalled_create(**spec):
+        time.sleep(2.0)
+        return _CooperativeFakeSandbox()
+
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=_stalled_create,
+    )
+    t0 = time.monotonic()
+    _, res = runner.compile("int main(){}", timeout=0.15)
+    elapsed = time.monotonic() - t0
+    assert res.status == "timeout"
+    assert elapsed < 1.0
+
+    # Stalled wait() + stalled terminate() persists cleanup failure without hanging
+    db_guard = ModalSpendGuard(max_monthly_usd=5.0)
+    stalled_sb = _CooperativeFakeSandbox(wait_delay=2.0, terminate_delay=2.0, object_id="sb_stuck_99")
+    runner2 = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=db_guard,
+        sandbox_factory=lambda **spec: stalled_sb,
+        cleanup_timeout_seconds=0.12,
+    )
+    t1 = time.monotonic()
+    _, res2 = runner2.compile("int main(){}", timeout=0.15)
+    elapsed2 = time.monotonic() - t1
+    assert res2.status == "timeout"
+    assert elapsed2 < 1.2
+    assert runner2.cleanup_failures == 1
+    assert runner2.pending_cleanup_records[0]["sandbox_id"] == "sb_stuck_99"
+
+
+# ---------------------------------------------------------------------------
+# M1: Reject streams that do not support bounded read(n) (no unbounded read() fallback)
+# ---------------------------------------------------------------------------
+
+
+class _UnboundedOnlyStream:
+    def read(self):  # Intentionally rejects size argument
+        return b"A" * 100_000
+
+
+def test_m1_bounded_stream_rejects_zero_arg_read_fail_closed():
+    with pytest.raises(UnsupportedStreamError):
+        _read_bounded_stream(_UnboundedOnlyStream(), limit=16)
+
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=lambda **spec: _CooperativeFakeSandbox(
+            stdout=_UnboundedOnlyStream(), stderr=io.BytesIO(START_MARKER), returncode=0
+        ),
+    )
+    _, res = runner.compile("int main(){}", timeout=5.0)
+    assert res.status == "infrastructure_error"
+    assert "stream safety violation" in res.stderr.lower()
