@@ -66,7 +66,7 @@ def run_watchdog_tick(
     *,
     backend_url: str,
     reconciler_token: str,
-    control_plane: VMControlPlane,
+    control_plane: VMControlPlane | None,
     max_orphan_seconds: int = 3600,
     force_deallocate_on_outage: bool = False,
     state_path: Path | None = None,
@@ -100,6 +100,10 @@ def run_watchdog_tick(
             logger.warning("Backend reconcile failed (%s); falling back to independent ARM watchdog.", reconcile_error)
     else:
         reconcile_error = "Backend URL or reconciler token not configured"
+
+    # Modal staging has no Azure VM to inspect or deallocate.
+    if control_plane is None:
+        return {"mode": "backend_reconcile", "ok": False, "error": reconcile_error}
 
     # 2. Backend unavailable -> independent ARM check & orphan protection
     try:
@@ -196,16 +200,19 @@ def main() -> int:
     max_orphan_seconds = int(os.environ.get("WATCHDOG_MAX_ORPHAN_SECONDS", "3600"))
     state_file = os.environ.get("WATCHDOG_STATE_FILE", "/var/lib/codedna-watchdog/state.json").strip()
 
-    if not subscription_id or not resource_group or not vm_name:
-        logger.error("AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, and AZURE_WORKER_VM_NAME are required.")
+    if not backend_url or not reconciler_token:
+        logger.error("CODEDNA_BACKEND_URL and WORKER_RECONCILER_TOKEN are required.")
         return 2
 
+    if vm_name and (not subscription_id or not resource_group):
+        logger.error("AZURE_SUBSCRIPTION_ID and AZURE_RESOURCE_GROUP are required with AZURE_WORKER_VM_NAME.")
+        return 2
     cp = AzureARMVMControlPlane(
         subscription_id=subscription_id,
         resource_group=resource_group,
         vm_name=vm_name,
         client_id=client_id,
-    )
+    ) if vm_name else None
     result = run_watchdog_tick(
         backend_url=backend_url,
         reconciler_token=reconciler_token,

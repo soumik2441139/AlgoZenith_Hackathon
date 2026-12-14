@@ -607,3 +607,14 @@ def test_7_complete_payg_bicep_and_recalculated_budget_honesty() -> None:
     assert scenarios["Early users"].post_promo_pg_incl_gst_inr > 2500.0
     assert scenarios["Early users"].post_promo_azsql_with_nat_gw_incl_gst_inr > 4000.0
     assert scenarios["Heavy usage"].meets_500_post_promo_azsql is False
+def test_modal_watchdog_without_vm_reports_backend_failure_without_arm_call():
+    import httpx
+    from scripts.worker_watchdog import run_watchdog_tick
+
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503))) as client:
+        result = run_watchdog_tick(
+            backend_url="https://backend.test", reconciler_token="local-test-token",
+            control_plane=None, backend_client=client,
+        )
+    assert result["mode"] == "backend_reconcile"
+    assert result["ok"] is False
