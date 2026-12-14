@@ -17,6 +17,7 @@ COPY backend /app/backend
 COPY database /app/database
 COPY contracts /app/contracts
 COPY fixtures /app/fixtures
+COPY scripts/worker_watchdog.py /app/scripts/worker_watchdog.py
 
 # Persistent SQLite volume mount point with non-root ownership
 RUN mkdir -p /data && useradd -r -u 10001 codedna && chown -R codedna:codedna /app /data

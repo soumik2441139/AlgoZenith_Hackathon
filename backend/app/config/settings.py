@@ -44,6 +44,7 @@ class Settings:
     max_anon_ip_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_ANON_IP_DAILY_VALIDATIONS", "15")))
     # Event-driven PAYG worker & async job queue settings
     payg_mode: bool = field(default_factory=lambda: _parse_bool(os.getenv("PAYG_MODE"), False))
+    execution_provider: str = field(default_factory=lambda: os.getenv("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower())
     azure_subscription_id: str = field(default_factory=lambda: os.getenv("AZURE_SUBSCRIPTION_ID", ""))
     azure_resource_group: str = field(default_factory=lambda: os.getenv("AZURE_RESOURCE_GROUP", ""))
     azure_worker_vm_name: str = field(default_factory=lambda: os.getenv("AZURE_WORKER_VM_NAME", ""))
@@ -58,6 +59,23 @@ class Settings:
     async_job_lease_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_LEASE_SECONDS", "180")))
     async_job_max_attempts: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_MAX_ATTEMPTS", "2")))
     async_job_reserve_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_RESERVE_SECONDS", "180")))
+    # Optional Upstash QStash push dispatch (preserves Azure PAYG mode when disabled)
+    qstash_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("QSTASH_ENABLED"), False))
+    qstash_token: str = field(default_factory=lambda: os.getenv("QSTASH_TOKEN", ""))
+    qstash_current_signing_key: str = field(default_factory=lambda: os.getenv("QSTASH_CURRENT_SIGNING_KEY", ""))
+    qstash_next_signing_key: str = field(default_factory=lambda: os.getenv("QSTASH_NEXT_SIGNING_KEY", ""))
+    qstash_dispatch_url: str = field(default_factory=lambda: os.getenv("QSTASH_DISPATCH_URL", ""))
+    qstash_publish_lease_seconds: int = field(default_factory=lambda: int(os.getenv("QSTASH_PUBLISH_LEASE_SECONDS", "30")))
+    # Durable VM-independent Modal consumer trigger (fail-closed if unset when execution_provider=modal)
+    modal_consumer_trigger_mode: str = field(
+        default_factory=lambda: os.getenv("MODAL_CONSUMER_TRIGGER_MODE", "unconfigured").strip().lower()
+    )
+    azure_modal_consumer_job_name: str = field(default_factory=lambda: os.getenv("AZURE_MODAL_CONSUMER_JOB_NAME", ""))
+    modal_consumer_webhook_url: str = field(default_factory=lambda: os.getenv("MODAL_CONSUMER_WEBHOOK_URL", ""))
+    modal_consumer_webhook_secret: str = field(default_factory=lambda: os.getenv("MODAL_CONSUMER_WEBHOOK_SECRET", ""))
+    # Optional Sentry monitoring (strictly disabled when SENTRY_DSN is empty)
+    sentry_dsn: str = field(default_factory=lambda: os.getenv("SENTRY_DSN", ""))
+    sentry_environment: str = field(default_factory=lambda: os.getenv("SENTRY_ENVIRONMENT", "development"))
 
 
 settings = Settings()

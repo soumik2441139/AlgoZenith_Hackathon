@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from backend.app.config.settings import Settings, settings as default_settings
 from database.models import AsyncValidationJob, WorkerRuntimeLedger
 
-ACTIVE_JOB_STATES = ("queued", "starting_worker", "running")
+ACTIVE_JOB_STATES = ("queued", "starting_worker", "running", "finalizing")
 ARM_API_VERSION = "2024-03-01"
 ARM_RESOURCE = "https://management.azure.com/"
 
@@ -732,6 +732,18 @@ class WorkerLifecycleController:
                 .filter(AsyncValidationJob.status.in_(ACTIVE_JOB_STATES))
                 .count()
             )
+            if getattr(self.cfg, "execution_provider", "docker") == "modal":
+                ledger = self._lock_ledger_row(db, cur)
+                return {
+                    "action": "noop_modal_provider",
+                    "vm_state": ledger.vm_state,
+                    "detail": "Modal execution provider is VM-independent; Azure worker VM not started.",
+                    "active_jobs": active_count,
+                    "daily_runtime_seconds": ledger.daily_runtime_seconds,
+                    "monthly_runtime_seconds": ledger.monthly_runtime_seconds,
+                    "reserved_runtime_seconds": ledger.reserved_runtime_seconds,
+                    "emergency_stop": ledger.emergency_stop,
+                }
             if active_count > 0:
                 try:
                     decision = self.ensure_worker_started(db, now=cur, already_reserved_seconds=1)

@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     ai_daily_request_limit: int = Field(default=200, ge=1, le=100000, alias="AI_DAILY_REQUEST_LIMIT")
     ai_per_user_daily_limit: int = Field(default=30, ge=1, le=10000, alias="AI_PER_USER_DAILY_LIMIT")
     ai_monthly_budget_usd: float = Field(default=0.25, ge=0.0, le=100.0, alias="AI_MONTHLY_BUDGET_USD")
+    ai_budget_backend: Literal["file", "postgres"] = Field(default="file", alias="AI_BUDGET_BACKEND")
+    ai_budget_database_url: str | None = Field(default=None, alias="AI_BUDGET_DATABASE_URL")
 
     ai_max_source_bytes: int = Field(default=65536, ge=256, le=262144, alias="AI_MAX_SOURCE_BYTES")
     ai_max_statement_bytes: int = Field(

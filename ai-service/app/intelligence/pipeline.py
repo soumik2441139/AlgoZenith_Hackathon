@@ -47,20 +47,59 @@ from app.strategies import STRATEGY_REGISTRY, rank_and_filter_strategies, resolv
 logger = logging.getLogger("codedna.ai.pipeline")
 
 
+def create_budget_guard(settings: Settings):
+    """Select the configured AI budget guard at startup (H2).
+
+    - `AI_BUDGET_BACKEND=postgres`: instantiates `PostgresAIBudgetGuard` against
+      `AI_BUDGET_DATABASE_URL` (fail-closed if URL is absent or unreachable).
+    - `AI_BUDGET_BACKEND=file` (default): preserves existing single-process `AIBudgetGuard`.
+    """
+    if settings.ai_budget_backend == "postgres":
+        from app.security.postgres_budget import FailClosedBudgetGuard, PostgresAIBudgetGuard
+
+        db_url = (settings.ai_budget_database_url or "").strip()
+        if not db_url:
+            return FailClosedBudgetGuard(
+                "AI_BUDGET_BACKEND=postgres requires AI_BUDGET_DATABASE_URL (fail-closed).",
+                cache_max_entries=settings.ai_cache_max_entries,
+            )
+        try:
+            return PostgresAIBudgetGuard(
+                database_url=db_url,
+                daily_request_limit=settings.ai_daily_request_limit,
+                per_user_daily_limit=settings.ai_per_user_daily_limit,
+                monthly_budget_usd=settings.ai_monthly_budget_usd,
+                cache_max_entries=settings.ai_cache_max_entries,
+            )
+        except Exception as exc:
+            logger.error("Failed to initialize PostgreSQL AI budget guard (fail-closed): %s", exc)
+            return FailClosedBudgetGuard(
+                f"budget_db_init_failed:{type(exc).__name__}",
+                cache_max_entries=settings.ai_cache_max_entries,
+            )
+
+    return AIBudgetGuard(
+        daily_request_limit=settings.ai_daily_request_limit,
+        per_user_daily_limit=settings.ai_per_user_daily_limit,
+        monthly_budget_usd=settings.ai_monthly_budget_usd,
+        cache_max_entries=settings.ai_cache_max_entries,
+    )
+
+
 class IntelligencePipeline:
     """Orchestrates deterministic baseline, optional AI provider, validation, ranking, and fallback."""
 
-    def __init__(self, settings: Settings, provider: BaseAIProvider | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        provider: BaseAIProvider | None = None,
+        budget_guard: Any | None = None,
+    ) -> None:
         self._settings = settings
         self._provider = provider if provider is not None else create_provider(settings)
         self._semaphore = asyncio.Semaphore(settings.ai_max_concurrency)
         self._cache: OrderedDict[str, AnalyzeResponse] = OrderedDict()
-        self._budget = AIBudgetGuard(
-            daily_request_limit=settings.ai_daily_request_limit,
-            per_user_daily_limit=settings.ai_per_user_daily_limit,
-            monthly_budget_usd=settings.ai_monthly_budget_usd,
-            cache_max_entries=settings.ai_cache_max_entries,
-        )
+        self._budget = budget_guard if budget_guard is not None else create_budget_guard(settings)
 
     @property
     def budget(self) -> AIBudgetGuard:

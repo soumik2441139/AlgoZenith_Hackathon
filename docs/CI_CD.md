@@ -4,14 +4,14 @@
 
 ## 1. Continuous Integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
 
-Triggers on `pull_request` to `main` and `push` to `main` (avoiding duplicate feature-branch runs).
+Triggers on pull requests targeting `main` or `optimization/azure-budget-v2`, and pushes to `main`.
 
 ### Distinct Verification Scopes (Honest Coverage Boundaries)
 1. **Real Linux Docker C++17 Sandbox Verification (`validation-sandbox`):**
    - Builds `codedna-sandbox:local`, resolves its immutable `sha256:` image ID, sets `CODEDNA_DOCKER_TESTS=1` and `CODEDNA_PRODUCT_ROOT=${{ github.workspace }}`, and executes the validation-engine suite (real `g++` C++17 compilation, differential execution, counterexample minimization, mutation testing, cgroup/seccomp/network isolation, and cross-service Pydantic contract validation). **Fails CI if any non-xfail test is skipped.**
    - After the suite and zero-mock full-stack integration pass, exports that image as `sandbox-image.tar` with `sandbox-image.id` into a run-scoped artifact. Promotion downloads and loads this archive, checks the image ID before retagging, and never rebuilds the sandbox.
 2. **App-Container Compose Smoke Test (`container-images`):**
-   - Builds the three app images once (`--load` with BuildKit GHA cache), imports the exact sandbox verified by the previous job, and boots `docker-compose.prod.yml` (`frontend` → `backend` → `ai-service`) to verify live Nginx reverse proxy, FastAPI health, and AI service connectivity over the real Docker network.
+   - Builds the three app images and dedicated Modal consumer image once (`--load` with BuildKit GHA cache), verifies the consumer's pinned SDK/import contract without credentials, imports the exact tested sandbox, and boots `docker-compose.prod.yml` to verify Nginx/backend/AI connectivity. Main-only publication includes the consumer digest; existing VM deployment still consumes its original four image entries. The separate ACA consumer requires the approved staging overlay in `HYBRID_STAGING.md`.
    - *Scope note:* Does not attach a live host validation worker inside the Compose smoke container; real C++17 sandbox execution is verified independently in `validation-sandbox`.
 3. **Browser E2E Verification (`playwright-e2e`):**
    - Runs headless Chromium against an isolated temporary SQLite database with deterministic mock AI/validation adapters (`USE_MOCK_AI=true`, `USE_MOCK_VALIDATION=true`, `COOKIE_SECURE=false`). Verifies auth lifecycle, cross-account & anonymous isolation, workspaces, mid-run switch locks, and incomplete verdict rendering.

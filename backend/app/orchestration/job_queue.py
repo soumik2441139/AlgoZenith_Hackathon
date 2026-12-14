@@ -51,6 +51,9 @@ def serialize_job(job: AsyncValidationJob, *, include_lease_token: bool = False)
         "lease_expires_at": job.lease_expires_at.isoformat() if job.lease_expires_at else None,
         "result_summary": job.result_summary,
         "error": job.error,
+        "finalization_status": getattr(job, "finalization_status", "pending"),
+        "finalization_attempts": getattr(job, "finalization_attempts", 0),
+        "finalization_error": getattr(job, "finalization_error", None),
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
@@ -72,10 +75,16 @@ def enqueue_validation_job(
     idempotency_key: str | None = None,
     session_id: str | None = None,
     cfg: Settings | None = None,
+    qstash_dispatcher: Any | None = None,
+    modal_trigger: Any | None = None,
 ) -> tuple[AsyncValidationJob, bool]:
-    """Durably persist a validation job with atomic runtime capacity reservation.
+    """Durably persist a validation job (and optional QStash transactional outbox row atomically).
 
-    Idempotent on `(profile_id, idempotency_key)`. Returns `(job, created_new)`.
+    Provider-aware dispatch:
+      - `qstash_enabled=True`: writes `JobDispatchOutbox` in the exact same DB transaction and
+        publishes opaque `{"job_id"}` via QStash (crash-safe recovery via outbox flush).
+      - `execution_provider == "modal"`: VM-independent (does not require an Azure worker VM).
+      - `execution_provider == "docker"` (default): triggers single-flight Azure worker VM start.
     """
     c = cfg or default_settings
     if idempotency_key:
@@ -122,10 +131,61 @@ def enqueue_validation_job(
         updated_at=now,
     )
     db.add(job)
+
+    outbox_row = None
+    if c.qstash_enabled:
+        from backend.app.orchestration.qstash_dispatcher import enqueue_outbox_event
+
+        dest = c.qstash_dispatch_url.strip()
+        if not dest:
+            db.rollback()
+            raise VMControlError("QSTASH_ENABLED=true requires QSTASH_DISPATCH_URL.")
+        outbox_row = enqueue_outbox_event(db, job_id=job.job_id, destination_url=dest, now=now)
+
+    # Single atomic commit persists BOTH job and outbox row together!
     db.commit()
     db.refresh(job)
 
-    # Trigger idempotent worker VM startup if deallocated
+    if outbox_row is not None:
+        from backend.app.orchestration.qstash_dispatcher import QStashDispatcher
+
+        disp = qstash_dispatcher or QStashDispatcher(
+            token=c.qstash_token,
+            publish_lease_seconds=c.qstash_publish_lease_seconds,
+        )
+        disp.publish_row(db, outbox_row, controller=controller)
+        db.refresh(job)
+        return job, True
+
+    # VM-independent execution provider (Modal Sandboxes): require durable consumer handoff (H1)
+    if getattr(c, "execution_provider", "docker") == "modal":
+        from backend.app.orchestration.modal_dispatcher import (
+            ModalConsumerUnavailableError,
+            build_modal_consumer_trigger,
+        )
+
+        trigger = modal_trigger or build_modal_consumer_trigger(c)
+        try:
+            trigger.trigger_consumer(job_id=job.job_id)
+        except ModalConsumerUnavailableError as exc:
+            # Fail closed: never strand a queued Modal job with no durable consumer
+            job.status = "failed"
+            job.error = {
+                "code": "MODAL_CONSUMER_UNCONFIGURED",
+                "message": str(exc),
+                "retryable": True,
+            }
+            job.completed_at = _utcnow()
+            job.updated_at = _utcnow()
+            if job.reserved_seconds > 0:
+                controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds, now=_utcnow())
+                job.reserved_seconds = 0
+            db.commit()
+            db.refresh(job)
+            raise
+        return job, True
+
+    # Default Azure Docker PAYG: trigger idempotent worker VM startup if deallocated
     try:
         decision = controller.ensure_worker_started(db, already_reserved_seconds=reserved)
         if decision.action == "started" and job.status == "queued":
@@ -363,6 +423,184 @@ def complete_job(
     controller.record_activity(db, elapsed_seconds=elapsed_seconds, now=cur)
     db.commit()
     return db.get(AsyncValidationJob, job_id)
+
+
+def stage_job_completion(
+    db: Session,
+    *,
+    job_id: str,
+    worker_id: str,
+    lease_token: str | None = None,
+    final_status: str = "completed",
+    session_id: str | None = None,
+    engine_report: dict[str, Any] | None = None,
+    result_summary: dict[str, Any] | None = None,
+    error: dict[str, Any] | None = None,
+    cfg: Settings | None = None,
+    now: datetime | None = None,
+) -> AsyncValidationJob | None:
+    """Phase 1 of H4 durable completion: persist validated raw report and enter `finalizing`
+    WITHOUT releasing the lease or marking the job terminal.
+
+    Supports idempotent retry when the same `(worker_id, lease_token)` re-submits after a
+    transient finalization crash.
+    """
+    if final_status not in {"completed", "partially_completed", "failed"}:
+        raise ValueError(f"Invalid terminal job status: {final_status}")
+    c = cfg or default_settings
+    cur = _as_utc(now) or _utcnow()
+
+    existing = db.get(AsyncValidationJob, job_id)
+    if existing is None:
+        return None
+    if existing.lease_token is not None and lease_token != existing.lease_token:
+        return None
+
+    filters = [
+        AsyncValidationJob.job_id == job_id,
+        AsyncValidationJob.status.in_(("running", "finalizing")),
+        AsyncValidationJob.worker_id == worker_id,
+    ]
+    if existing.lease_token is not None:
+        filters.append(AsyncValidationJob.lease_token == lease_token)
+
+    extended_lease = cur + timedelta(seconds=max(60, c.async_job_lease_seconds))
+    updated = (
+        db.query(AsyncValidationJob)
+        .filter(*filters)
+        .update(
+            {
+                AsyncValidationJob.status: "finalizing",
+                AsyncValidationJob.finalization_status: "finalizing",
+                AsyncValidationJob.finalization_attempts: AsyncValidationJob.finalization_attempts + 1,
+                AsyncValidationJob.finalization_error: None,
+                AsyncValidationJob.session_id: session_id or existing.session_id,
+                AsyncValidationJob.raw_engine_report: engine_report if engine_report is not None else existing.raw_engine_report,
+                AsyncValidationJob.raw_target_status: final_status,
+                AsyncValidationJob.result_summary: result_summary if result_summary is not None else existing.result_summary,
+                AsyncValidationJob.error: error if error is not None else existing.error,
+                AsyncValidationJob.lease_expires_at: extended_lease,
+                AsyncValidationJob.updated_at: cur,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.rollback()
+        return None
+    db.commit()
+    return db.get(AsyncValidationJob, job_id)
+
+
+def record_finalization_failure(
+    db: Session,
+    *,
+    job_id: str,
+    error_message: str,
+    now: datetime | None = None,
+) -> AsyncValidationJob | None:
+    """Keep job in non-terminal `finalizing` state with recorded error so retry/reconciler repairs it."""
+    cur = _as_utc(now) or _utcnow()
+    job = db.get(AsyncValidationJob, job_id)
+    if job is None or job.status in TERMINAL_JOB_STATES:
+        return job
+    job.finalization_status = "failed"
+    job.finalization_error = str(error_message)[:1000]
+    job.updated_at = cur
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def commit_job_finalization(
+    db: Session,
+    *,
+    job_id: str,
+    controller: WorkerLifecycleController,
+    worker_id: str | None = None,
+    lease_token: str | None = None,
+    elapsed_seconds: int = 0,
+    allow_reconciler_override: bool = False,
+    now: datetime | None = None,
+) -> AsyncValidationJob | None:
+    """Phase 2 of H4 durable completion: transition `finalizing` -> terminal status ONLY
+    after product finalization (TestResults, Explanation, Hints, Mistake Memory, MutationReport)
+    has durably committed.
+    """
+    cur = _as_utc(now) or _utcnow()
+    existing = db.get(AsyncValidationJob, job_id)
+    if existing is None:
+        return None
+    if existing.status in TERMINAL_JOB_STATES and existing.finalization_status == "finalized":
+        return existing
+    if existing.status != "finalizing":
+        return None
+
+    target_status = existing.raw_target_status or "completed"
+    if target_status not in {"completed", "partially_completed", "failed"}:
+        target_status = "completed"
+
+    filters = [
+        AsyncValidationJob.job_id == job_id,
+        AsyncValidationJob.status == "finalizing",
+    ]
+    if not allow_reconciler_override:
+        if worker_id is not None:
+            filters.append(AsyncValidationJob.worker_id == worker_id)
+        if existing.lease_token is not None:
+            if lease_token != existing.lease_token:
+                return None
+            filters.append(AsyncValidationJob.lease_token == lease_token)
+
+    reserved_to_release = existing.reserved_seconds
+    updated = (
+        db.query(AsyncValidationJob)
+        .filter(*filters)
+        .update(
+            {
+                AsyncValidationJob.status: target_status,
+                AsyncValidationJob.finalization_status: "finalized",
+                AsyncValidationJob.finalization_error: None,
+                AsyncValidationJob.lease_token: None,
+                AsyncValidationJob.lease_expires_at: None,
+                AsyncValidationJob.reserved_seconds: 0,
+                AsyncValidationJob.completed_at: cur,
+                AsyncValidationJob.updated_at: cur,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.rollback()
+        return None
+
+    if reserved_to_release > 0:
+        controller.release_reserved_capacity(db, reserved_seconds=reserved_to_release, now=cur)
+    controller.record_activity(db, elapsed_seconds=elapsed_seconds, now=cur)
+    db.commit()
+    return db.get(AsyncValidationJob, job_id)
+
+
+def find_stale_finalizing_jobs(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    include_failed_finalization: bool = True,
+) -> list[AsyncValidationJob]:
+    """Find jobs stuck in `finalizing` (either lease expired or previous finalization errored)."""
+    cur = _as_utc(now) or _utcnow()
+    jobs = (
+        db.query(AsyncValidationJob)
+        .filter(AsyncValidationJob.status == "finalizing")
+        .order_by(AsyncValidationJob.updated_at.asc())
+        .all()
+    )
+    out: list[AsyncValidationJob] = []
+    for job in jobs:
+        exp = _as_utc(job.lease_expires_at)
+        if (include_failed_finalization and job.finalization_status == "failed") or exp is None or exp <= cur:
+            out.append(job)
+    return out
 
 
 def cancel_job(

@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CODEDNA_EXECUTION_PROVIDER=modal PAYG_MODE=true CODEDNA_MODAL_REQUIRE_DIGEST=true CODEDNA_PRODUCT_WALL_SECONDS=120
+WORKDIR /app
+COPY validation-engine/requirements.txt /tmp/requirements.txt
+COPY validation-engine/requirements-modal.txt /tmp/requirements-modal.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt -r /tmp/requirements-modal.txt
+COPY validation-engine/app /app/validation-engine/app
+COPY scripts/worker_agent.py scripts/modal_job_consumer.py /app/scripts/
+RUN useradd --system --uid 10001 consumer && chown -R consumer:consumer /app
+USER consumer
+CMD ["python", "scripts/modal_job_consumer.py", "--local-engine"]
