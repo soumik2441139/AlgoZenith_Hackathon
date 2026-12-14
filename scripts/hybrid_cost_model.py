@@ -55,17 +55,24 @@ R2_PAID_GB_USD = 0.0185
 
 
 def _modal_sandbox_cost_usd_per_submission(mode: str) -> dict[str, float]:
-    """Detailed per-submission Modal Sandbox compute breakdown (incl. 10% retry/failure overhead)."""
+    """Detailed per-submission Modal Sandbox compute breakdown (incl. 10% retry/failure overhead).
+
+    Accounts for actual CodeDNA SandboxRunner invocation counts (separate ephemeral sandbox per compile & run):
+      - Programmer Mode: 2 compiles + ~20 ref/cand runs + ~12 minimization runs = ~34 sandbox invocations
+      - Problem Setter Mode (6 mutants avg): 7 compiles + ~12 ref runs + ~36 mutant runs = ~55 sandbox invocations
+    """
     if mode == "programmer":
-        # 2 compiles (ref + cand: 5s each @ 1 vCPU, 0.5 GiB) + ~15 test runs (15s @ 1 vCPU, 0.125 GiB)
-        # + counterexample shrinking (~8s @ 1 vCPU, 0.125 GiB) + create/cleanup overhead (4s @ 0.5 vCPU, 0.25 GiB)
-        core_sec = (10.0 * 1.0) + (15.0 * 1.0) + (8.0 * 1.0) + (4.0 * 0.5)
-        gib_sec = (10.0 * 0.5) + (15.0 * 0.125) + (8.0 * 0.125) + (4.0 * 0.25)
+        invocations = 34
+        # 2 compiles (5s each @ 1 vCPU, 0.5 GiB) + ~32 short runs (~1s avg @ 1 vCPU, 0.125 GiB)
+        # + ~0.5s create/cleanup overhead per invocation
+        core_sec = (10.0 * 1.0) + (32.0 * 1.0) + (invocations * 0.5 * 0.5)
+        gib_sec = (10.0 * 0.5) + (32.0 * 0.125) + (invocations * 0.5 * 0.25)
     elif mode == "problem_setter":
-        # 1 ref compile (5s) + 6 mutant compiles avg (30s @ 1 vCPU, 0.5 GiB)
-        # + test matrix execution (~60s @ 1 vCPU, 0.125 GiB) + create/cleanup overhead (12s @ 0.5 vCPU, 0.25 GiB)
-        core_sec = (35.0 * 1.0) + (60.0 * 1.0) + (12.0 * 0.5)
-        gib_sec = (35.0 * 0.5) + (60.0 * 0.125) + (12.0 * 0.25)
+        invocations = 55
+        # 7 compiles (5s each @ 1 vCPU, 0.5 GiB) + ~48 runs (~1.2s avg @ 1 vCPU, 0.125 GiB)
+        # + ~0.5s create/cleanup overhead per invocation
+        core_sec = (35.0 * 1.0) + (57.6 * 1.0) + (invocations * 0.5 * 0.5)
+        gib_sec = (35.0 * 0.5) + (57.6 * 0.125) + (invocations * 0.5 * 0.25)
     else:
         raise ValueError(f"Unknown mode: {mode}")
 
@@ -73,7 +80,12 @@ def _modal_sandbox_cost_usd_per_submission(mode: str) -> dict[str, float]:
     core_sec *= 1.10
     gib_sec *= 1.10
     raw_usd = core_sec * MODAL_SB_CPU_USD_PER_SEC + gib_sec * MODAL_SB_MEM_USD_PER_GIB_SEC
-    return {"core_sec": round(core_sec, 2), "gib_sec": round(gib_sec, 2), "raw_usd": round(raw_usd, 6)}
+    return {
+        "sandbox_invocations": invocations,
+        "core_sec": round(core_sec, 2),
+        "gib_sec": round(gib_sec, 2),
+        "raw_usd": round(raw_usd, 6),
+    }
 
 
 @dataclass(frozen=True)

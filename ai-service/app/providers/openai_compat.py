@@ -89,17 +89,29 @@ class OpenAICompatProvider(BaseAIProvider):
             payload["response_format"] = {"type": "json_object"}
 
         reserved = 0.0
+        reservation_id: str | None = None
         if budget_guard is not None:
             # UTF-8 bytes plus framing margin is a conservative token upper bound
             # for these byte-tokenized providers, unlike a fixed prompt estimate.
             prompt_bound = len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + 512
-            allowed, reason, reserved = budget_guard.reserve_live_call(
-                user_scope, estimated_prompt_tokens=prompt_bound,
-                estimated_completion_tokens=max_tokens,
-            )
+            if hasattr(budget_guard, "reserve_live_call_with_id"):
+                allowed, reason, reserved, reservation_id = budget_guard.reserve_live_call_with_id(
+                    user_scope,
+                    estimated_prompt_tokens=prompt_bound,
+                    estimated_completion_tokens=max_tokens,
+                )
+            else:
+                allowed, reason, reserved = budget_guard.reserve_live_call(
+                    user_scope,
+                    estimated_prompt_tokens=prompt_bound,
+                    estimated_completion_tokens=max_tokens,
+                )
             if not allowed:
-                raise ProviderError(ProviderErrorKind.COST_CONTROL,
-                                    f"AI cost control active ({reason}).", retryable=False)
+                raise ProviderError(
+                    ProviderErrorKind.COST_CONTROL,
+                    f"AI cost control active ({reason}).",
+                    retryable=False,
+                )
 
         try:
             response = await client.post(
@@ -109,12 +121,16 @@ class OpenAICompatProvider(BaseAIProvider):
                 timeout=self._settings.ai_timeout_seconds,
             )
         except httpx.TimeoutException as exc:
+            if budget_guard is not None and reservation_id and hasattr(budget_guard, "reconcile_reservation"):
+                budget_guard.reconcile_reservation(reservation_id=reservation_id, billing_outcome="unknown")
             raise ProviderError(
                 ProviderErrorKind.TIMEOUT,
                 f"AI provider timed out after {self._settings.ai_timeout_seconds}s.",
                 retryable=True,
             ) from exc
         except httpx.HTTPError as exc:
+            if budget_guard is not None and reservation_id and hasattr(budget_guard, "reconcile_reservation"):
+                budget_guard.reconcile_reservation(reservation_id=reservation_id, billing_outcome="unknown")
             raise ProviderError(
                 ProviderErrorKind.UNAVAILABLE,
                 redact_secrets(f"AI provider network error: {type(exc).__name__}"),
@@ -192,9 +208,21 @@ class OpenAICompatProvider(BaseAIProvider):
             type(usage.get(k)) is int and usage[k] >= 0
             for k in ("prompt_tokens", "completion_tokens")
         ):
-            budget_guard.reconcile_usage(reserved_usd=reserved,
-                                         prompt_tokens=usage["prompt_tokens"],
-                                         completion_tokens=usage["completion_tokens"])
+            if reservation_id and hasattr(budget_guard, "reconcile_reservation"):
+                budget_guard.reconcile_reservation(
+                    reservation_id=reservation_id,
+                    prompt_tokens=usage["prompt_tokens"],
+                    completion_tokens=usage["completion_tokens"],
+                    billing_outcome="confirmed",
+                )
+            else:
+                budget_guard.reconcile_usage(
+                    reserved_usd=reserved,
+                    prompt_tokens=usage["prompt_tokens"],
+                    completion_tokens=usage["completion_tokens"],
+                )
+        elif budget_guard is not None and reservation_id and hasattr(budget_guard, "reconcile_reservation"):
+            budget_guard.reconcile_reservation(reservation_id=reservation_id, billing_outcome="unknown")
         return content, usage
 
     async def generate_json(

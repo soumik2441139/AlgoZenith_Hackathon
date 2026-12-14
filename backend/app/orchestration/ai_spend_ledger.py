@@ -1,25 +1,35 @@
-"""PostgreSQL-backed transactional AI spending & per-actor quota ledger.
+"""PostgreSQL-backed transactional AI spending & per-actor quota ledger with idempotent reservations.
 
-Replaces mutable JSON / object-storage ledgers so multi-replica or scale-to-zero
-Azure Container Apps deployments preserve:
-  - Per-actor daily request ceilings
-  - Global daily request & monthly USD expenditure ceilings
-  - Atomic pre-reservation (`SELECT ... FOR UPDATE` on PostgreSQL) BEFORE every
-    provider transport attempt, retry, or repair call
-  - Conservative settlement when provider billing outcome is uncertain (reserved amount
-    is retained as spent rather than refunded)
-  - Fail-closed behavior on any database/storage error
+Provides:
+  - `PostgresAISpendLedger`: ACID row-locked reservations (`SELECT ... FOR UPDATE`) with unique
+    `reservation_id`s persisted in `ai_spend_reservations`.
+  - Duplicate settlement rejection (`DuplicateSettlementError`) and invalid billing amount rejection.
+  - Conservative settlement when provider billing outcome is uncertain (`unknown` retains full reserved USD).
+  - `PostgresBudgetGuardAdapter`: Drop-in adapter compatible with `OpenAICompatProvider.generate_json_budgeted`
+    so every primary request, retry, and repair call reserves and settles against PostgreSQL.
 """
 
 from __future__ import annotations
 
 import math
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
-from database.models import AISpendLedger
+from database.models import AISpendLedger, AISpendReservationRecord
+
+DEFAULT_INPUT_USD_PER_1M = 0.30
+DEFAULT_OUTPUT_USD_PER_1M = 1.20
+
+
+def estimate_cost_usd(prompt_tokens: int, completion_tokens: int) -> float:
+    return (
+        max(0, prompt_tokens) * (DEFAULT_INPUT_USD_PER_1M / 1_000_000.0)
+        + max(0, completion_tokens) * (DEFAULT_OUTPUT_USD_PER_1M / 1_000_000.0)
+    )
 
 
 def _utcnow() -> datetime:
@@ -30,8 +40,13 @@ class AISpendDeniedError(RuntimeError):
     """Raised fail-closed when AI spending/quota limits are exceeded or ledger storage fails."""
 
 
+class DuplicateSettlementError(AISpendDeniedError):
+    """Raised when an already-settled reservation_id is settled a second time."""
+
+
 @dataclass(frozen=True)
 class SpendReservation:
+    reservation_id: str
     actor_id: str
     day_window: str
     month_window: str
@@ -40,7 +55,7 @@ class SpendReservation:
 
 
 class PostgresAISpendLedger:
-    """Transactional ACID AI spending guard backed by `ai_spend_ledger`."""
+    """Transactional ACID AI spending guard backed by `ai_spend_ledger` & `ai_spend_reservations`."""
 
     def __init__(
         self,
@@ -85,7 +100,7 @@ class PostgresAISpendLedger:
         attempt_kind: str = "primary",
         now: datetime | None = None,
     ) -> SpendReservation:
-        """Atomically reserve quota + USD before any provider transport attempt (primary, retry, or repair)."""
+        """Atomically reserve quota + USD with a unique `reservation_id` before any transport attempt."""
         if not actor_id or not actor_id.strip():
             raise AISpendDeniedError("Authenticated or scoped actor_id is required for AI reservation.")
         if not math.isfinite(estimated_usd) or estimated_usd < 0:
@@ -95,9 +110,9 @@ class PostgresAISpendLedger:
         day_w = f"day:{cur.strftime('%Y-%m-%d')}"
         month_w = f"month:{cur.strftime('%Y-%m')}"
         actor_scope = f"actor:{actor_id.strip()}"
+        res_id = f"res_{uuid.uuid4().hex[:16]}"
 
         try:
-            # Lock in deterministic canonical key order to prevent deadlocks across concurrent workers
             g_day = self._lock_row(db, "global", day_w, cur)
             g_month = self._lock_row(db, "global", month_w, cur)
             a_day = self._lock_row(db, actor_scope, day_w, cur)
@@ -126,8 +141,22 @@ class PostgresAISpendLedger:
             g_month.request_count += 1
             g_month.reserved_usd = round(g_month.reserved_usd + estimated_usd, 8)
             g_month.updated_at = cur
+
+            db.add(
+                AISpendReservationRecord(
+                    reservation_id=res_id,
+                    actor_id=actor_id.strip(),
+                    day_window=day_w,
+                    month_window=month_w,
+                    attempt_kind=attempt_kind,
+                    reserved_usd=estimated_usd,
+                    status="reserved",
+                    created_at=cur,
+                )
+            )
             db.commit()
             return SpendReservation(
+                reservation_id=res_id,
                 actor_id=actor_id.strip(),
                 day_window=day_w,
                 month_window=month_w,
@@ -146,39 +175,143 @@ class PostgresAISpendLedger:
     def settle(
         self,
         db: Session,
-        reservation: SpendReservation,
+        reservation: SpendReservation | str,
         *,
         actual_usd: float | None,
         billing_outcome: str = "confirmed",  # confirmed | unknown | definitely_unbilled
         now: datetime | None = None,
-    ) -> dict[str, float]:
-        """Settle a prior reservation conservatively.
+    ) -> dict[str, Any]:
+        """Settle a unique reservation_id idempotently; reject duplicate settlement & invalid amounts."""
+        if billing_outcome not in {"confirmed", "unknown", "definitely_unbilled"}:
+            raise ValueError(f"Invalid billing_outcome: {billing_outcome!r}")
+        if actual_usd is not None and (not math.isfinite(actual_usd) or actual_usd < 0):
+            raise ValueError(f"Invalid negative or non-finite actual_usd: {actual_usd!r}")
 
-        - `confirmed`: releases reservation and adds `actual_usd` (or `reserved_usd` if None).
-        - `unknown`: (e.g. network timeout after HTTP send) conservatively charges full `reserved_usd`!
-        - `definitely_unbilled`: (e.g. local validation error before transport) releases reservation with $0 spent.
-        """
+        res_id = reservation.reservation_id if isinstance(reservation, SpendReservation) else str(reservation)
         cur = now or _utcnow()
+
         try:
-            g_month = self._lock_row(db, "global", reservation.month_window, cur)
-            g_month.reserved_usd = round(max(0.0, g_month.reserved_usd - reservation.reserved_usd), 8)
+            dialect = db.bind.dialect.name if db.bind is not None else ""
+            q = db.query(AISpendReservationRecord).filter(AISpendReservationRecord.reservation_id == res_id)
+            if dialect in {"postgresql", "mysql", "oracle", "mssql"}:
+                q = q.with_for_update()
+            rec = q.first()
+            if rec is None:
+                db.rollback()
+                raise AISpendDeniedError(f"Unknown AI spend reservation_id: {res_id}")
+            if rec.status == "settled":
+                db.rollback()
+                raise DuplicateSettlementError(f"Reservation '{res_id}' was already settled.")
+
+            g_month = self._lock_row(db, "global", rec.month_window, cur)
+            g_month.reserved_usd = round(max(0.0, g_month.reserved_usd - rec.reserved_usd), 8)
             if billing_outcome == "definitely_unbilled":
                 charge = 0.0
             elif billing_outcome == "unknown" or actual_usd is None:
-                charge = reservation.reserved_usd
+                charge = rec.reserved_usd
             else:
-                charge = max(0.0, float(actual_usd))
+                charge = float(actual_usd)
             g_month.spent_usd = round(g_month.spent_usd + charge, 8)
             g_month.updated_at = cur
+
+            rec.actual_usd = charge
+            rec.status = "settled"
+            rec.billing_outcome = billing_outcome
+            rec.settled_at = cur
             db.commit()
             return {
+                "reservation_id": res_id,
                 "charged_usd": charge,
                 "monthly_spent_usd": g_month.spent_usd,
                 "monthly_reserved_usd": g_month.reserved_usd,
             }
+        except (AISpendDeniedError, ValueError):
+            raise
         except Exception as exc:
             try:
                 db.rollback()
             except Exception:
                 pass
             raise AISpendDeniedError(f"AI spend settlement failed closed: {exc}") from exc
+
+
+class PostgresBudgetGuardAdapter:
+    """Drop-in `AIBudgetGuard`-compatible wrapper wiring `OpenAICompatProvider` to PostgreSQL."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker,
+        ledger: PostgresAISpendLedger,
+    ) -> None:
+        self._session_factory = session_factory
+        self._ledger = ledger
+        self.last_reservation_id: str | None = None
+
+    def reserve_live_call_with_id(
+        self,
+        user_scope: str | None = None,
+        *,
+        estimated_prompt_tokens: int = 800,
+        estimated_completion_tokens: int = 600,
+        attempt_kind: str = "primary",
+    ) -> tuple[bool, str | None, float, str | None]:
+        est_usd = estimate_cost_usd(estimated_prompt_tokens, estimated_completion_tokens)
+        with self._session_factory() as db:
+            try:
+                res = self._ledger.reserve(
+                    db,
+                    actor_id=user_scope or "anonymous",
+                    estimated_usd=est_usd,
+                    attempt_kind=attempt_kind,
+                )
+                self.last_reservation_id = res.reservation_id
+                return True, None, res.reserved_usd, res.reservation_id
+            except AISpendDeniedError as exc:
+                return False, str(exc), 0.0, None
+
+    def reserve_live_call(
+        self,
+        user_scope: str | None = None,
+        *,
+        estimated_prompt_tokens: int = 800,
+        estimated_completion_tokens: int = 600,
+    ) -> tuple[bool, str | None, float]:
+        allowed, reason, est_usd, _ = self.reserve_live_call_with_id(
+            user_scope,
+            estimated_prompt_tokens=estimated_prompt_tokens,
+            estimated_completion_tokens=estimated_completion_tokens,
+        )
+        return allowed, reason, est_usd
+
+    def reconcile_reservation(
+        self,
+        *,
+        reservation_id: str,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        billing_outcome: str = "confirmed",
+    ) -> float:
+        actual = (
+            estimate_cost_usd(prompt_tokens, completion_tokens)
+            if prompt_tokens is not None and completion_tokens is not None
+            else None
+        )
+        with self._session_factory() as db:
+            res = self._ledger.settle(db, reservation_id, actual_usd=actual, billing_outcome=billing_outcome)
+            return float(res["charged_usd"])
+
+    def reconcile_usage(
+        self,
+        *,
+        reserved_usd: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> float:
+        if not self.last_reservation_id:
+            return estimate_cost_usd(prompt_tokens, completion_tokens)
+        return self.reconcile_reservation(
+            reservation_id=self.last_reservation_id,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            billing_outcome="confirmed",
+        )

@@ -333,3 +333,21 @@ class AISpendLedger(Base):
     reserved_usd = Column(Float, nullable=False, default=0.0)
     spent_usd = Column(Float, nullable=False, default=0.0)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AISpendReservationRecord(Base):
+    """Unique per-attempt AI spending reservation record for idempotent settlement."""
+
+    __tablename__ = "ai_spend_reservations"
+
+    reservation_id = Column(String(64), primary_key=True)
+    actor_id = Column(String(128), nullable=False, index=True)
+    day_window = Column(String(32), nullable=False)
+    month_window = Column(String(32), nullable=False)
+    attempt_kind = Column(String(32), nullable=False, default="primary")
+    reserved_usd = Column(Float, nullable=False)
+    actual_usd = Column(Float, nullable=True)
+    status = Column(String(32), nullable=False, default="reserved", index=True)  # reserved | settled
+    billing_outcome = Column(String(32), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    settled_at = Column(DateTime(timezone=True), nullable=True)

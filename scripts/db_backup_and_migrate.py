@@ -40,6 +40,7 @@ from database.db import DEFAULT_PROFILE_ID, create_db_engine, init_schema
 from database.models import (
     AIAnalysisRecord,
     AISpendLedger,
+    AISpendReservationRecord,
     AsyncValidationJob,
     JobDispatchOutbox,
     MistakeEntity,
@@ -72,6 +73,7 @@ MIGRATION_MODELS = [
     WorkerRuntimeLedger,
     JobDispatchOutbox,
     AISpendLedger,
+    AISpendReservationRecord,
 ]
 
 
@@ -156,6 +158,7 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                         WorkerRuntimeLedger,
                         JobDispatchOutbox,
                         AISpendLedger,
+                        AISpendReservationRecord,
                     }:
                         raise ValueError(f"Required source table is missing: {table_name}")
                     src_rows = []  # pre-auth / pre-quota / pre-payg historical schema

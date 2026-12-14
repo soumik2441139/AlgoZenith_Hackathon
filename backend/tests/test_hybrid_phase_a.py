@@ -161,6 +161,7 @@ def test_2_modal_sandbox_contract_isolation_limits_and_cleanup() -> None:
     # Timeout still guarantees terminate() cleanup
     timeout_sb = FakeModalSandbox(raise_on_wait=TimeoutError("deadline exceeded"))
     t_runner = ModalSandboxRunner(
+        image_ref="codedna-sandbox:local",
         token_id="tok-id",
         token_secret="tok-secret",
         sandbox_factory=lambda **_: timeout_sb,
@@ -172,6 +173,7 @@ def test_2_modal_sandbox_contract_isolation_limits_and_cleanup() -> None:
     # Output limit truncation & OOM (137) handling
     big_sb = FakeModalSandbox(stdout=b"A" * 20000, stderr=START_MARKER, returncode=0)
     o_runner = ModalSandboxRunner(
+        image_ref="codedna-sandbox:local",
         token_id="tok-id",
         token_secret="tok-secret",
         sandbox_factory=lambda **_: big_sb,
@@ -182,6 +184,7 @@ def test_2_modal_sandbox_contract_isolation_limits_and_cleanup() -> None:
 
     oom_sb = FakeModalSandbox(stdout=b"", stderr=START_MARKER, returncode=137)
     m_runner = ModalSandboxRunner(
+        image_ref="codedna-sandbox:local",
         token_id="tok-id",
         token_secret="tok-secret",
         sandbox_factory=lambda **_: oom_sb,
@@ -493,7 +496,7 @@ def test_7_encrypted_r2_backup_sentry_scrubbing_and_hybrid_cost_model(tmp_path: 
     # Hybrid Modal Sandbox cost model invariants
     report = build_full_hybrid_report()
     assert report["per_submission_modal_sandbox"]["problem_setter"]["raw_usd"] > (
-        2.5 * report["per_submission_modal_sandbox"]["programmer"]["raw_usd"]
+        2.0 * report["per_submission_modal_sandbox"]["programmer"]["raw_usd"]
     )
     blended_500 = evaluate_hybrid_workload(500, workload_profile="blended_80_20")
     assert blended_500.meets_450_current is True
