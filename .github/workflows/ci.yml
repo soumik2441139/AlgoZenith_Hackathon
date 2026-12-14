@@ -229,11 +229,12 @@ jobs:
           echo "CODEDNA_IMAGE_TAG=${TAG}" >> "$GITHUB_ENV"
 
           docker tag codedna-sandbox:local "ghcr.io/${OWNER_LOWER}/codedna-sandbox:${TAG}"
-          for svc in frontend backend ai-service; do
+          for svc in frontend backend ai-service modal-consumer; do
             case "$svc" in
               frontend)   CTX="."; DF="frontend/Dockerfile" ;;
               backend)    CTX="."; DF="backend/Dockerfile" ;;
               ai-service) CTX="./ai-service"; DF="ai-service/Dockerfile" ;;
+              modal-consumer) CTX="."; DF="scripts/Dockerfile.modal-consumer" ;;
             esac
             IMG="ghcr.io/${OWNER_LOWER}/codedna-${svc}:${TAG}"
             docker buildx build \
@@ -243,6 +244,9 @@ jobs:
               --cache-to "type=gha,scope=${svc},mode=max" \
               --load "$CTX"
           done
+      - name: Verify packaged Modal SDK contract without provider calls
+        run: |
+          docker run --rm --entrypoint python "ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-modal-consumer:${CODEDNA_IMAGE_TAG}" -c "import inspect,modal; assert modal.__version__ == '0.77.0'; s=str(inspect.signature(modal.Sandbox.create)); assert 'tuple' in s and 'block_network' in s; import scripts.modal_job_consumer; print('Pinned SDK and packaged consumer imported without credentials')"
       - name: App-container Compose smoke test (frontend -> backend -> ai-service)
         run: |
           set -euo pipefail
@@ -277,7 +281,7 @@ jobs:
           echo "## Verified Release Manifest (${CODEDNA_IMAGE_TAG})" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
-          for svc in frontend backend ai-service sandbox; do
+          for svc in frontend backend ai-service sandbox modal-consumer; do
             IMG="ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-${svc}:${CODEDNA_IMAGE_TAG}"
             docker push "$IMG"
             REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMG")

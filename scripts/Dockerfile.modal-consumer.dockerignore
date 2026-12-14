@@ -1,0 +1,9 @@
+**
+!validation-engine/
+!validation-engine/app/
+!validation-engine/app/**
+!validation-engine/requirements.txt
+!validation-engine/requirements-modal.txt
+!scripts/
+!scripts/worker_agent.py
+!scripts/modal_job_consumer.py
