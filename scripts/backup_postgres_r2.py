@@ -343,7 +343,7 @@ def run_pg_restore(dump_path: Path, target_database_url: str) -> dict[str, Any]:
     psql = shutil.which("psql")
     if psql:
         extract = subprocess.run(
-            [pg_restore, "--clean", "--if-exists", "--no-owner", "--no-privileges", str(dump_path)],
+            [pg_restore, "--clean", "--if-exists", "--no-owner", "--no-privileges", "-f", "-", str(dump_path)],
             capture_output=True,
             check=False,
         )
