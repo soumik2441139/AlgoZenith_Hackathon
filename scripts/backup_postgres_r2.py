@@ -206,7 +206,12 @@ def select_expired_backup_sets(
         if lm > entry["last_modified"]:
             entry["last_modified"] = lm
 
-    ordered = sorted(sets.values(), key=lambda s: s["last_modified"], reverse=True)
+    # Orphan objects are not recoverable backups and cannot displace complete
+    # pairs from the three-set safety floor. Leave orphan cleanup explicit.
+    complete = [entry for entry in sets.values()
+                if any(key.endswith('.dump.enc') for key in entry['keys'])
+                and any(key.endswith('.manifest.json') for key in entry['keys'])]
+    ordered = sorted(complete, key=lambda s: s["last_modified"], reverse=True)
     cur = now or datetime.now(timezone.utc)
     cutoff = cur - timedelta(days=max(1, retention_days))
     expired_keys: list[str] = []

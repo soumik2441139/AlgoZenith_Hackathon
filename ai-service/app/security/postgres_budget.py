@@ -363,7 +363,7 @@ class PostgresAIBudgetGuard:
                     return False
 
                 reserved_usd = float(res_row["reserved_usd"])
-                if billing_outcome == "known" and prompt_tokens is not None and completion_tokens is not None:
+                if billing_outcome in {"known", "confirmed"} and prompt_tokens is not None and completion_tokens is not None:
                     if prompt_tokens < 0 or completion_tokens < 0:
                         db.rollback()
                         return False

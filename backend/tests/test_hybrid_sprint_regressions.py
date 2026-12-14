@@ -244,27 +244,43 @@ def test_h1_modal_webhook_and_submit_fail_closed_when_consumer_unconfigured(monk
 def test_h1_modal_consumer_end_to_end_both_modes_without_azure_vm(monkeypatch):
     """Authenticated Programmer Mode + Problem Setter Mode submit -> durable Modal consumer ->
     terminal persisted reports, Explanations, Mistake Memory, MutationReport with ZERO Azure VM starts."""
-    from fastapi import FastAPI
-
     SessionFactory = _make_sqlite_session_factory()
     main_mod, ctrl, vm_plane = _setup_backend_app(SessionFactory, monkeypatch, execution_provider="modal", qstash_enabled=False)
 
-    # Mock Modal validation-engine app reporting execution_provider="modal" & sandbox_ready=True
-    mock_engine = FastAPI()
+    # Exercise the actual engine generation/comparison/reduction/mutation routes,
+    # replacing only the external sandbox transport with an explicit simulation.
+    import struct
+    from app.main import create_app as create_engine_app
+    from app.modal_sandbox import ModalSandboxRunner, ModalSpendGuard
+    from app.execution import START_MARKER
 
-    @mock_engine.get("/health")
-    def _health():
-        return {"status": "ok", "sandbox_ready": True, "execution_provider": "modal"}
+    class SandboxTransport:
+        def __init__(self, spec):
+            self.operation = spec['command'][-1]
+            self.stdin = io.BytesIO()
+            self.stderr = io.BytesIO(START_MARKER)
+            self.returncode = 0
 
-    @mock_engine.post("/api/v1/validate")
-    def _validate(body: dict):
-        return _make_valid_programmer_report(body.get("problem_id", "max-element-negative"))
+        def wait(self):
+            payload = self.stdin.getvalue()
+            if self.operation == 'compile':
+                output = b'\x7fELF' + payload
+            else:
+                size = struct.unpack('!I', payload[:4])[0]
+                source = payload[4:4+size]
+                values = list(map(int, payload[4+size:].split()))[1:]
+                answer = 0 if b'cout<<0' in source else max(values)
+                output = f'{answer}\n'.encode()
+            self.stdout = io.BytesIO(output)
 
-    @mock_engine.post("/api/v1/evaluate-suite")
-    def _eval_suite(body: dict):
-        return _make_valid_mutation_report()
+        def terminate(self): pass
 
-    engine_client = TestClient(mock_engine)
+    runner = ModalSandboxRunner(image_ref='test@sha256:' + 'a'*64,
+        token_id='test', token_secret='test', require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5),
+        sandbox_factory=lambda **spec: SandboxTransport(spec))
+    runner.identity = lambda: 'simulated-modal-transport'
+    engine_client = TestClient(create_engine_app(runner))
     triggered_jobs: list[str] = []
 
     class RecordingTrigger:

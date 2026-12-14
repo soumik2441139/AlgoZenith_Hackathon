@@ -24,6 +24,7 @@ Live Modal sandbox execution requires a separately authorized staging run.
 from __future__ import annotations
 
 import json
+import base64
 import logging
 import math
 import os
@@ -44,13 +45,14 @@ from .execution import (
 )
 from .inputs import MAX_STDIN_BYTES
 from .models import ExecutionResult
+from .modal_wire import WIRE_WRAPPER
 
 _LOG = logging.getLogger(__name__)
 _DIGEST_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 
 # Modal Sandbox non-preemptible 3x rates (USD/sec)
-MODAL_SB_CPU_USD_PER_SEC = 0.0000131 * 3.0
-MODAL_SB_MEM_USD_PER_GIB_SEC = 0.00000222 * 3.0
+MODAL_SB_CPU_USD_PER_SEC = 0.00003942
+MODAL_SB_MEM_USD_PER_GIB_SEC = 0.00000667
 MODAL_CPU_HARD_TUPLE = (1.0, 1.0)
 
 
@@ -70,7 +72,8 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _run_with_deadline(fn: Callable[[], Any], deadline: float, op_name: str) -> Any:
+def _run_with_deadline(fn: Callable[[], Any], deadline: float, op_name: str,
+                       on_late_result: Callable[[Any], None] | None = None) -> Any:
     """Execute a blocking SDK/control call bounded by one overall wall-clock deadline (H7)."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -79,10 +82,19 @@ def _run_with_deadline(fn: Callable[[], Any], deadline: float, op_name: str) -> 
     result_box: list[Any] = []
     error_box: list[BaseException] = []
     done = threading.Event()
+    state_lock = threading.Lock()
+    abandoned = [False]
 
     def _target() -> None:
         try:
-            result_box.append(fn())
+            result = fn()
+            with state_lock:
+                late = abandoned[0]
+                if not late:
+                    result_box.append(result)
+                done.set()
+            if late and on_late_result is not None:
+                on_late_result(result)
         except BaseException as exc:  # pragma: no cover - propagated to caller
             error_box.append(exc)
         finally:
@@ -92,7 +104,10 @@ def _run_with_deadline(fn: Callable[[], Any], deadline: float, op_name: str) -> 
     worker.start()
     finished = done.wait(timeout=remaining)
     if not finished:
-        raise _OperationDeadlineExceeded(f"Modal sandbox {op_name} stalled past wall-clock deadline.")
+        with state_lock:
+            if not done.is_set():
+                abandoned[0] = True
+                raise _OperationDeadlineExceeded(f"Modal sandbox {op_name} stalled past wall-clock deadline.")
     if error_box:
         raise error_box[0]
     return result_box[0] if result_box else None
@@ -135,9 +150,12 @@ def _read_bounded_stream(stream: Any, limit: int, chunk_size: int = 4096) -> tup
             return bytes(buf), overflowed
         except TypeError as exc:
             # M1: NEVER fall back to unbounded bare read_fn()
-            raise UnsupportedStreamError(
-                f"Stream {type(stream).__name__}.read() does not accept a byte bound (refusing unbounded read)."
-            ) from exc
+            if buf or not hasattr(stream, "__iter__"):
+                raise UnsupportedStreamError(
+                    f"Stream {type(stream).__name__}.read() does not accept a byte bound (refusing unbounded read)."
+                ) from exc
+            # Modal StreamReader provides whole-stream read() plus bounded chunk
+            # iteration. Never call its unbounded read; use the iterator below.
 
     # Iterable chunk stream (Modal StreamReader protocol)
     try:
@@ -617,7 +635,7 @@ class ModalSandboxRunner:
         try:
             import modal  # noqa: F401
             return True
-        except ImportError:
+        except (ImportError, RuntimeError):
             return False
 
     def available(self) -> bool:
@@ -679,7 +697,7 @@ class ModalSandboxRunner:
         app = modal.App.lookup(self.app_name, create_if_missing=False)
         image = modal.Image.from_registry(self.image_ref)
         return modal.Sandbox.create(
-            *spec["command"],
+            '/usr/bin/python3', '-I', '-c', WIRE_WRAPPER, operation,
             app=app,
             image=image,
             cpu=cpu_hard,
@@ -753,6 +771,7 @@ class ModalSandboxRunner:
                 ),
                 deadline,
                 "create",
+                on_late_result=self._cleanup_sandbox,
             )
             self.invocation_count += 1
 
@@ -770,16 +789,32 @@ class ModalSandboxRunner:
             _run_with_deadline(lambda: sb.wait(), deadline, "wait")
 
             returncode = getattr(sb, "returncode", None)
+            wire = self._sandbox_factory is None
+            wire_stdout_limit = 4 * ((stdout_limit + 3) // 3) if wire else stdout_limit
+            wire_stderr_limit = 4 * ((stderr_limit + 3) // 3) if wire else stderr_limit
             raw_stdout, out_overflow = _run_with_deadline(
-                lambda: _read_bounded_stream(getattr(sb, "stdout", None), stdout_limit),
+                lambda: _read_bounded_stream(getattr(sb, "stdout", None), wire_stdout_limit),
                 deadline,
                 "stdout_read",
             )
             raw_stderr, err_overflow = _run_with_deadline(
-                lambda: _read_bounded_stream(getattr(sb, "stderr", None), stderr_limit),
+                lambda: _read_bounded_stream(getattr(sb, "stderr", None), wire_stderr_limit),
                 deadline,
                 "stderr_read",
             )
+
+            if wire:
+                if out_overflow or err_overflow:
+                    return b"", ExecutionResult(status="output_limit")
+                try:
+                    raw_stdout = base64.b64decode(raw_stdout, validate=True)
+                    raw_stderr = base64.b64decode(raw_stderr, validate=True)
+                except ValueError:
+                    return b"", _infra_error("Modal sandbox returned an invalid ASCII wire envelope.")
+                out_overflow = len(raw_stdout) > stdout_limit
+                err_overflow = len(raw_stderr) > stderr_limit
+                raw_stdout = raw_stdout[:stdout_limit]
+                raw_stderr = raw_stderr[:stderr_limit]
 
             if not raw_stderr.startswith(START_MARKER):
                 return b"", _infra_error("Modal sandbox did not confirm that the isolated program started.")
@@ -839,8 +874,11 @@ class ModalSandboxRunner:
             return b"", _infra_error(f"Modal sandbox control error: {exc}")
         finally:
             if sb is not None:
-                cleanup_deadline = time.monotonic() + self._cleanup_timeout_seconds
-                try:
-                    _run_with_deadline(lambda: sb.terminate(), cleanup_deadline, "terminate")
-                except BaseException as cleanup_exc:
-                    self._record_cleanup_failure(sb, cleanup_exc)
+                self._cleanup_sandbox(sb)
+
+    def _cleanup_sandbox(self, sb: Any) -> None:
+        cleanup_deadline = time.monotonic() + self._cleanup_timeout_seconds
+        try:
+            _run_with_deadline(lambda: sb.terminate(), cleanup_deadline, "terminate")
+        except BaseException as cleanup_exc:
+            self._record_cleanup_failure(sb, cleanup_exc)

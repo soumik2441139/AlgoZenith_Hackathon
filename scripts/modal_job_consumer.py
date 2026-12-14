@@ -22,6 +22,9 @@ import logging
 import os
 import socket
 import sys
+import subprocess
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +38,32 @@ from scripts.worker_agent import poll_once
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s codedna.modal_consumer %(message)s")
 logger = logging.getLogger("codedna.modal_consumer")
+
+
+@contextmanager
+def local_modal_engine():
+    """Own a private engine child for the lifetime of this ACA job execution."""
+    engine_dir = REPO_ROOT / "validation-engine"
+    env = {**os.environ, "CODEDNA_EXECUTION_PROVIDER": "modal"}
+    env.setdefault("CODEDNA_PRODUCT_WALL_SECONDS", "120")
+    child = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app",
+        "--host", "127.0.0.1", "--port", "8002"], cwd=engine_dir, env=env)
+    try:
+        for _ in range(40):
+            if child.poll() is not None:
+                raise RuntimeError("Local Modal engine exited during startup")
+            if verify_modal_engine_ready("http://127.0.0.1:8002", timeout=0.5):
+                yield "http://127.0.0.1:8002"
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Local Modal engine did not become ready; refusing job claims")
+    finally:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
 
 
 def verify_modal_engine_ready(
@@ -100,6 +129,7 @@ def drain_modal_queue(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CodeDNA VM-independent Modal job consumer")
     parser.add_argument("--max-jobs", type=int, default=int(os.getenv("MODAL_CONSUMER_MAX_JOBS", "20")))
+    parser.add_argument("--local-engine", action="store_true", help="Start a private engine inside this consumer container")
     args = parser.parse_args(argv)
 
     backend_url = os.getenv("CODEDNA_BACKEND_URL", "").strip()
@@ -111,13 +141,15 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("CODEDNA_BACKEND_URL and WORKER_SHARED_SECRET are required.")
         return 2
 
-    summary = drain_modal_queue(
-        backend_url=backend_url,
-        engine_url=engine_url,
-        worker_token=worker_token,
-        worker_id=worker_id,
-        max_jobs=args.max_jobs,
-    )
+    def drain(url):
+        return drain_modal_queue(backend_url=backend_url, engine_url=url,
+            worker_token=worker_token, worker_id=worker_id, max_jobs=args.max_jobs)
+
+    if args.local_engine:
+        with local_modal_engine() as local_url:
+            summary = drain(local_url)
+    else:
+        summary = drain(engine_url)
     if not summary["ready"]:
         return 1
     logger.info("Modal consumer drained %d job(s) and is exiting cleanly.", summary["processed"])

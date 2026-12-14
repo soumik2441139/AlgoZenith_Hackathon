@@ -3,7 +3,7 @@
 Ensures `EXECUTION_PROVIDER=modal` never falsely acknowledges queued jobs without
 an actual durable execution handoff (H1):
   - `AzureContainerAppsJobTrigger`: starts an Azure Container Apps Job via ARM REST API
-    using Managed Identity (runs `scripts/modal_job_consumer.py --drain` outside the
+    using Managed Identity (runs `scripts/modal_job_consumer.py --local-engine` outside the
     backend HTTP process and scales to zero when the queue is drained).
   - `WebhookModalConsumerTrigger`: dispatches an authenticated opaque trigger to an
     external durable consumer endpoint.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -81,6 +82,8 @@ class AzureContainerAppsJobTrigger:
             )
 
     def _acquire_arm_token(self) -> str:
+        endpoint = os.getenv("IDENTITY_ENDPOINT", "").strip()
+        identity_header = os.getenv("IDENTITY_HEADER", "").strip()
         params: dict[str, str] = {
             "api-version": "2018-02-01",
             "resource": "https://management.azure.com/",
@@ -88,11 +91,16 @@ class AzureContainerAppsJobTrigger:
         if self.managed_identity_client_id:
             params["client_id"] = self.managed_identity_client_id
         headers = {"Metadata": "true"}
+        if endpoint and identity_header:
+            params["api-version"] = "2019-08-01"
+            headers = {"X-IDENTITY-HEADER": identity_header}
+        else:
+            endpoint = AZURE_IMDS_TOKEN_URL
         if self._http_client is not None:
-            resp = self._http_client.get(AZURE_IMDS_TOKEN_URL, params=params, headers=headers, timeout=self.timeout_seconds)
+            resp = self._http_client.get(endpoint, params=params, headers=headers, timeout=self.timeout_seconds)
         else:
             with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.get(AZURE_IMDS_TOKEN_URL, params=params, headers=headers)
+                resp = client.get(endpoint, params=params, headers=headers)
         resp.raise_for_status()
         token = str(resp.json().get("access_token") or "").strip()
         if not token:

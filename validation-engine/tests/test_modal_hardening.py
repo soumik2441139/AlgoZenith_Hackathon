@@ -124,7 +124,7 @@ def test_h6_modal_passes_hard_resource_tuples_and_pins_sdk_range():
     assert captured_specs[0]["env"] == {}
 
     req_txt = (Path(__file__).resolve().parents[1] / "requirements-modal.txt").read_text(encoding="utf-8")
-    assert "modal>=0.73.0,<1.0.0" in req_txt
+    assert "modal==0.77.0" in req_txt
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +172,27 @@ def test_h7_stalled_create_and_stalled_wait_bound_by_deadline():
     assert runner2.pending_cleanup_records[0]["sandbox_id"] == "sb_stuck_99"
 
 
+def test_h7_late_created_sandbox_is_terminated_after_host_timeout():
+    import threading
+    cleaned = threading.Event()
+
+    class LateSandbox:
+        object_id = "sb-late"
+
+        def terminate(self):
+            cleaned.set()
+
+    def create(**kwargs):
+        time.sleep(0.08)
+        return LateSandbox()
+
+    runner = ModalSandboxRunner(image_ref=DIGEST_IMAGE, token_id="id", token_secret="secret",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5), sandbox_factory=create)
+    _, result = runner.compile("int main(){}", timeout=0.01)
+    assert result.status == "timeout"
+    assert cleaned.wait(0.5), "Late SDK creation must not lose its cleanup handle"
+
+
 # ---------------------------------------------------------------------------
 # M1: Reject streams that do not support bounded read(n) (no unbounded read() fallback)
 # ---------------------------------------------------------------------------
@@ -180,6 +201,75 @@ def test_h7_stalled_create_and_stalled_wait_bound_by_deadline():
 class _UnboundedOnlyStream:
     def read(self):  # Intentionally rejects size argument
         return b"A" * 100_000
+
+
+def test_m1_sdk_iterator_with_unbounded_read_uses_safe_iteration():
+    class SDKStream:
+        def read(self):
+            raise AssertionError("Never use the SDK's whole-stream read")
+
+        def __iter__(self):
+            yield b"abcd"
+            yield b"efgh"
+
+    assert _read_bounded_stream(SDKStream(), limit=5) == (b"abcde", True)
+
+
+def test_sdk_text_wire_preserves_non_utf8_elf(monkeypatch):
+    import base64
+    artifact = b'\x7fELF\xff\x00\xfe'
+
+    class TextStream:
+        def __init__(self, value): self.value = value
+        def read(self): raise AssertionError('Never whole-stream read')
+        def __iter__(self): yield base64.b64encode(self.value).decode('ascii')
+
+    sandbox = _CooperativeFakeSandbox(stdout=TextStream(artifact),
+        stderr=TextStream(START_MARKER), returncode=0)
+    runner = ModalSandboxRunner(image_ref=DIGEST_IMAGE, token_id='id', token_secret='test',
+        spend_guard=ModalSpendGuard(max_monthly_usd=5))
+    monkeypatch.setattr(runner, '_sdk_installed', lambda: True)
+    monkeypatch.setattr(runner, '_create_modal_sandbox', lambda **kwargs: sandbox)
+    binary, result = runner.compile('int main(){}', timeout=5)
+    assert result.status == 'ok', result
+    assert binary == artifact
+
+
+def test_ascii_wrapper_roundtrips_binary_and_bounds_flood(tmp_path):
+    import base64
+    import subprocess
+    import sys
+    from app.modal_wire import WIRE_WRAPPER
+    launcher = tmp_path / 'trusted_fixture_launcher.py'
+    launcher.write_text("import sys\nsys.stderr.buffer.write(b'CodeDNA sandbox child started\\n')\n"
+        "sys.stdout.buffer.write(b'\\x7fELF\\xff\\x00')\n")
+    result = subprocess.run([sys.executable, '-I', '-c', WIRE_WRAPPER, 'compile', str(launcher)],
+        input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 0
+    assert base64.b64decode(result.stdout, validate=True) == b'\x7fELF\xff\x00'
+    assert base64.b64decode(result.stderr, validate=True) == START_MARKER
+    launcher.write_text("import sys\nsys.stdout.buffer.write(b'x' * (3 * 1024 * 1024))\n")
+    result = subprocess.run([sys.executable, '-I', '-c', WIRE_WRAPPER, 'run', str(launcher)],
+        input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 2
+    assert len(base64.b64decode(result.stdout, validate=True)) <= 16 * 1024 + 1
+
+
+def test_ascii_wrapper_stops_flooding_descendants(tmp_path):
+    import os
+    import subprocess
+    import sys
+    if os.name == 'nt':
+        # POSIX process-group behavior is exercised by real Linux CI, without a skip.
+        return
+    from app.modal_wire import WIRE_WRAPPER
+    launcher = tmp_path / 'trusted_descendant_fixture.py'
+    launcher.write_text("import subprocess,sys,time\n"
+        "subprocess.Popen([sys.executable,'-c',\"import sys; sys.stdout.buffer.write(b'x'*3000000)\"])\n"
+        "time.sleep(30)\n")
+    result = subprocess.run([sys.executable, '-I', '-c', WIRE_WRAPPER, 'run', str(launcher)],
+        input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 2
 
 
 def test_m1_bounded_stream_rejects_zero_arg_read_fail_closed():
