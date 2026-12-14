@@ -3,6 +3,7 @@
 targetScope = 'resourceGroup'
 
 param location string = 'centralindia'
+param enableLogAnalytics bool = false
 param frontendImage string
 param backendImage string
 param aiServiceImage string
@@ -31,17 +32,34 @@ param sentryDsn string = ''
 param sandboxImage string
 param modalMonthlyUsd string = '4.0'
 
+
 var registry = [
   { server: 'ghcr.io', username: registryUsername, passwordSecretRef: 'ghcr-password' }
 ]
 var registrySecret = { name: 'ghcr-password', value: registryPassword }
+
+resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (enableLogAnalytics) {
+  name: 'codedna-staging-logs'
+  location: location
+  properties: {
+    retentionInDays: 30
+    sku: { name: 'PerGB2018' }
+    workspaceCapping: { dailyQuotaGb: 1 }
+  }
+}
 
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: 'codedna-staging-env'
   location: location
   properties: {
     workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
-    appLogsConfiguration: { destination: 'none' }
+    appLogsConfiguration: enableLogAnalytics ? {
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: workspace!.properties.customerId
+        sharedKey: workspace!.listKeys().primarySharedKey
+      }
+    } : { destination: 'none' }
   }
 }
 
@@ -98,7 +116,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
         { name: 'qstash-next', value: qstashNextSigningKey }
         { name: 'sentry-dsn', value: sentryDsn }
       ]
-      ingress: { external: true, targetPort: 8000, transport: 'http' }
+      ingress: { external: false, targetPort: 8000, transport: 'http' }
     }
     template: {
       containers: [{
@@ -122,7 +140,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'QSTASH_TOKEN', secretRef: 'qstash-token' }
           { name: 'QSTASH_CURRENT_SIGNING_KEY', secretRef: 'qstash-current' }
           { name: 'QSTASH_NEXT_SIGNING_KEY', secretRef: 'qstash-next' }
-          { name: 'QSTASH_DISPATCH_URL', value: 'https://codedna-staging-backend.${environment.properties.defaultDomain}/api/v1/internal/qstash/dispatch' }
+          { name: 'QSTASH_DISPATCH_URL', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}/api/v1/internal/qstash/dispatch' }
           { name: 'QSTASH_PUBLISH_LEASE_SECONDS', value: '30' }
           { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
           { name: 'SENTRY_ENVIRONMENT', value: 'staging' }
@@ -153,7 +171,7 @@ resource frontend 'Microsoft.App/containerApps@2024-03-01' = {
         name: 'frontend'
         image: frontendImage
         resources: { cpu: json('0.25'), memory: '0.5Gi' }
-        env: [{ name: 'BACKEND_UPSTREAM', value: backend.name }]
+        env: [{ name: 'BACKEND_UPSTREAM', value: 'https://${backend.properties.configuration.ingress.fqdn}' }]
       }]
       scale: { minReplicas: 0, maxReplicas: 1 }
     }
