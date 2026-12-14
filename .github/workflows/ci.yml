@@ -2,7 +2,7 @@ name: CodeDNA CI & Container Build
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, optimization/azure-budget-v2]
   push:
     branches: [main]
 
