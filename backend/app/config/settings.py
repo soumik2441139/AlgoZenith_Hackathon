@@ -58,6 +58,15 @@ class Settings:
     async_job_lease_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_LEASE_SECONDS", "180")))
     async_job_max_attempts: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_MAX_ATTEMPTS", "2")))
     async_job_reserve_seconds: int = field(default_factory=lambda: int(os.getenv("ASYNC_JOB_RESERVE_SECONDS", "180")))
+    # Optional Upstash QStash push dispatch (preserves Azure PAYG mode when disabled)
+    qstash_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("QSTASH_ENABLED"), False))
+    qstash_token: str = field(default_factory=lambda: os.getenv("QSTASH_TOKEN", ""))
+    qstash_current_signing_key: str = field(default_factory=lambda: os.getenv("QSTASH_CURRENT_SIGNING_KEY", ""))
+    qstash_next_signing_key: str = field(default_factory=lambda: os.getenv("QSTASH_NEXT_SIGNING_KEY", ""))
+    qstash_dispatch_url: str = field(default_factory=lambda: os.getenv("QSTASH_DISPATCH_URL", ""))
+    # Optional Sentry monitoring (strictly disabled when SENTRY_DSN is empty)
+    sentry_dsn: str = field(default_factory=lambda: os.getenv("SENTRY_DSN", ""))
+    sentry_environment: str = field(default_factory=lambda: os.getenv("SENTRY_ENVIRONMENT", "development"))
 
 
 settings = Settings()

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
-from typing import Generator
+from typing import Callable, Generator, TypeVar
 
 from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from database.models import Base, Problem, Profile
 
+T = TypeVar("T")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "database" / "codedna.db"
 FIXTURES_PATH = REPO_ROOT / "fixtures" / "problems.json"
@@ -20,33 +23,59 @@ FIXTURES_PATH = REPO_ROOT / "fixtures" / "problems.json"
 DEFAULT_PROFILE_ID = "local-programmer"
 
 
-def _resolve_db_url(db_url: str | None = None) -> str:
-    url = db_url or os.getenv("DATABASE_URL")
+def _resolve_db_url(db_url: str | None = None, *, prefer_direct: bool = False) -> str:
+    if db_url:
+        return db_url
+    if prefer_direct:
+        direct = os.getenv("DIRECT_DATABASE_URL", "").strip()
+        if direct:
+            return direct
+    url = os.getenv("DATABASE_URL", "").strip()
     if url:
         return url
     DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 
 
-def create_db_engine(db_url: str | None = None):
-    resolved = _resolve_db_url(db_url)
+def _is_remote_postgres(url: str) -> bool:
+    low = url.lower()
+    if not (low.startswith("postgresql") or low.startswith("postgres://")):
+        return False
+    return not any(h in low for h in ("localhost", "127.0.0.1", "@postgres:", "@db:"))
+
+
+def create_db_engine(db_url: str | None = None, *, prefer_direct: bool = False):
+    resolved = _resolve_db_url(db_url, prefer_direct=prefer_direct)
     is_sqlite = resolved.startswith("sqlite")
+    is_postgres = resolved.lower().startswith(("postgresql", "postgres://"))
     if resolved.startswith("sqlite:///"):
         raw_path = resolved.replace("sqlite:///", "", 1)
         if raw_path and raw_path != ":memory:":
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
+
+    connect_args: dict = {"check_same_thread": False} if is_sqlite else {}
+    if is_postgres:
+        sslmode = os.getenv("DB_SSLMODE", "").strip()
+        if not sslmode and _is_remote_postgres(resolved) and "sslmode=" not in resolved.lower():
+            sslmode = "require"
+        if sslmode and "sslmode=" not in resolved.lower():
+            connect_args["sslmode"] = sslmode
+        connect_timeout = int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "10"))
+        if "connect_timeout=" not in resolved.lower():
+            connect_args["connect_timeout"] = connect_timeout
+
     engine_kwargs: dict = {"connect_args": connect_args, "future": True, "pool_pre_ping": True}
 
-    # Serverless databases (e.g. Azure SQL Serverless) benefit from NullPool so idle
-    # connections do not block auto-pause and waste free monthly vCore-seconds.
+    # Serverless databases (Neon pooled endpoint / Azure SQL Serverless) benefit from NullPool
+    # so idle connections do not block scale-to-zero or exhaust PgBouncer session slots.
     use_null_pool = os.getenv("DB_USE_NULL_POOL", "false").strip().lower() in {"1", "true", "yes"}
     if use_null_pool and not is_sqlite:
         engine_kwargs["poolclass"] = NullPool
     elif not is_sqlite:
-        engine_kwargs["pool_size"] = int(os.getenv("DB_POOL_SIZE", "5"))
-        engine_kwargs["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", "5"))
-        engine_kwargs["pool_recycle"] = int(os.getenv("DB_POOL_RECYCLE_SECONDS", "300"))
+        engine_kwargs["pool_size"] = int(os.getenv("DB_POOL_SIZE", "3"))
+        engine_kwargs["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", "2"))
+        engine_kwargs["pool_recycle"] = int(os.getenv("DB_POOL_RECYCLE_SECONDS", "240"))
+        engine_kwargs["pool_timeout"] = int(os.getenv("DB_POOL_TIMEOUT_SECONDS", "15"))
 
     engine = create_engine(resolved, **engine_kwargs)
 
@@ -64,6 +93,24 @@ def create_db_engine(db_url: str | None = None):
             cursor.close()
 
     return engine
+
+
+def run_with_db_retry(
+    fn: Callable[[], T],
+    *,
+    max_attempts: int = 3,
+    base_delay_seconds: float = 0.25,
+) -> T:
+    """Retry transient DB OperationalErrors (e.g. Neon scale-to-zero wake-up)."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return fn()
+        except OperationalError:
+            if attempt >= max_attempts:
+                raise
+            time.sleep(base_delay_seconds * (2 ** (attempt - 1)))
 
 
 engine = create_db_engine()

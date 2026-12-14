@@ -39,7 +39,9 @@ from sqlalchemy.orm import sessionmaker
 from database.db import DEFAULT_PROFILE_ID, create_db_engine, init_schema
 from database.models import (
     AIAnalysisRecord,
+    AISpendLedger,
     AsyncValidationJob,
+    JobDispatchOutbox,
     MistakeEntity,
     MutationReportRecord,
     Problem,
@@ -68,6 +70,8 @@ MIGRATION_MODELS = [
     UsageQuotaRecord,
     AsyncValidationJob,
     WorkerRuntimeLedger,
+    JobDispatchOutbox,
+    AISpendLedger,
 ]
 
 
@@ -150,6 +154,8 @@ def migrate_database(source_url: str, target_url: str) -> dict[str, Any]:
                         UsageQuotaRecord,
                         AsyncValidationJob,
                         WorkerRuntimeLedger,
+                        JobDispatchOutbox,
+                        AISpendLedger,
                     }:
                         raise ValueError(f"Required source table is missing: {table_name}")
                     src_rows = []  # pre-auth / pre-quota / pre-payg historical schema

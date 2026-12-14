@@ -1260,3 +1260,71 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
         "recovered_jobs": recovered,
         **reconcile_result,
     }
+
+
+@app.post("/api/v1/internal/qstash/dispatch", status_code=202)
+async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db)):
+    """Optional QStash push-dispatch receiver (opaque job_id only, signature + destination verified).
+
+    Keeps long-running execution outside short QStash webhook timeouts: verifies JWT signature,
+    checks PostgreSQL job state idempotently, triggers single-flight worker startup if needed,
+    and returns 202 Accepted immediately.
+    """
+    from backend.app.orchestration.qstash_dispatcher import (
+        QStashSignatureError,
+        verify_qstash_signature,
+    )
+
+    raw_body = await request.body()
+    sig = request.headers.get("upstash-signature") or ""
+    expected_url = settings.qstash_dispatch_url.strip() or str(request.url)
+    try:
+        verify_qstash_signature(
+            signature_jwt=sig,
+            body_bytes=raw_body,
+            expected_url=expected_url,
+            current_signing_key=settings.qstash_current_signing_key,
+            next_signing_key=settings.qstash_next_signing_key,
+        )
+    except QStashSignatureError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_QSTASH_SIGNATURE", "message": str(exc)},
+        ) from exc
+
+    try:
+        data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_JSON", "message": "Invalid QStash webhook payload."},
+        ) from exc
+
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "MISSING_JOB_ID", "message": "Opaque job_id is required."},
+        )
+
+    job = db.get(AsyncValidationJob, job_id)
+    if job is None:
+        return {"status": "job_not_found_ignored", "job_id": job_id}
+    if job.status in TERMINAL_JOB_STATES or job.status == "running":
+        return {"status": "duplicate_ignored", "job_id": job_id, "job_status": job.status}
+
+    ctrl = _get_worker_controller()
+    try:
+        decision = ctrl.ensure_worker_started(db, already_reserved_seconds=max(1, job.reserved_seconds))
+        if decision.action == "started" and job.status == "queued":
+            job.status = "starting_worker"
+            db.commit()
+    except Exception as exc:
+        return {"status": "worker_start_deferred", "job_id": job_id, "detail": str(exc)}
+
+    return {
+        "status": "accepted",
+        "job_id": job_id,
+        "job_status": job.status,
+        "worker_action": decision.action,
+    }

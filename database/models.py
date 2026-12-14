@@ -292,3 +292,44 @@ class WorkerRuntimeLedger(Base):
     emergency_stop = Column(Boolean, nullable=False, default=False)
     last_error = Column(Text, nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class JobDispatchOutbox(Base):
+    """Transactional outbox for crash-safe external event dispatch (e.g. Upstash QStash).
+
+    Written in the same DB transaction as AsyncValidationJob so publication failures
+    after DB commit are durably recovered without losing jobs or continuous polling.
+    """
+
+    __tablename__ = "job_dispatch_outbox"
+
+    outbox_id = Column(String(64), primary_key=True)
+    job_id = Column(String(64), ForeignKey("async_jobs.job_id"), nullable=False, index=True)
+    provider = Column(String(32), nullable=False, default="qstash")
+    destination_url = Column(Text, nullable=False)
+    payload = Column(JSON, nullable=False, default=dict)  # opaque job_id only, never user source code
+    status = Column(String(32), nullable=False, default="pending", index=True)  # pending | published | failed
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AISpendLedger(Base):
+    """PostgreSQL-backed transactional AI spending & per-actor quota ledger.
+
+    Replaces mutable JSON file / object-storage ledgers for multi-replica or scale-to-zero
+    deployments with ACID row-locked reservations, separate retry/repair reservations,
+    conservative unknown-billing settlement, and fail-closed storage behavior.
+    """
+
+    __tablename__ = "ai_spend_ledger"
+
+    scope_key = Column(String(128), primary_key=True)  # 'global' or 'actor:<profile_id>'
+    window_key = Column(String(32), primary_key=True)  # 'day:YYYY-MM-DD' or 'month:YYYY-MM'
+    request_count = Column(Integer, nullable=False, default=0)
+    reserved_usd = Column(Float, nullable=False, default=0.0)
+    spent_usd = Column(Float, nullable=False, default=0.0)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
