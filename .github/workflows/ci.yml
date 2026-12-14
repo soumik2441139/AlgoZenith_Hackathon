@@ -284,7 +284,9 @@ jobs:
           for svc in frontend backend ai-service sandbox modal-consumer; do
             IMG="ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-${svc}:${CODEDNA_IMAGE_TAG}"
             docker push "$IMG"
-            REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMG")
+            REPO_DIGEST=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMG" \
+              | grep -E "^ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-${svc}@sha256:[0-9a-f]{64}$" | tail -n 1)
+            test -n "$REPO_DIGEST"
             echo "${svc}=${REPO_DIGEST}" >> release-digests.txt
             echo "- \`${svc}\`: \`${REPO_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
           done
