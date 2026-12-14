@@ -44,6 +44,7 @@ class Settings:
     max_anon_ip_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_ANON_IP_DAILY_VALIDATIONS", "15")))
     # Event-driven PAYG worker & async job queue settings
     payg_mode: bool = field(default_factory=lambda: _parse_bool(os.getenv("PAYG_MODE"), False))
+    execution_provider: str = field(default_factory=lambda: os.getenv("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower())
     azure_subscription_id: str = field(default_factory=lambda: os.getenv("AZURE_SUBSCRIPTION_ID", ""))
     azure_resource_group: str = field(default_factory=lambda: os.getenv("AZURE_RESOURCE_GROUP", ""))
     azure_worker_vm_name: str = field(default_factory=lambda: os.getenv("AZURE_WORKER_VM_NAME", ""))

@@ -72,10 +72,15 @@ def enqueue_validation_job(
     idempotency_key: str | None = None,
     session_id: str | None = None,
     cfg: Settings | None = None,
+    qstash_dispatcher: Any | None = None,
 ) -> tuple[AsyncValidationJob, bool]:
-    """Durably persist a validation job with atomic runtime capacity reservation.
+    """Durably persist a validation job (and optional QStash transactional outbox row atomically).
 
-    Idempotent on `(profile_id, idempotency_key)`. Returns `(job, created_new)`.
+    Provider-aware dispatch:
+      - `qstash_enabled=True`: writes `JobDispatchOutbox` in the exact same DB transaction and
+        publishes opaque `{"job_id"}` via QStash (crash-safe recovery via outbox flush).
+      - `execution_provider == "modal"`: VM-independent (does not require an Azure worker VM).
+      - `execution_provider == "docker"` (default): triggers single-flight Azure worker VM start.
     """
     c = cfg or default_settings
     if idempotency_key:
@@ -122,10 +127,34 @@ def enqueue_validation_job(
         updated_at=now,
     )
     db.add(job)
+
+    outbox_row = None
+    if c.qstash_enabled:
+        from backend.app.orchestration.qstash_dispatcher import enqueue_outbox_event
+
+        dest = c.qstash_dispatch_url.strip()
+        if not dest:
+            db.rollback()
+            raise VMControlError("QSTASH_ENABLED=true requires QSTASH_DISPATCH_URL.")
+        outbox_row = enqueue_outbox_event(db, job_id=job.job_id, destination_url=dest, now=now)
+
+    # Single atomic commit persists BOTH job and outbox row together!
     db.commit()
     db.refresh(job)
 
-    # Trigger idempotent worker VM startup if deallocated
+    if outbox_row is not None:
+        from backend.app.orchestration.qstash_dispatcher import QStashDispatcher
+
+        disp = qstash_dispatcher or QStashDispatcher(token=c.qstash_token)
+        disp.publish_row(db, outbox_row, controller=controller)
+        db.refresh(job)
+        return job, True
+
+    # VM-independent execution provider (e.g. Modal Sandboxes) does not require starting an Azure VM
+    if getattr(c, "execution_provider", "docker") == "modal":
+        return job, True
+
+    # Default Azure Docker PAYG: trigger idempotent worker VM startup if deallocated
     try:
         decision = controller.ensure_worker_started(db, already_reserved_seconds=reserved)
         if decision.action == "started" and job.status == "queued":

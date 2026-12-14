@@ -1,0 +1,3 @@
+# Optional dependencies for Modal Sandboxes execution provider (CODEDNA_EXECUTION_PROVIDER=modal)
+# Not required for default local Docker execution (CODEDNA_EXECUTION_PROVIDER=docker).
+modal>=0.73.0

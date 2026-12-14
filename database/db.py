@@ -216,6 +216,8 @@ def seed_defaults(db: Session) -> None:
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
     try:
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            run_with_db_retry(lambda: db.execute(text("SELECT 1")))
         yield db
     finally:
         db.close()

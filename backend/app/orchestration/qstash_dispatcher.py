@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session
 
-from database.models import JobDispatchOutbox
+from database.models import AsyncValidationJob, JobDispatchOutbox
 
 QSTASH_PUBLISH_BASE = "https://qstash.upstash.io/v2/publish"
 
@@ -180,8 +180,59 @@ class QStashDispatcher:
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max_attempts
 
-    def publish_row(self, db: Session, row: JobDispatchOutbox, *, now: datetime | None = None) -> bool:
+    def _mark_terminal_dispatch_failure(
+        self,
+        db: Session,
+        row: JobDispatchOutbox,
+        *,
+        controller: Any | None = None,
+        now: datetime,
+    ) -> None:
+        """Transition an un-dispatched job to failed when outbox retries are exhausted."""
+        job = db.get(AsyncValidationJob, row.job_id)
+        if job is not None and job.status in {"queued", "starting_worker"}:
+            job.status = "failed"
+            job.error = {
+                "code": "DISPATCH_FAILED",
+                "message": f"Event dispatch failed after {row.attempts} attempts: {row.last_error or 'unknown error'}",
+                "retryable": True,
+            }
+            job.completed_at = now
+            job.updated_at = now
+            if controller is not None and job.reserved_seconds > 0:
+                controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds, now=now)
+                job.reserved_seconds = 0
+
+    def publish_row(
+        self,
+        db: Session,
+        row: JobDispatchOutbox,
+        *,
+        controller: Any | None = None,
+        now: datetime | None = None,
+    ) -> bool:
         cur = now or _utcnow()
+        # Atomic claim: prevents duplicate publishing across concurrent controller instances
+        claimed = (
+            db.query(JobDispatchOutbox)
+            .filter(
+                JobDispatchOutbox.outbox_id == row.outbox_id,
+                JobDispatchOutbox.status == "pending",
+            )
+            .update(
+                {
+                    JobDispatchOutbox.status: "publishing",
+                    JobDispatchOutbox.updated_at: cur,
+                },
+                synchronize_session=False,
+            )
+        )
+        if claimed != 1:
+            db.rollback()
+            return False
+        db.commit()
+        db.refresh(row)
+
         if not self.token:
             row.attempts += 1
             row.last_error = "QSTASH_TOKEN is not configured (fail-closed)."
@@ -189,6 +240,9 @@ class QStashDispatcher:
             row.updated_at = cur
             if row.attempts >= self.max_attempts:
                 row.status = "failed"
+                self._mark_terminal_dispatch_failure(db, row, controller=controller, now=cur)
+            else:
+                row.status = "pending"
             db.commit()
             return False
 
@@ -219,11 +273,21 @@ class QStashDispatcher:
             row.next_attempt_at = cur + timedelta(seconds=min(300, 15 * (2 ** (row.attempts - 1))))
             if row.attempts >= self.max_attempts:
                 row.status = "failed"
+                self._mark_terminal_dispatch_failure(db, row, controller=controller, now=cur)
+            else:
+                row.status = "pending"
             row.updated_at = cur
             db.commit()
             return False
 
-    def flush_pending_outbox(self, db: Session, *, limit: int = 20, now: datetime | None = None) -> dict[str, int]:
+    def flush_pending_outbox(
+        self,
+        db: Session,
+        *,
+        controller: Any | None = None,
+        limit: int = 20,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
         """Recover pending outbox rows whose initial publication failed after DB commit."""
         cur = now or _utcnow()
         rows = (
@@ -239,7 +303,7 @@ class QStashDispatcher:
         published = 0
         failed = 0
         for row in rows:
-            if self.publish_row(db, row, now=cur):
+            if self.publish_row(db, row, controller=controller, now=cur):
                 published += 1
             else:
                 failed += 1

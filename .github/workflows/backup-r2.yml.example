@@ -1,0 +1,39 @@
+# Opt-In Scheduled Encrypted PostgreSQL Backup to Cloudflare R2 (Example Template)
+# Rename to `.github/workflows/backup-r2.yml` ONLY after Phase B staging approval
+# and configuring GitHub Environment secrets:
+#   - DIRECT_DATABASE_URL (Neon direct PostgreSQL URL for pg_dump)
+#   - BACKUP_ENCRYPTION_KEY (minimum 32-char random passphrase for AES-256-GCM)
+#   - R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+#   - HEALTHCHECKS_PING_URL (optional Healthchecks.io dead-man's switch)
+
+name: Encrypted PostgreSQL Backup (Cloudflare R2)
+
+on:
+  schedule:
+    - cron: "30 20 * * *"  # Daily 02:00 IST (20:30 UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PostgreSQL client & backup crypto deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          pip install --quiet cryptography httpx boto3
+      - name: Run encrypted pg_dump with restore verification
+        env:
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          python scripts/backup_postgres_r2.py --output-dir /tmp/codedna-backups --verify-restore

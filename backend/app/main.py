@@ -71,6 +71,13 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from backend.app.security.monitoring import init_sentry_if_configured
+
+    init_sentry_if_configured(
+        dsn=settings.sentry_dsn,
+        environment=settings.sentry_environment,
+        release=SCHEMA_VERSION,
+    )
     init_db()
     yield
 
@@ -932,6 +939,12 @@ def _get_worker_controller() -> WorkerLifecycleController:
     return getattr(app.state, "worker_controller", None) or worker_controller
 
 
+def _get_qstash_dispatcher():
+    from backend.app.orchestration.qstash_dispatcher import QStashDispatcher
+
+    return getattr(app.state, "qstash_dispatcher", None) or QStashDispatcher(token=settings.qstash_token)
+
+
 def _require_worker_auth(request: Request, *, allow_reconciler: bool = False) -> None:
     expected_worker = settings.worker_shared_secret.strip()
     expected_reconciler = (settings.worker_reconciler_token or expected_worker).strip()
@@ -1039,6 +1052,7 @@ async def submit_async_validation_job(
             idempotency_key=idem_key,
             session_id=session.session_id,
             cfg=settings,
+            qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1114,6 +1128,7 @@ async def submit_async_test_suite_job(
             idempotency_key=idem_key,
             session_id=session.session_id,
             cfg=settings,
+            qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1255,9 +1270,13 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
     _require_worker_auth(request, allow_reconciler=True)
     ctrl = _get_worker_controller()
     recovered = recover_expired_leases(db, controller=ctrl)
+    outbox_flush = None
+    if settings.qstash_enabled:
+        outbox_flush = _get_qstash_dispatcher().flush_pending_outbox(db, controller=ctrl)
     reconcile_result = ctrl.reconcile(db)
     return {
         "recovered_jobs": recovered,
+        "outbox_flush": outbox_flush,
         **reconcile_result,
     }
 
@@ -1313,6 +1332,14 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
     if job.status in TERMINAL_JOB_STATES or job.status == "running":
         return {"status": "duplicate_ignored", "job_id": job_id, "job_status": job.status}
 
+    if settings.execution_provider == "modal":
+        return {
+            "status": "accepted_modal_provider",
+            "job_id": job_id,
+            "job_status": job.status,
+            "execution_provider": "modal",
+        }
+
     ctrl = _get_worker_controller()
     try:
         decision = ctrl.ensure_worker_started(db, already_reserved_seconds=max(1, job.reserved_seconds))
@@ -1326,5 +1353,6 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
         "status": "accepted",
         "job_id": job_id,
         "job_status": job.status,
+        "execution_provider": "docker",
         "worker_action": decision.action,
     }

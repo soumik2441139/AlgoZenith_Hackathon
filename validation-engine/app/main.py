@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from .engine import Engine, Runner, generate
-from .execution import DockerRunner
+from .execution import DockerRunner, build_sandbox_runner
 from .inputs import SUPPORTED_STRATEGIES, make_case, parse_input
 from .models import (
     ErrorEnvelope, GeneratedTests, GenerateRequest, InputRequest, InputResponse, MinimizeRequest, MutationReport,
@@ -83,7 +83,7 @@ class BoundedJSON:
 
 
 def create_app(runner: Runner | None = None) -> FastAPI:
-    engine = Engine(DockerRunner() if runner is None else runner)
+    engine = Engine(build_sandbox_runner() if runner is None else runner)
     worker = BoundedSemaphore(1)
     generators = BoundedSemaphore(2)
     api = FastAPI(title="CodeDNA Validation Engine", version="1.0.0")
@@ -115,7 +115,16 @@ def create_app(runner: Runner | None = None) -> FastAPI:
 
     @api.get("/health")
     def health():
-        return {"status": "ok", "sandbox_ready": engine.runner.available()}
+        provider = getattr(engine.runner, "provider_name", "docker")
+        payload = {
+            "status": "ok",
+            "sandbox_ready": engine.runner.available(),
+            "execution_provider": provider,
+        }
+        cleanup_failures = getattr(engine.runner, "cleanup_failures", 0)
+        if cleanup_failures:
+            payload["cleanup_failures"] = cleanup_failures
+        return payload
 
     @api.get("/capabilities")
     def capabilities():
