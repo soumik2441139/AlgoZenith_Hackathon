@@ -71,6 +71,13 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from backend.app.security.monitoring import init_sentry_if_configured
+
+    init_sentry_if_configured(
+        dsn=settings.sentry_dsn,
+        environment=settings.sentry_environment,
+        release=SCHEMA_VERSION,
+    )
     init_db()
     yield
 
@@ -895,4 +902,602 @@ async def dashboard_summary(request: Request, response: Response, db: Session = 
         ],
         "recent_sessions": [_serialize_session(db, s, include_details=False) for s in sessions[:6]],
         "recent_counterexamples": recent_counterexamples,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Event-Driven Pay-As-You-Go Asynchronous Validation Queue & Pull Worker API
+# ---------------------------------------------------------------------------
+import hmac as _hmac
+from backend.app.orchestration.job_queue import (
+    QueueBackpressureError,
+    TERMINAL_JOB_STATES,
+    cancel_job,
+    claim_next_job,
+    commit_job_finalization,
+    complete_job,
+    enqueue_validation_job,
+    find_stale_finalizing_jobs,
+    heartbeat_job,
+    record_finalization_failure,
+    recover_expired_leases,
+    serialize_job,
+    stage_job_completion,
+)
+from backend.app.orchestration.modal_dispatcher import (
+    ModalConsumerUnavailableError,
+    build_modal_consumer_trigger,
+)
+from backend.app.orchestration.worker_controller import (
+    BudgetExhaustedError,
+    WorkerLifecycleController,
+)
+from backend.app.orchestration.workflow import (
+    finalize_problem_setter_async_job,
+    finalize_programmer_async_job,
+    prepare_problem_setter_async_job,
+    prepare_programmer_async_job,
+)
+from database.models import AsyncValidationJob
+
+worker_controller = WorkerLifecycleController(cfg=settings)
+
+
+def _get_worker_controller() -> WorkerLifecycleController:
+    return getattr(app.state, "worker_controller", None) or worker_controller
+
+
+def _get_qstash_dispatcher():
+    from backend.app.orchestration.qstash_dispatcher import QStashDispatcher
+
+    return getattr(app.state, "qstash_dispatcher", None) or QStashDispatcher(
+        token=settings.qstash_token,
+        publish_lease_seconds=settings.qstash_publish_lease_seconds,
+    )
+
+
+def _get_modal_consumer_trigger():
+    return getattr(app.state, "modal_consumer_trigger", None) or build_modal_consumer_trigger(settings)
+
+
+def _validate_engine_report_payload(mode: str, engine_report: Any) -> None:
+    """Validate raw worker report against authoritative product schemas before staging (H4)."""
+    if engine_report is None:
+        return
+    from backend.app.schemas.contracts import MutationReport, ValidationReport
+
+    if mode == "problem_setter":
+        MutationReport.model_validate(engine_report)
+    else:
+        ValidationReport.model_validate(engine_report)
+
+
+async def _run_product_finalization(
+    db: Session,
+    *,
+    job: AsyncValidationJob,
+    engine_report: dict | None,
+    engine_error: dict | None,
+) -> None:
+    """Execute idempotent product finalizers (TestResults, Explanations, Hints, Mistake Memory, MutationReport)."""
+    workflow_meta = (job.payload or {}).get("workflow_meta") or {}
+    if not job.session_id or (engine_report is None and engine_error is None):
+        return
+    problem = db.get(Problem, job.problem_id)
+    if job.mode == "programmer" and problem is not None:
+        ai_adapter, _ = _get_adapters()
+        await finalize_programmer_async_job(
+            db,
+            session_id=job.session_id,
+            problem=problem,
+            raw_engine_report=engine_report,
+            ai_adapter=ai_adapter,
+            workflow_meta=workflow_meta,
+            engine_error=engine_error,
+        )
+    elif job.mode == "problem_setter":
+        await finalize_problem_setter_async_job(
+            db,
+            session_id=job.session_id,
+            raw_mutation_report=engine_report,
+            workflow_meta=workflow_meta,
+            engine_error=engine_error,
+        )
+
+
+def _require_worker_auth(request: Request, *, allow_reconciler: bool = False) -> None:
+    expected_worker = settings.worker_shared_secret.strip()
+    expected_reconciler = (settings.worker_reconciler_token or expected_worker).strip()
+    if not expected_worker and not (allow_reconciler and expected_reconciler):
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "WORKER_AUTH_UNCONFIGURED", "message": "Worker shared secret is not configured."},
+        )
+    supplied_worker = (request.headers.get("x-worker-token") or "").strip()
+    supplied_reconciler = (request.headers.get("x-reconciler-token") or "").strip()
+
+    ok = False
+    if expected_worker and supplied_worker and _hmac.compare_digest(supplied_worker, expected_worker):
+        ok = True
+    if allow_reconciler and expected_reconciler and supplied_reconciler and _hmac.compare_digest(supplied_reconciler, expected_reconciler):
+        ok = True
+    if not ok:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_WORKER_TOKEN", "message": "Invalid worker authentication token."},
+        )
+
+
+def _serialize_job_with_session(db: Session, job: AsyncValidationJob) -> dict:
+    data = serialize_job(job)
+    if job.session_id and job.status in TERMINAL_JOB_STATES:
+        session = db.get(ValidationSession, job.session_id)
+        if session is not None:
+            data["session"] = _serialize_session(db, session, include_details=True)
+    return data
+
+
+@app.post("/api/v1/jobs/validation", status_code=202)
+async def submit_async_validation_job(
+    req: ValidationSessionRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
+    if len(req.source_code.encode("utf-8")) > settings.max_source_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "SOURCE_TOO_LARGE", "message": "Source code exceeds configured size limit."},
+        )
+    problem = db.get(Problem, req.problem_id)
+    if not problem:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."},
+        )
+
+    actor = resolve_actor(request, response, db, create_anon_if_missing=True)
+    idem_key = (request.headers.get("idempotency-key") or "").strip()[:128] or None
+
+    # Deduplicate before consuming quota so retries with the same Idempotency-Key do not double-charge
+    if idem_key:
+        existing = (
+            db.query(AsyncValidationJob)
+            .filter(
+                AsyncValidationJob.profile_id == actor.profile_id,
+                AsyncValidationJob.idempotency_key == idem_key,
+            )
+            .first()
+        )
+        if existing is not None:
+            return _serialize_job_with_session(db, existing)
+
+    ctrl = _get_worker_controller()
+    # Fail-closed budget check BEFORE creating sessions or spending AI calls
+    try:
+        ctrl.check_admission_budget(db)
+    except BudgetExhaustedError as exc:
+        raise HTTPException(status_code=503, detail={"code": "WORKER_BUDGET_EXHAUSTED", "message": str(exc)}) from exc
+
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
+
+    # Preserve complete CodeDNA workflow: AI analysis, Mistake Memory, formal constraints, SubmissionRecord & ValidationSession
+    ai_adapter, _ = _get_adapters()
+    session, worker_payload = await prepare_programmer_async_job(
+        db,
+        problem,
+        req,
+        ai_adapter,
+        profile_id=actor.profile_id,
+    )
+
+    try:
+        job, _ = enqueue_validation_job(
+            db,
+            profile_id=actor.profile_id,
+            problem_id=req.problem_id,
+            mode="programmer",
+            payload=worker_payload,
+            controller=ctrl,
+            idempotency_key=idem_key,
+            session_id=session.session_id,
+            cfg=settings,
+            qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
+            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider == "modal" else None,
+        )
+    except QueueBackpressureError as exc:
+        raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
+    except BudgetExhaustedError as exc:
+        raise HTTPException(status_code=503, detail={"code": "WORKER_BUDGET_EXHAUSTED", "message": str(exc)}) from exc
+    except ModalConsumerUnavailableError as exc:
+        raise HTTPException(status_code=503, detail={"code": "MODAL_CONSUMER_UNCONFIGURED", "message": str(exc)}) from exc
+
+    return _serialize_job_with_session(db, job)
+
+
+@app.post("/api/v1/jobs/test-suites", status_code=202)
+async def submit_async_test_suite_job(
+    req: TestSuiteEvaluateRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="execution", limit=30, window_seconds=60)
+    problem = db.get(Problem, req.problem_id)
+    if not problem:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{req.problem_id}' not found."},
+        )
+
+    actor = resolve_actor(request, response, db, create_anon_if_missing=True)
+    idem_key = (request.headers.get("idempotency-key") or "").strip()[:128] or None
+    if idem_key:
+        existing = (
+            db.query(AsyncValidationJob)
+            .filter(
+                AsyncValidationJob.profile_id == actor.profile_id,
+                AsyncValidationJob.idempotency_key == idem_key,
+            )
+            .first()
+        )
+        if existing is not None:
+            return _serialize_job_with_session(db, existing)
+
+    ctrl = _get_worker_controller()
+    try:
+        ctrl.check_admission_budget(db)
+    except BudgetExhaustedError as exc:
+        raise HTTPException(status_code=503, detail={"code": "WORKER_BUDGET_EXHAUSTED", "message": str(exc)}) from exc
+
+    reserve_persistent_quota(db, bucket="daily_global_validation", scope_key="global", limit=settings.max_daily_validations)
+    reserve_persistent_quota(db, bucket="daily_user_validation", scope_key=actor.profile_id, limit=settings.max_user_daily_validations)
+    if actor.is_anonymous:
+        reserve_persistent_quota(
+            db,
+            bucket="daily_anon_ip_validation",
+            scope_key=resolve_client_ip(request),
+            limit=settings.max_anon_ip_daily_validations,
+        )
+
+    ai_adapter, _ = _get_adapters()
+    session, worker_payload = await prepare_problem_setter_async_job(
+        db,
+        problem,
+        req,
+        ai_adapter,
+        profile_id=actor.profile_id,
+    )
+
+    try:
+        job, _ = enqueue_validation_job(
+            db,
+            profile_id=actor.profile_id,
+            problem_id=req.problem_id,
+            mode="problem_setter",
+            payload=worker_payload,
+            controller=ctrl,
+            idempotency_key=idem_key,
+            session_id=session.session_id,
+            cfg=settings,
+            qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
+            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider == "modal" else None,
+        )
+    except QueueBackpressureError as exc:
+        raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
+    except BudgetExhaustedError as exc:
+        raise HTTPException(status_code=503, detail={"code": "WORKER_BUDGET_EXHAUSTED", "message": str(exc)}) from exc
+    except ModalConsumerUnavailableError as exc:
+        raise HTTPException(status_code=503, detail={"code": "MODAL_CONSUMER_UNCONFIGURED", "message": str(exc)}) from exc
+
+    return _serialize_job_with_session(db, job)
+
+
+@app.get("/api/v1/jobs/{job_id}")
+async def get_async_job_status(
+    job_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    ctrl = _get_worker_controller()
+    recover_expired_leases(db, controller=ctrl)
+    job = db.get(AsyncValidationJob, job_id)
+    if not job or job.profile_id != actor.profile_id:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND", "message": f"Job '{job_id}' not found."})
+    return _serialize_job_with_session(db, job)
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel")
+async def cancel_async_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    verify_csrf_origin(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    ctrl = _get_worker_controller()
+    job = cancel_job(db, job_id=job_id, profile_id=actor.profile_id, controller=ctrl)
+    if not job:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND", "message": f"Job '{job_id}' not found."})
+    return _serialize_job_with_session(db, job)
+
+
+@app.post("/api/v1/internal/worker/claim")
+async def worker_claim_job(request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "worker-1")[:128]
+    ctrl = _get_worker_controller()
+    job = claim_next_job(db, worker_id=worker_id, controller=ctrl, cfg=settings)
+    if job is None:
+        return {"job": None}
+    return {
+        "job": {
+            **serialize_job(job, include_lease_token=True),
+            "payload": job.payload,
+            "lease_seconds": settings.async_job_lease_seconds,
+        }
+    }
+
+
+@app.post("/api/v1/internal/worker/heartbeat/{job_id}")
+async def worker_heartbeat_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "")[:128]
+    lease_token = body.get("lease_token")
+    job = heartbeat_job(db, job_id=job_id, worker_id=worker_id, lease_token=lease_token, cfg=settings)
+    if job is None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LEASE_LOST", "message": "Job is not actively leased by this worker/fencing token."},
+        )
+    return serialize_job(job)
+
+
+@app.post("/api/v1/internal/worker/complete/{job_id}")
+async def worker_complete_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_worker_auth(request)
+    body = await request.json() if await request.body() else {}
+    worker_id = str(body.get("worker_id") or "")[:128]
+    lease_token = body.get("lease_token")
+    final_status = str(body.get("status") or "completed")
+    engine_report = body.get("engine_report")
+    engine_error = body.get("error")
+    elapsed_seconds = int(body.get("elapsed_seconds") or 0)
+    ctrl = _get_worker_controller()
+
+    existing = db.get(AsyncValidationJob, job_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LEASE_LOST", "message": "Job is not actively leased by this worker/fencing token."},
+        )
+
+    # Validate engine report schema BEFORE staging or touching lease state (H4)
+    if engine_report is not None:
+        try:
+            _validate_engine_report_payload(existing.mode, engine_report)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_ENGINE_REPORT", "message": f"Malformed engine report: {exc}"},
+            ) from exc
+
+    # Phase 1: durably persist raw report and enter `finalizing` (keeps lease active until finalization commits)
+    try:
+        staged = stage_job_completion(
+            db,
+            job_id=job_id,
+            worker_id=worker_id,
+            lease_token=lease_token,
+            final_status=final_status,
+            session_id=body.get("session_id"),
+            engine_report=engine_report,
+            result_summary=body.get("result_summary"),
+            error=engine_error,
+            cfg=settings,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_STATUS", "message": str(exc)}) from exc
+    if staged is None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LEASE_LOST", "message": "Job is not actively leased by this worker/fencing token."},
+        )
+
+    # Phase 2: execute durable, idempotent product finalization BEFORE marking job terminal
+    try:
+        await _run_product_finalization(
+            db,
+            job=staged,
+            engine_report=staged.raw_engine_report,
+            engine_error=staged.error,
+        )
+    except Exception as exc:
+        db.rollback()
+        record_finalization_failure(db, job_id=job_id, error_message=str(exc))
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "FINALIZATION_INCOMPLETE",
+                "message": f"Product finalization failed; job retained in finalizing state for retry: {exc}",
+            },
+        ) from exc
+
+    # Phase 3: atomically transition `finalizing` -> terminal status and release capacity/lease
+    finalized = commit_job_finalization(
+        db,
+        job_id=job_id,
+        controller=ctrl,
+        worker_id=worker_id,
+        lease_token=lease_token,
+        elapsed_seconds=elapsed_seconds,
+    )
+    if finalized is None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LEASE_LOST", "message": "Job lease changed before finalization commit."},
+        )
+
+    return _serialize_job_with_session(db, finalized)
+
+
+@app.post("/api/v1/internal/worker/reconcile")
+async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
+    """Event-driven reconciliation endpoint called by Azure Container Apps Scheduled Job.
+
+    Recovers expired leases, completes interrupted `finalizing` jobs (H4), flushes pending
+    and stale publishing outbox rows (H3), syncs actual VM power state, and re-triggers
+    the Modal consumer when queued jobs remain in Modal mode (without starting an Azure VM).
+    """
+    _require_worker_auth(request, allow_reconciler=True)
+    ctrl = _get_worker_controller()
+    recovered = recover_expired_leases(db, controller=ctrl)
+
+    # Recover any jobs that crashed after staging raw reports but before committing finalization (H4)
+    finalizations_recovered: list[str] = []
+    for stale_job in find_stale_finalizing_jobs(db):
+        try:
+            await _run_product_finalization(
+                db,
+                job=stale_job,
+                engine_report=stale_job.raw_engine_report,
+                engine_error=stale_job.error,
+            )
+            done = commit_job_finalization(
+                db,
+                job_id=stale_job.job_id,
+                controller=ctrl,
+                allow_reconciler_override=True,
+            )
+            if done is not None:
+                finalizations_recovered.append(done.job_id)
+        except Exception as exc:
+            db.rollback()
+            record_finalization_failure(db, job_id=stale_job.job_id, error_message=str(exc))
+
+    outbox_flush = None
+    if settings.qstash_enabled:
+        outbox_flush = _get_qstash_dispatcher().flush_pending_outbox(db, controller=ctrl)
+
+    modal_retriggered = False
+    if settings.execution_provider == "modal":
+        queued_modal = db.query(AsyncValidationJob).filter(AsyncValidationJob.status == "queued").first()
+        if queued_modal is not None:
+            try:
+                _get_modal_consumer_trigger().trigger_consumer(job_id=queued_modal.job_id)
+                modal_retriggered = True
+            except ModalConsumerUnavailableError:
+                modal_retriggered = False
+
+    reconcile_result = ctrl.reconcile(db)
+    return {
+        "recovered_jobs": recovered,
+        "finalizations_recovered": finalizations_recovered,
+        "outbox_flush": outbox_flush,
+        "modal_retriggered": modal_retriggered,
+        **reconcile_result,
+    }
+
+
+@app.post("/api/v1/internal/qstash/dispatch", status_code=202)
+async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db)):
+    """Optional QStash push-dispatch receiver (opaque job_id only, signature + destination verified).
+
+    Keeps long-running execution outside short QStash webhook timeouts: verifies JWT signature,
+    checks PostgreSQL job state idempotently, triggers durable consumer handoff (Azure VM in
+    Docker mode, or Azure Container Apps Job / consumer trigger in Modal mode), and returns
+    202 Accepted ONLY after durable handoff succeeds.
+    """
+    from backend.app.orchestration.qstash_dispatcher import (
+        QStashSignatureError,
+        verify_qstash_signature,
+    )
+
+    raw_body = await request.body()
+    sig = request.headers.get("upstash-signature") or ""
+    expected_url = settings.qstash_dispatch_url.strip() or str(request.url)
+    try:
+        verify_qstash_signature(
+            signature_jwt=sig,
+            body_bytes=raw_body,
+            expected_url=expected_url,
+            current_signing_key=settings.qstash_current_signing_key,
+            next_signing_key=settings.qstash_next_signing_key,
+        )
+    except QStashSignatureError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_QSTASH_SIGNATURE", "message": str(exc)},
+        ) from exc
+
+    try:
+        data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_JSON", "message": "Invalid QStash webhook payload."},
+        ) from exc
+
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "MISSING_JOB_ID", "message": "Opaque job_id is required."},
+        )
+
+    job = db.get(AsyncValidationJob, job_id)
+    if job is None:
+        return {"status": "job_not_found_ignored", "job_id": job_id}
+    if job.status in TERMINAL_JOB_STATES or job.status in {"running", "finalizing"}:
+        return {"status": "duplicate_ignored", "job_id": job_id, "job_status": job.status}
+
+    if settings.execution_provider == "modal":
+        try:
+            trigger_res = _get_modal_consumer_trigger().trigger_consumer(job_id=job_id)
+        except ModalConsumerUnavailableError as exc:
+            # Fail closed: never falsely return 202 if no durable Modal consumer accepted handoff (H1)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "MODAL_CONSUMER_UNCONFIGURED", "message": str(exc)},
+            ) from exc
+        return {
+            "status": "accepted_modal_provider",
+            "job_id": job_id,
+            "job_status": job.status,
+            "execution_provider": "modal",
+            "consumer_trigger_mode": trigger_res.trigger_mode,
+            "consumer_execution_id": trigger_res.execution_id,
+        }
+
+    ctrl = _get_worker_controller()
+    try:
+        decision = ctrl.ensure_worker_started(db, already_reserved_seconds=max(1, job.reserved_seconds))
+        if decision.action == "started" and job.status == "queued":
+            job.status = "starting_worker"
+            db.commit()
+    except Exception as exc:
+        return {"status": "worker_start_deferred", "job_id": job_id, "detail": str(exc)}
+
+    return {
+        "status": "accepted",
+        "job_id": job_id,
+        "job_status": job.status,
+        "execution_provider": "docker",
+        "worker_action": decision.action,
     }

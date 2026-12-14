@@ -1,0 +1,8 @@
+# Optional dependencies for Modal Sandboxes execution provider (CODEDNA_EXECUTION_PROVIDER=modal)
+# Modal 0.77.0 on Python 3.12; CI imports the actual hard-limit tuple contract without credentials.
+# plus SQLAlchemy/psycopg for shared transactional spending ledgers (H5, H6).
+# Not required for default local Docker execution (CODEDNA_EXECUTION_PROVIDER=docker).
+modal==0.77.0
+sqlalchemy>=2.0.0
+psycopg[binary]>=3.2.0
+httpx>=0.28,<1

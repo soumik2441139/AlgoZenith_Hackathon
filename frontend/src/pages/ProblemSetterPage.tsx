@@ -9,7 +9,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, ASYNC_JOBS_ENABLED, pollAsyncJobUntilDone } from '../services/api';
 import type { MutantInput, ValidationSession } from '../types/contracts';
 import { EmptyState, formatCategory, SimulatedBadge, Surface } from '../components/Badges';
 
@@ -32,6 +32,7 @@ export function ProblemSetterPage() {
   const [seed, setSeed] = useState(42);
   const [session, setSession] = useState<ValidationSession | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [asyncStatus, setAsyncStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (!problemId && problems.length > 0) {
@@ -52,16 +53,33 @@ export function ProblemSetterPage() {
   const evaluateMutation = useMutation({
     mutationFn: async () => {
       const seq = ++requestSeqRef.current;
-      const res = await api.evaluateTestSuite({
+      const payload = {
         problem_id: problemId,
         mutants,
         test_count: testCount,
         seed,
         ai_analysis_enabled: true,
-      });
+      };
+      if (ASYNC_JOBS_ENABLED) {
+        setAsyncStatus('Queuing mutation evaluation job...');
+        const idemKey =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `ps_${Date.now()}`;
+        const job = await api.submitAsyncTestSuiteJob(payload, idemKey);
+        const res = await pollAsyncJobUntilDone(job.job_id, (j) => {
+          if (seq !== requestSeqRef.current) return;
+          if (j.status === 'starting_worker') setAsyncStatus('Starting on-demand C++17 validation worker...');
+          else if (j.status === 'running') setAsyncStatus('Evaluating mutants in isolated sandbox...');
+          else if (j.status === 'queued') setAsyncStatus('Queued for validation worker...');
+        });
+        return { seq, res };
+      }
+      const res = await api.evaluateTestSuite(payload);
       return { seq, res };
     },
     onSuccess: ({ seq, res }) => {
+      setAsyncStatus(null);
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
       if (seq !== requestSeqRef.current || res.problem_id !== activeProblemRef.current) {
@@ -70,7 +88,10 @@ export function ProblemSetterPage() {
       setErrorMsg(null);
       setSession(res);
     },
-    onError: (err: Error) => setErrorMsg(err.message),
+    onError: (err: Error) => {
+      setAsyncStatus(null);
+      setErrorMsg(err.message);
+    },
   });
 
   const MAX_MUTANT_COUNT = 10;
@@ -162,6 +183,13 @@ export function ProblemSetterPage() {
             )}
             Evaluate Test Suite Against {mutants.length} Mutants
           </button>
+
+          {asyncStatus && (
+            <div className="mt-3 flex items-center gap-2 rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink-muted">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              <span>{asyncStatus}</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="mt-3 flex items-center gap-2 rounded-md border border-fail/40 bg-fail/10 px-3 py-2 text-xs text-fail">

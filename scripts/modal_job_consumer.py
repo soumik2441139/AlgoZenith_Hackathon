@@ -1,0 +1,160 @@
+"""VM-Independent Durable Modal Job Consumer for CodeDNA.
+
+Designed to run as an Azure Container Apps Job (event-driven, scales to zero after
+draining queued jobs) or standalone durable consumer — NEVER requires starting the
+Azure Validation VM.
+
+Reuses the exact existing CodeDNA execution & durability interface:
+  - Claims queued jobs via `POST /api/v1/internal/worker/claim` (`X-Worker-Token`).
+  - Obtains cryptographic `lease_token` fencing and sends background lease heartbeats.
+  - Executes Programmer Mode (`/api/v1/validate`) and Problem Setter Mode
+    (`/api/v1/evaluate-suite`) against a `validation-engine` configured with
+    `CODEDNA_EXECUTION_PROVIDER=modal` (either over HTTP or an injected ASGI client).
+  - Posts the complete `engine_report` to `POST /api/v1/internal/worker/complete/{job_id}`,
+    triggering two-phase durable product finalization (TestResults, Explanations,
+    progressive hints, Mistake Memory, MutationReport).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import socket
+import sys
+import subprocess
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.worker_agent import poll_once
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s codedna.modal_consumer %(message)s")
+logger = logging.getLogger("codedna.modal_consumer")
+
+
+@contextmanager
+def local_modal_engine():
+    """Own a private engine child for the lifetime of this ACA job execution."""
+    engine_dir = REPO_ROOT / "validation-engine"
+    env = {**os.environ, "CODEDNA_EXECUTION_PROVIDER": "modal"}
+    env.setdefault("CODEDNA_PRODUCT_WALL_SECONDS", "120")
+    child = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app",
+        "--host", "127.0.0.1", "--port", "8002"], cwd=engine_dir, env=env)
+    try:
+        for _ in range(40):
+            if child.poll() is not None:
+                raise RuntimeError("Local Modal engine exited during startup")
+            if verify_modal_engine_ready("http://127.0.0.1:8002", timeout=0.5):
+                yield "http://127.0.0.1:8002"
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Local Modal engine did not become ready; refusing job claims")
+    finally:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def verify_modal_engine_ready(
+    engine_url: str,
+    *,
+    engine_client: httpx.Client | None = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Verify the target validation-engine is healthy and configured for Modal execution."""
+    try:
+        url = f"{engine_url.rstrip('/')}/health"
+        if engine_client is not None:
+            resp = engine_client.get(url, timeout=timeout)
+        else:
+            resp = httpx.get(url, timeout=timeout)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        return bool(data.get("sandbox_ready") is True and data.get("execution_provider") == "modal")
+    except Exception:
+        return False
+
+
+def drain_modal_queue(
+    *,
+    backend_url: str,
+    engine_url: str,
+    worker_token: str,
+    worker_id: str,
+    max_jobs: int = 20,
+    http_timeout: float = 150.0,
+    heartbeat_interval_seconds: float | None = None,
+    backend_client: httpx.Client | None = None,
+    engine_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Drain queued validation jobs using Modal execution and exit cleanly when empty.
+
+    Fail-closed: refuses to claim jobs if the validation engine does not report
+    `sandbox_ready=True` AND `execution_provider="modal"`.
+    """
+    if not verify_modal_engine_ready(engine_url, engine_client=engine_client):
+        logger.error("Modal validation-engine at %s is not ready or not in modal mode (fail-closed).", engine_url)
+        return {"ready": False, "processed": 0, "results": []}
+
+    results: list[dict[str, Any]] = []
+    for _ in range(max(1, int(max_jobs))):
+        res = poll_once(
+            backend_url=backend_url,
+            engine_url=engine_url,
+            worker_token=worker_token,
+            worker_id=worker_id,
+            http_timeout=http_timeout,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            backend_client=backend_client,
+            engine_client=engine_client,
+        )
+        if res is None:
+            break
+        results.append(res)
+    return {"ready": True, "processed": len(results), "results": results}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="CodeDNA VM-independent Modal job consumer")
+    parser.add_argument("--max-jobs", type=int, default=int(os.getenv("MODAL_CONSUMER_MAX_JOBS", "20")))
+    parser.add_argument("--local-engine", action="store_true", help="Start a private engine inside this consumer container")
+    args = parser.parse_args(argv)
+
+    backend_url = os.getenv("CODEDNA_BACKEND_URL", "").strip()
+    engine_url = os.getenv("CODEDNA_MODAL_ENGINE_URL", os.getenv("VALIDATION_ENGINE_URL", "http://127.0.0.1:8002")).strip()
+    worker_token = os.getenv("WORKER_SHARED_SECRET", "").strip()
+    worker_id = os.getenv("CODEDNA_WORKER_ID", f"modal-consumer-{socket.gethostname()}")
+
+    if not backend_url or not worker_token:
+        logger.error("CODEDNA_BACKEND_URL and WORKER_SHARED_SECRET are required.")
+        return 2
+
+    def drain(url):
+        return drain_modal_queue(backend_url=backend_url, engine_url=url,
+            worker_token=worker_token, worker_id=worker_id, max_jobs=args.max_jobs)
+
+    if args.local_engine:
+        with local_modal_engine() as local_url:
+            summary = drain(local_url)
+    else:
+        summary = drain(engine_url)
+    if not summary["ready"]:
+        return 1
+    logger.info("Modal consumer drained %d job(s) and is exiting cleanly.", summary["processed"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

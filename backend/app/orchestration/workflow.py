@@ -440,6 +440,7 @@ async def run_programmer_validation(
     return session
 
 
+
 async def run_problem_setter_evaluation(
     db: Session,
     problem: Problem,
@@ -599,6 +600,525 @@ async def run_problem_setter_evaluation(
     session.stages = [s.model_dump() for s in stages]
     session.completed_at = _utcnow()
 
+    db.commit()
+    db.refresh(session)
+    return session
+
+
+# ---------------------------------------------------------------------------
+# Asynchronous PAYG Product Workflow Preparation & Finalization
+# Preserves 100% of AI analysis, formal constraints, verified counterexamples,
+# explanations, progressive hints, session history, Mistake Memory & mutation reports.
+# ---------------------------------------------------------------------------
+
+async def prepare_programmer_async_job(
+    db: Session,
+    problem: Problem,
+    req: ValidationSessionRequest | RevalidateRequest,
+    ai_adapter: AIServiceAdapter,
+    *,
+    profile_id: str = DEFAULT_PROFILE_ID,
+    parent_submission_id: str | None = None,
+) -> tuple[ValidationSession, dict]:
+    """Create SubmissionRecord + ValidationSession, run AI analysis + Mistake Memory,
+    and return `(session, worker_payload)` with the exact engine `/api/v1/validate` payload."""
+    stages = [
+        WorkflowStage(stage="prepare", label="Preparing problem & submission", status="completed"),
+        WorkflowStage(stage="analyze", label="Analyzing assumptions (AI)", status="pending"),
+        WorkflowStage(stage="validate", label="Running adversarial validation (async worker)", status="pending"),
+        WorkflowStage(stage="explain", label="Preparing evidence explanation", status="pending"),
+        WorkflowStage(stage="persist", label="Persisting report & mistake memory", status="pending"),
+    ]
+
+    revision_number = 1
+    if parent_submission_id:
+        parent = db.get(SubmissionRecord, parent_submission_id)
+        if parent:
+            revision_number = parent.revision_number + 1
+
+    submission = SubmissionRecord(
+        submission_id=f"sub_{uuid.uuid4().hex[:10]}",
+        problem_id=problem.problem_id,
+        profile_id=profile_id,
+        parent_submission_id=parent_submission_id,
+        revision_number=revision_number,
+        language=req.language,
+        source_code=req.source_code,
+        label=getattr(req, "label", None) or f"Revision {revision_number}",
+    )
+    db.add(submission)
+
+    session = ValidationSession(
+        session_id=f"ses_{uuid.uuid4().hex[:10]}",
+        submission_id=submission.submission_id,
+        problem_id=problem.problem_id,
+        profile_id=profile_id,
+        mode="programmer",
+        workflow_status=WorkflowState.analyzing.value,
+        config={
+            "test_count": req.test_count,
+            "seed": req.seed,
+            "ai_analysis_enabled": req.ai_analysis_enabled,
+            "mistake_prioritization_enabled": req.mistake_prioritization_enabled,
+            "minimization_enabled": req.minimization_enabled,
+            "async_payg": True,
+        },
+        stages=[s.model_dump() for s in stages],
+        service_status={},
+        started_at=_utcnow(),
+    )
+    db.add(session)
+    db.commit()
+
+    is_real_pipeline = not ai_adapter.cfg.use_mock_ai
+    mistake_query = db.query(MistakeEntity).filter(MistakeEntity.profile_id == profile_id)
+    if is_real_pipeline:
+        mistake_query = mistake_query.filter(MistakeEntity.is_simulated.is_(False))
+    mistake_rows = (
+        mistake_query.order_by(desc(MistakeEntity.last_observed_at)).limit(20).all()
+        if req.mistake_prioritization_enabled
+        else []
+    )
+    mistake_categories = {m.category for m in mistake_rows}
+    mistake_context = [
+        {"category": m.category, "problem_id": m.problem_id, "recurrence_count": m.recurrence_count}
+        for m in mistake_rows
+    ]
+
+    ai_analysis: AIAnalysis | None = None
+    ai_status = "skipped"
+    strategies = _build_default_strategies(problem, mistake_categories)
+    if req.ai_analysis_enabled:
+        try:
+            ai_analysis = await ai_adapter.analyze_submission(
+                problem, req.source_code, mistake_context, profile_id=profile_id
+            )
+            if ai_analysis.recommended_strategies:
+                strategies = ai_analysis.recommended_strategies
+            ai_status = "simulated" if ai_analysis.is_simulated else "ok"
+            stages[1].status = "completed"
+            stages[1].detail = ai_analysis.summary
+            db.add(
+                AIAnalysisRecord(
+                    session_id=session.session_id,
+                    analysis_type="assumption_analysis",
+                    provider=ai_analysis.provider,
+                    model=ai_analysis.model,
+                    verification_status=ai_analysis.verification_status.value,
+                    is_simulated=ai_analysis.is_simulated,
+                    payload=ai_analysis.model_dump(),
+                )
+            )
+        except ServiceUnavailableError as exc:
+            ai_status = "unavailable"
+            stages[1].status = "skipped"
+            stages[1].detail = f"Fallback to deterministic strategies ({exc.structured_error.code})"
+    else:
+        stages[1].status = "skipped"
+        stages[1].detail = "Disabled by user"
+
+    selected = getattr(req, "selected_strategies", None) or []
+    if selected:
+        filtered = [s for s in strategies if s.strategy_id in selected]
+        if filtered:
+            strategies = filtered
+
+    session.workflow_status = WorkflowState.validating.value
+    session.service_status = {"ai_service": ai_status, "validation_engine": "queued"}
+    session.stages = [s.model_dump() for s in stages]
+    db.commit()
+    db.refresh(session)
+
+    engine_payload = {
+        "problem_id": problem.problem_id,
+        "formal_schema": problem.formal_schema,
+        "constraints": problem.constraints,
+        "reference_solution": problem.reference_solution,
+        "candidate_solution": req.source_code,
+        "strategies": [s.model_dump() for s in strategies],
+        "test_count": req.test_count,
+        "seed": req.seed,
+        "minimization_enabled": req.minimization_enabled,
+    }
+    worker_payload = {
+        "engine_endpoint": "/api/v1/validate",
+        "engine_payload": engine_payload,
+        "workflow_meta": {
+            "session_id": session.session_id,
+            "submission_id": submission.submission_id,
+            "ai_status": ai_status,
+            "ai_analysis_present": ai_analysis is not None,
+            "ai_analysis_enabled": req.ai_analysis_enabled,
+            "test_count": req.test_count,
+            "seed": req.seed,
+        },
+    }
+    return session, worker_payload
+
+
+async def finalize_programmer_async_job(
+    db: Session,
+    *,
+    session_id: str,
+    problem: Problem,
+    raw_engine_report: dict | None,
+    ai_adapter: AIServiceAdapter,
+    workflow_meta: dict,
+    engine_error: dict | None = None,
+) -> ValidationSession | None:
+    """Persist full TestResultRecords, AI/deterministic Explanation + progressive hints,
+    ValidationSession metrics/status, and Mistake Memory from a completed worker report."""
+    from backend.app.schemas.contracts import StructuredError
+
+    session = db.get(ValidationSession, session_id)
+    if session is None:
+        return None
+    submission = db.get(SubmissionRecord, session.submission_id) if session.submission_id else None
+    source_code = submission.source_code if submission else ""
+    ai_status = workflow_meta.get("ai_status", "skipped")
+    ai_analysis_enabled = bool(workflow_meta.get("ai_analysis_enabled", True))
+    ai_analysis_present = bool(workflow_meta.get("ai_analysis_present", False))
+
+    stages = [WorkflowStage.model_validate(s) for s in (session.stages or [])]
+    if len(stages) < 5:
+        stages = [
+            WorkflowStage(stage="prepare", label="Preparing problem & submission", status="completed"),
+            WorkflowStage(stage="analyze", label="Analyzing assumptions (AI)", status="completed" if ai_analysis_present else "skipped"),
+            WorkflowStage(stage="validate", label="Running adversarial validation", status="pending"),
+            WorkflowStage(stage="explain", label="Preparing evidence explanation", status="pending"),
+            WorkflowStage(stage="persist", label="Persisting report & mistake memory", status="pending"),
+        ]
+
+    if raw_engine_report:
+        report = ValidationReport.model_validate(raw_engine_report)
+    else:
+        err_msg = (engine_error or {}).get("message", "Validation worker failed to produce an execution report.")
+        err_code = (engine_error or {}).get("code", "WORKER_EXECUTION_ERROR")
+        report = ValidationReport(
+            verdict=Verdict.infrastructure_failure,
+            tests_requested=int(workflow_meta.get("test_count", 0)),
+            tests_generated=0,
+            tests_executed=0,
+            tests_passed=0,
+            tests_failed=0,
+            tests_inconclusive=0,
+            results=[],
+            strategies_used=[],
+            seed=int(workflow_meta.get("seed", 42)),
+            runtime_info="unavailable",
+            diagnostics=err_msg,
+            error=StructuredError(code=err_code, message=err_msg, service="validation-engine", retryable=True),
+            data_source="real",
+            is_simulated=False,
+        )
+
+    engine_status = (
+        "unavailable"
+        if report.verdict == Verdict.infrastructure_failure
+        else ("simulated" if report.is_simulated else "ok")
+    )
+    if report.verdict == Verdict.infrastructure_failure:
+        stages[2].status = "failed"
+        stages[2].detail = report.error.message if report.error else "Validation engine unreachable"
+    else:
+        stages[2].status = "completed"
+        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} failed ({report.tests_executed} executed)"
+
+    # Avoid duplicating TestResultRecords if finalized idempotently
+    existing_results = db.query(TestResultRecord).filter(TestResultRecord.session_id == session.session_id).count()
+    if existing_results == 0:
+        for r in report.results:
+            db.add(
+                TestResultRecord(
+                    session_id=session.session_id,
+                    test_id=r.test_id,
+                    strategy_id=r.strategy_id,
+                    input_data=r.input_data,
+                    expected_output=r.expected_output,
+                    actual_output=r.actual_output,
+                    verdict=r.verdict.value,
+                    execution_status=r.execution_status,
+                    runtime_ms=r.runtime_ms,
+                    memory_kb=r.memory_kb,
+                    diagnostics=r.diagnostics,
+                    counterexample=r.counterexample.model_dump() if r.counterexample else None,
+                )
+            )
+
+    explanation: Explanation
+    if report.verdict == Verdict.infrastructure_failure:
+        explanation = Explanation(
+            schema_version=SCHEMA_VERSION,
+            what_failed="Validation worker failed — no verified execution results were produced.",
+            expected_behavior="Expected outputs require isolated execution against the reference solution.",
+            observed_behavior="No candidate execution results were produced.",
+            investigation_guidance="Retry validation once the worker VM is healthy.",
+            progressive_hints=[],
+            verification_status=VerificationStatus.ai_hypothesis_unverified,
+            data_source="system",
+            is_simulated=False,
+        )
+        stages[3].status = "skipped"
+        stages[3].detail = "Skipped because validation worker failed"
+    elif ai_analysis_enabled and ai_status != "unavailable":
+        try:
+            explanation = await ai_adapter.explain_report(
+                problem, source_code, report, profile_id=session.profile_id
+            )
+            stages[3].status = "completed"
+            stages[3].detail = "Prepared explanation & 3-level progressive hints"
+        except ServiceUnavailableError:
+            explanation = _deterministic_explanation(problem, report)
+            stages[3].status = "completed"
+            stages[3].detail = "Used deterministic evidence summary (AI explanation unavailable)"
+    else:
+        explanation = _deterministic_explanation(problem, report)
+        stages[3].status = "completed"
+        stages[3].detail = "Used deterministic evidence summary"
+
+    session.verdict = report.verdict.value
+    session.is_simulated = report.is_simulated
+    session.data_source = report.data_source
+    session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
+    session.summary_metrics = {
+        "tests_requested": report.tests_requested if report.tests_requested is not None else workflow_meta.get("test_count"),
+        "tests_generated": report.tests_generated,
+        "tests_executed": report.tests_executed,
+        "tests_passed": report.tests_passed,
+        "tests_failed": report.tests_failed,
+        "tests_inconclusive": report.tests_inconclusive,
+        "duration_ms": report.duration_ms,
+        "strategies_used": report.strategies_used,
+        "seed": report.seed,
+        "runtime_info": report.runtime_info,
+        "diagnostics": report.diagnostics,
+    }
+    session.explanation = explanation.model_dump()
+    session.error = report.error.model_dump() if report.error else None
+
+    if report.verdict == Verdict.infrastructure_failure:
+        session.workflow_status = WorkflowState.partially_completed.value if ai_analysis_present else WorkflowState.failed.value
+    elif report.error is not None or report.verdict in {Verdict.inconclusive, Verdict.partially_completed} or (
+        report.tests_inconclusive > 0 and report.tests_failed == 0
+    ):
+        session.workflow_status = WorkflowState.partially_completed.value
+    elif ai_status == "unavailable":
+        session.workflow_status = WorkflowState.partially_completed.value
+    else:
+        session.workflow_status = WorkflowState.completed.value
+
+    if session.submission_id and session.completed_at is None:
+        record_mistake_from_session(db, session, problem, session.submission_id, report, explanation)
+    stages[4].status = "completed"
+    stages[4].detail = "Saved report & mistake memory"
+    session.stages = [s.model_dump() for s in stages]
+    session.completed_at = _utcnow()
+    db.commit()
+    db.refresh(session)
+    return session
+
+
+async def prepare_problem_setter_async_job(
+    db: Session,
+    problem: Problem,
+    req: TestSuiteEvaluateRequest,
+    ai_adapter: AIServiceAdapter,
+    *,
+    profile_id: str = DEFAULT_PROFILE_ID,
+) -> tuple[ValidationSession, dict]:
+    """Create Problem Setter ValidationSession, run AI strategy planning, and build
+    the exact engine `/api/v1/evaluate-suite` payload for the pull worker."""
+    reference_sol = req.reference_solution or problem.reference_solution
+    stages = [
+        WorkflowStage(stage="prepare", label="Validating spec & mutant list", status="completed"),
+        WorkflowStage(stage="analyze", label="Generating targeted strategies", status="pending"),
+        WorkflowStage(stage="validate", label="Evaluating mutants offline (async worker)", status="pending"),
+        WorkflowStage(stage="persist", label="Persisting mutation report", status="pending"),
+    ]
+
+    session = ValidationSession(
+        session_id=f"ps_{uuid.uuid4().hex[:10]}",
+        submission_id=None,
+        problem_id=problem.problem_id,
+        profile_id=profile_id,
+        mode="problem_setter",
+        workflow_status=WorkflowState.validating.value,
+        config={"test_count": req.test_count, "seed": req.seed, "mutant_count": len(req.mutants), "async_payg": True},
+        stages=[s.model_dump() for s in stages],
+        service_status={},
+        started_at=_utcnow(),
+    )
+    db.add(session)
+    db.commit()
+
+    strategies = _build_default_strategies(problem, set())
+    ai_status = "skipped"
+    if req.ai_analysis_enabled:
+        try:
+            analysis = await ai_adapter.analyze_submission(problem, reference_sol, [], profile_id=profile_id)
+            if analysis.recommended_strategies:
+                strategies = analysis.recommended_strategies
+            ai_status = "simulated" if analysis.is_simulated else "ok"
+            stages[1].status = "completed"
+            stages[1].detail = f"{len(strategies)} strategy(ies) prepared"
+        except ServiceUnavailableError:
+            ai_status = "unavailable"
+            stages[1].status = "skipped"
+            stages[1].detail = "Fallback to deterministic strategies"
+    else:
+        stages[1].status = "skipped"
+
+    session.service_status = {"ai_service": ai_status, "validation_engine": "queued"}
+    session.stages = [s.model_dump() for s in stages]
+    db.commit()
+    db.refresh(session)
+
+    engine_payload = {
+        "problem_id": problem.problem_id,
+        "formal_schema": problem.formal_schema,
+        "constraints": problem.constraints,
+        "reference_solution": reference_sol,
+        "mutants": [m.model_dump() for m in req.mutants],
+        "strategies": [s.model_dump() for s in strategies],
+        "test_count": req.test_count,
+        "seed": req.seed,
+    }
+    worker_payload = {
+        "engine_endpoint": "/api/v1/evaluate-suite",
+        "engine_payload": engine_payload,
+        "workflow_meta": {
+            "session_id": session.session_id,
+            "ai_status": ai_status,
+            "test_count": req.test_count,
+            "seed": req.seed,
+        },
+    }
+    return session, worker_payload
+
+
+async def finalize_problem_setter_async_job(
+    db: Session,
+    *,
+    session_id: str,
+    raw_mutation_report: dict | None,
+    workflow_meta: dict,
+    engine_error: dict | None = None,
+) -> ValidationSession | None:
+    """Persist full MutationReportRecord and Problem Setter ValidationSession verdict."""
+    from backend.app.schemas.contracts import MutationReport
+
+    session = db.get(ValidationSession, session_id)
+    if session is None:
+        return None
+    ai_status = workflow_meta.get("ai_status", "skipped")
+    stages = [WorkflowStage.model_validate(s) for s in (session.stages or [])]
+    if len(stages) < 4:
+        stages = [
+            WorkflowStage(stage="prepare", label="Validating spec & mutant list", status="completed"),
+            WorkflowStage(stage="analyze", label="Generating targeted strategies", status="completed"),
+            WorkflowStage(stage="validate", label="Evaluating mutants offline", status="pending"),
+            WorkflowStage(stage="persist", label="Persisting mutation report", status="pending"),
+        ]
+
+    if not raw_mutation_report:
+        stages[2].status = "failed"
+        stages[2].detail = (engine_error or {}).get("message", "Mutation evaluation failed.")[:300]
+        session.workflow_status = WorkflowState.failed.value
+        session.verdict = Verdict.infrastructure_failure.value
+        session.error = engine_error or {"code": "EVALUATION_FAILED", "message": "Problem Setter worker failed."}
+        session.service_status = {"ai_service": ai_status, "validation_engine": "unavailable"}
+        session.stages = [s.model_dump() for s in stages]
+        session.completed_at = _utcnow()
+        db.commit()
+        db.refresh(session)
+        return session
+
+    mutation_report = MutationReport.model_validate(raw_mutation_report)
+    conclusive_mutants = mutation_report.detected_mutants + mutation_report.surviving_mutants
+    zero_executable = mutation_report.executable_mutants == 0
+    rate_available = (
+        mutation_report.mutation_detection_rate_available
+        and not zero_executable
+        and conclusive_mutants > 0
+        and mutation_report.mutation_detection_rate is not None
+    )
+    is_inconclusive = (
+        (not mutation_report.complete)
+        or zero_executable
+        or (conclusive_mutants == 0)
+        or (mutation_report.inconclusive_mutants > 0 and mutation_report.surviving_mutants == 0)
+    )
+
+    stages[2].status = "completed" if mutation_report.complete else "failed"
+    if rate_available:
+        stages[2].detail = (
+            f"Detected {mutation_report.detected_mutants}/{conclusive_mutants} conclusive mutants "
+            f"({mutation_report.mutation_detection_rate}%)"
+            + (f"; {mutation_report.inconclusive_mutants} inconclusive" if mutation_report.inconclusive_mutants else "")
+        )
+    else:
+        stages[2].detail = (
+            f"Evaluation inconclusive (complete={mutation_report.complete}, "
+            f"inconclusive_mutants={mutation_report.inconclusive_mutants}, conclusive=0)"
+        )
+
+    existing_mut = db.query(MutationReportRecord).filter(MutationReportRecord.session_id == session.session_id).first()
+    if existing_mut is None:
+        db.add(
+            MutationReportRecord(
+                session_id=session.session_id,
+                total_mutants=mutation_report.total_mutants,
+                executable_mutants=mutation_report.executable_mutants,
+                compilation_invalid_mutants=mutation_report.compilation_invalid_mutants,
+                detected_mutants=mutation_report.detected_mutants,
+                surviving_mutants=mutation_report.surviving_mutants,
+                inconclusive_mutants=mutation_report.inconclusive_mutants,
+                complete=mutation_report.complete,
+                mutation_detection_rate_available=rate_available,
+                mutation_detection_rate=mutation_report.mutation_detection_rate if rate_available else None,
+                tests_generated=mutation_report.tests_generated,
+                tests_executed=mutation_report.tests_executed,
+                mutants=[m.model_dump() for m in mutation_report.mutants],
+                matrix=[row.model_dump() for row in mutation_report.matrix],
+                diagnostics=mutation_report.diagnostics,
+                is_simulated=mutation_report.is_simulated,
+                data_source=mutation_report.data_source,
+            )
+        )
+
+    stages[3].status = "completed"
+    if is_inconclusive:
+        session.verdict = Verdict.inconclusive.value
+    elif mutation_report.surviving_mutants == 0:
+        session.verdict = Verdict.no_failure_found.value
+    else:
+        session.verdict = Verdict.verified_failure_found.value
+
+    session.workflow_status = (
+        WorkflowState.partially_completed.value if not mutation_report.complete else WorkflowState.completed.value
+    )
+    session.error = mutation_report.error.model_dump() if mutation_report.error else None
+    session.is_simulated = mutation_report.is_simulated
+    session.data_source = mutation_report.data_source
+    session.service_status = {
+        "ai_service": ai_status,
+        "validation_engine": "simulated" if mutation_report.is_simulated else "ok",
+    }
+    session.summary_metrics = {
+        "mutation_detection_rate": mutation_report.mutation_detection_rate if rate_available else None,
+        "mutation_detection_rate_available": rate_available,
+        "complete": mutation_report.complete,
+        "inconclusive_mutants": mutation_report.inconclusive_mutants,
+        "detected_mutants": mutation_report.detected_mutants,
+        "executable_mutants": mutation_report.executable_mutants,
+        "surviving_mutants": mutation_report.surviving_mutants,
+        "tests_requested": workflow_meta.get("test_count"),
+        "tests_generated": mutation_report.tests_generated,
+        "tests_executed": mutation_report.tests_executed,
+        "duration_ms": mutation_report.duration_ms,
+    }
+    session.stages = [s.model_dump() for s in stages]
+    session.completed_at = _utcnow()
     db.commit()
     db.refresh(session)
     return session

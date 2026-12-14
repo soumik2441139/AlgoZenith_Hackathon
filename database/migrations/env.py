@@ -18,7 +18,7 @@ target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    url = _resolve_db_url()
+    url = _resolve_db_url(prefer_direct=True)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -30,8 +30,8 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    url = _resolve_db_url()
-    connectable = create_db_engine(url)
+    url = _resolve_db_url(prefer_direct=True)
+    connectable = create_db_engine(url, prefer_direct=True)
     with connectable.connect() as connection:
         context.configure(
             connection=connection,

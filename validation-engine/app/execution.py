@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 from .inputs import MAX_STDIN_BYTES
 from .models import ExecutionResult
@@ -113,6 +113,34 @@ def _attached_command(
 
 def _infrastructure(message: str = 'Isolated Docker execution is unavailable.') -> ExecutionResult:
     return ExecutionResult(status='infrastructure_error', stderr=message)
+
+
+class SandboxRunner(Protocol):
+    """Provider-independent contract for isolated C++17 compilation and execution.
+
+    Every implementation MUST guarantee:
+      - Trusted reference, untrusted candidate, and each mutant execute in separate isolated sandboxes.
+      - Complete network denial (no outbound internet, metadata, or private VPC access).
+      - No host/DB/cloud secrets exposed in sandbox environment or filesystem.
+      - Enforced CPU, memory, PID, output-size, and wall-clock limits.
+      - Guaranteed sandbox termination and cleanup on every exit path.
+    """
+
+    def available(self) -> bool: ...
+    def identity(self) -> str: ...
+    def compile(self, source: str, timeout: float) -> tuple[bytes | None, ExecutionResult]: ...
+    def run(self, artifact: bytes, stdin: str, timeout: float) -> ExecutionResult: ...
+
+
+def build_sandbox_runner(provider: str | None = None) -> SandboxRunner:
+    """Select the configured execution provider; defaults to existing local DockerRunner."""
+    selected = (provider or os.environ.get('CODEDNA_EXECUTION_PROVIDER', 'docker')).strip().lower()
+    if selected == 'docker':
+        return DockerRunner()
+    if selected == 'modal':
+        from .modal_sandbox import ModalSandboxRunner
+        return ModalSandboxRunner()
+    raise ValueError(f"Unsupported CODEDNA_EXECUTION_PROVIDER: '{selected}'. Expected 'docker' or 'modal'.")
 
 
 class DockerRunner:

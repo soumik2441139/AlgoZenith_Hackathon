@@ -1,0 +1,21 @@
+# Outbound-only Cloudflare Tunnel overlay for Architecture A (eliminates Static Public IP cost).
+# Usage:
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.single-vm.yml -f docker-compose.tunnel.yml up -d --no-build
+# Requires CLOUDFLARE_TUNNEL_TOKEN in .env.prod (never commit tokens to Git).
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2024.12.2
+    container_name: codedna-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}
+    depends_on:
+      - frontend
+    networks:
+      - default
+    mem_limit: 96m
+    cpus: 0.25
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
