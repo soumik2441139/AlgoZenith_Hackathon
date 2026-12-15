@@ -40,19 +40,21 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (e
   }
 }
 
-resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
+resource environment 'Microsoft.App/managedEnvironments@2026-07-01' = {
   name: 'codedna-staging-env'
   location: location
-  properties: {
+  properties: union({
+    environmentMode: 'WorkloadProfiles'
     workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
-    appLogsConfiguration: enableLogAnalytics ? {
+  }, enableLogAnalytics ? {
+    appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
         customerId: workspace!.properties.customerId
         sharedKey: workspace!.listKeys().primarySharedKey
       }
-    } : { destination: 'none' }
-  }
+    }
+  } : {})
 }
 
 resource backendIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
@@ -96,15 +98,14 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
-      secrets: [
+      secrets: concat([
         { name: 'database-url', value: databaseUrl }
         { name: 'worker-secret', value: workerSharedSecret }
         { name: 'reconciler-token', value: workerReconcilerToken }
         { name: 'qstash-token', value: qstashToken }
         { name: 'qstash-current', value: qstashCurrentSigningKey }
         { name: 'qstash-next', value: qstashNextSigningKey }
-        { name: 'sentry-dsn', value: sentryDsn }
-      ]
+      ], empty(sentryDsn) ? [] : [{ name: 'sentry-dsn', value: sentryDsn }])
       ingress: { external: false, targetPort: 8000, transport: 'http' }
     }
     template: {
@@ -122,7 +123,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: backendIdentity.properties.clientId }
           { name: 'DATABASE_URL', secretRef: 'database-url' }
           { name: 'DB_USE_NULL_POOL', value: 'true' }
-          { name: 'AI_SERVICE_URL', value: 'http://${ai.properties.configuration.ingress.fqdn}' }
+          { name: 'AI_SERVICE_URL', value: 'https://${ai.properties.configuration.ingress.fqdn}' }
           { name: 'WORKER_SHARED_SECRET', secretRef: 'worker-secret' }
           { name: 'WORKER_RECONCILER_TOKEN', secretRef: 'reconciler-token' }
           { name: 'QSTASH_ENABLED', value: 'true' }
@@ -131,7 +132,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'QSTASH_NEXT_SIGNING_KEY', secretRef: 'qstash-next' }
           { name: 'QSTASH_DISPATCH_URL', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}/api/v1/internal/qstash/dispatch' }
           { name: 'QSTASH_PUBLISH_LEASE_SECONDS', value: '30' }
-          { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
+          empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
           { name: 'SENTRY_ENVIRONMENT', value: 'staging' }
           { name: 'COOKIE_SECURE', value: 'true' }
           { name: 'CORS_ORIGINS', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}' }
