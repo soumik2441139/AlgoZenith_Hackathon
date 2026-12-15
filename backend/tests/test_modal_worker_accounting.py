@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -200,10 +201,16 @@ def test_postgres_concurrent_modal_admissions_respect_one_remaining_slot():
         ctrl.check_admission_budget(db, now=datetime.now(timezone.utc))
         db.commit()
 
+    barrier = threading.Barrier(4)
+
     def reserve(_):
+        # Independent controller instances have independent process locks;
+        # only the PostgreSQL ledger row lock can serialize these admissions.
+        contender = _controller(daily=180, monthly=180, pool_id=pool_id)
         with sessions() as db:
+            barrier.wait(timeout=10)
             try:
-                ctrl.reserve_admission_capacity(db, reserve_seconds=180)
+                contender.reserve_admission_capacity(db, reserve_seconds=180)
                 db.commit()
                 return True
             except BudgetExhaustedError:
