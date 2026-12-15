@@ -30,7 +30,7 @@ param modalTokenSecret string
 @secure()
 param sentryDsn string = ''
 param sandboxImage string
-param modalMonthlyUsd string = '4.0'
+param modalMonthlyUsd string = '0.50'
 
 
 var registry = [

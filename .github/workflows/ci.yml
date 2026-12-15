@@ -249,7 +249,7 @@ jobs:
           done
       - name: Verify packaged Modal SDK contract without provider calls
         run: |
-          docker run --rm --entrypoint python "ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-modal-consumer:${CODEDNA_IMAGE_TAG}" -c "import inspect,modal; assert modal.__version__ == '0.77.0'; s=str(inspect.signature(modal.Sandbox.create)); assert 'tuple' in s and 'block_network' in s; import scripts.modal_job_consumer; print('Pinned SDK and packaged consumer imported without credentials')"
+          docker run --rm --entrypoint python "ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-modal-consumer:${CODEDNA_IMAGE_TAG}" -c "import inspect,modal; assert modal.__version__ == '1.7.0'; s=str(inspect.signature(modal.Sandbox.create)); assert 'tuple' in s and 'block_network' in s; import scripts.modal_job_consumer; print('Pinned SDK and packaged consumer imported without credentials')"
       - name: App-container Compose smoke test (frontend -> backend -> ai-service)
         run: |
           set -euo pipefail
