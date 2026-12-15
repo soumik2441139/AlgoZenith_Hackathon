@@ -9,9 +9,6 @@ param backendImage string
 param aiServiceImage string
 param modalConsumerImage string
 @secure()
-param registryPassword string
-param registryUsername string = 'soumik2441139'
-@secure()
 param databaseUrl string
 @secure()
 param workerSharedSecret string
@@ -32,11 +29,6 @@ param sentryDsn string = ''
 param sandboxImage string
 param modalMonthlyUsd string = '0.50'
 
-
-var registry = [
-  { server: 'ghcr.io', username: registryUsername, passwordSecretRef: 'ghcr-password' }
-]
-var registrySecret = { name: 'ghcr-password', value: registryPassword }
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (enableLogAnalytics) {
   name: 'codedna-staging-logs'
@@ -74,8 +66,7 @@ resource ai 'Microsoft.App/containerApps@2024-03-01' = {
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
-      registries: registry
-      secrets: [registrySecret, { name: 'database-url', value: databaseUrl }]
+      secrets: [{ name: 'database-url', value: databaseUrl }]
       ingress: { external: false, targetPort: 8001, transport: 'http' }
     }
     template: {
@@ -105,9 +96,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
-      registries: registry
       secrets: [
-        registrySecret
         { name: 'database-url', value: databaseUrl }
         { name: 'worker-secret', value: workerSharedSecret }
         { name: 'reconciler-token', value: workerReconcilerToken }
@@ -162,8 +151,6 @@ resource frontend 'Microsoft.App/containerApps@2024-03-01' = {
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
-      registries: registry
-      secrets: [registrySecret]
       ingress: { external: true, targetPort: 80, transport: 'http' }
     }
     template: {
@@ -188,9 +175,7 @@ resource consumer 'Microsoft.App/jobs@2024-03-01' = {
       replicaTimeout: 600
       replicaRetryLimit: 1
       manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
-      registries: registry
       secrets: [
-        registrySecret
         { name: 'worker-secret', value: workerSharedSecret }
         { name: 'database-url', value: databaseUrl }
         { name: 'modal-id', value: modalTokenId }
@@ -250,8 +235,7 @@ resource watchdog 'Microsoft.App/jobs@2024-03-01' = {
       replicaTimeout: 120
       replicaRetryLimit: 1
       scheduleTriggerConfig: { cronExpression: '*/5 * * * *', parallelism: 1, replicaCompletionCount: 1 }
-      registries: registry
-      secrets: [registrySecret, { name: 'reconciler-token', value: workerReconcilerToken }]
+      secrets: [{ name: 'reconciler-token', value: workerReconcilerToken }]
     }
     template: {
       containers: [{
