@@ -364,6 +364,10 @@ class WorkerLifecycleController:
         self.pool_id = pool_id
         self._lock = threading.RLock()
 
+    @property
+    def _modal_provider(self) -> bool:
+        return getattr(self.cfg, "execution_provider", "docker") == "modal"
+
     def _lock_ledger_row(self, db: Session, now: datetime) -> WorkerRuntimeLedger:
         """Fetch (or create) the pool ledger row with DB-level row lock when supported."""
         cur = _as_utc(now) or _utcnow()
@@ -392,6 +396,14 @@ class WorkerLifecycleController:
             db.flush()
             return row
 
+        if self._modal_provider:
+            # Older Modal claims stored VM state and a billing cursor here. A Modal
+            # Sandbox has no continuously allocated VM to bill between jobs.
+            # Preserve measured counters and admission reservations during repair.
+            row.vm_state = "deallocated"
+            row.active_boot_id = None
+            row.last_billed_at = None
+
         # Roll over counters cleanly if day/month advanced while deallocated
         if row.last_billed_at is None:
             if row.day_utc != day_utc:
@@ -404,6 +416,8 @@ class WorkerLifecycleController:
 
     def _accrue_running_time(self, ledger: WorkerRuntimeLedger, now: datetime) -> int:
         """Accrue billable wall-clock seconds from `last_billed_at` up to `now`."""
+        if self._modal_provider:
+            return 0
         cur = _as_utc(now) or _utcnow()
         if ledger.last_billed_at is None:
             return 0
@@ -490,6 +504,8 @@ class WorkerLifecycleController:
         already_reserved_seconds: int = 0,
     ) -> LifecycleDecision:
         """Idempotently start the validation VM if deallocated; DB-locked & single-flight protected."""
+        if self._modal_provider:
+            raise VMControlError("Modal execution does not start an Azure worker VM.")
         cur = _as_utc(now) or _utcnow()
         with self._lock:
             ledger = self._lock_ledger_row(db, cur)
@@ -561,6 +577,24 @@ class WorkerLifecycleController:
         cur = _as_utc(now) or _utcnow()
         with self._lock:
             ledger = self._lock_ledger_row(db, cur)
+            if self._modal_provider:
+                # Claims pass zero; terminal transitions pass the measured job
+                # duration. Sum concurrent jobs under the PostgreSQL row lock.
+                # Count only the portion in the current UTC day/month; old
+                # periods have already rolled over and cannot affect admission.
+                elapsed = max(0, int(elapsed_seconds))
+                if elapsed:
+                    start = cur - timedelta(seconds=elapsed)
+                    day_start = cur.replace(hour=0, minute=0, second=0, microsecond=0)
+                    month_start = day_start.replace(day=1)
+                    ledger.daily_runtime_seconds += int((cur - max(start, day_start)).total_seconds())
+                    ledger.monthly_runtime_seconds += int((cur - max(start, month_start)).total_seconds())
+                if ledger.last_started_at is None:
+                    ledger.last_started_at = cur
+                ledger.last_activity_at = cur
+                ledger.updated_at = cur
+                db.flush()
+                return ledger
             if ledger.last_billed_at is not None:
                 self._accrue_running_time(ledger, cur)
             elif elapsed_seconds > 0:
@@ -594,6 +628,8 @@ class WorkerLifecycleController:
             ledger.updated_at = cur
             db.commit()
             if enabled:
+                if self._modal_provider:
+                    return LifecycleDecision(action="noop", vm_state="deallocated", detail="Modal admissions stopped.")
                 return self._evaluate_idle_shutdown_unlocked(db, now=cur, force_if_no_running=True)
             return LifecycleDecision(action="noop", vm_state=ledger.vm_state, detail="Emergency stop cleared.")
 
@@ -606,6 +642,10 @@ class WorkerLifecycleController:
     ) -> LifecycleDecision:
         cur = _as_utc(now) or _utcnow()
         ledger = self._lock_ledger_row(db, cur)
+
+        if self._modal_provider:
+            db.commit()
+            return LifecycleDecision(action="noop", vm_state="deallocated", detail="Modal has no worker VM to stop.")
 
         active_count = (
             db.query(AsyncValidationJob)
@@ -734,6 +774,7 @@ class WorkerLifecycleController:
             )
             if getattr(self.cfg, "execution_provider", "docker") == "modal":
                 ledger = self._lock_ledger_row(db, cur)
+                db.commit()  # Persist idempotent repair of older Modal VM cursors.
                 return {
                     "action": "noop_modal_provider",
                     "vm_state": ledger.vm_state,
