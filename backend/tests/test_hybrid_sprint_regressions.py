@@ -50,6 +50,7 @@ from database.models import (
     JobDispatchOutbox,
     MistakeEntity,
     MutationReportRecord,
+    Profile,
     TestResultRecord,
     ValidationSession,
 )
@@ -77,6 +78,37 @@ def _make_sqlite_session_factory():
     )
     init_db(engine, seed=True)
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
+
+
+def test_modal_claim_does_not_require_an_azure_vm():
+    """Live staging uses PAYG admission limits with Modal and no worker VM."""
+    cfg = Settings(
+        payg_mode=True,
+        execution_provider="modal",
+        worker_shared_secret="test-worker-secret",
+        azure_subscription_id="",
+        azure_resource_group="",
+        azure_worker_vm_name="",
+    )
+    ctrl = WorkerLifecycleController(cfg=cfg)
+    assert ctrl.control_plane.is_sandbox_ready() is False
+    SessionFactory = _make_sqlite_session_factory()
+    with SessionFactory() as db:
+        db.add(Profile(profile_id="modal-claim-test", display_name="Modal Claim Test"))
+        db.add(AsyncValidationJob(
+            job_id="job_modal_claim_test",
+            profile_id="modal-claim-test",
+            problem_id="max-element-negative",
+            mode="programmer",
+            status="queued",
+            payload={},
+        ))
+        db.commit()
+        claimed = claim_next_job(db, worker_id="modal-consumer-test", controller=ctrl, cfg=cfg)
+        assert claimed is not None
+        assert claimed.job_id == "job_modal_claim_test"
+        assert claimed.status == "running"
+        assert claimed.attempts == 1
 
 
 def _setup_backend_app(SessionFactory, monkeypatch, *, execution_provider: str = "docker", qstash_enabled: bool = False):
