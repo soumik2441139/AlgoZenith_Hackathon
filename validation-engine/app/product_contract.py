@@ -151,8 +151,9 @@ def product_wall_seconds() -> float:
 def _product_limits(minimization_enabled: bool) -> Limits:
     wall = product_wall_seconds()
     scale = wall / 12
+    compile_cap = 30 if os.environ.get("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower() == "modal" else 15
     return Limits(
-        wall_seconds=wall, compile_seconds=min(15, 4 * scale), run_seconds=min(4, 1.5 * scale),
+        wall_seconds=wall, compile_seconds=min(compile_cap, 4 * scale), run_seconds=min(4, 1.5 * scale),
         reduction_seconds=min(12, 4 * scale) if minimization_enabled else 0,
         reduction_attempts=min(16, int(12 * scale)) if minimization_enabled else 0,
     )
