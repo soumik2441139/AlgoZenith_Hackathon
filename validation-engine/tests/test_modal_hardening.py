@@ -127,6 +127,44 @@ def test_h6_modal_passes_hard_resource_tuples_and_pins_sdk_range():
     assert "modal==1.7.0" in req_txt
 
 
+def test_modal_image_command_overrides_docker_launcher_entrypoint(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    captured: dict = {}
+
+    class Image:
+        def entrypoint(self, argv):
+            captured["entrypoint"] = argv
+            return self
+
+    image = Image()
+
+    def from_registry(ref):
+        captured["image_ref"] = ref
+        return image
+
+    monkeypatch.setitem(sys.modules, "modal", SimpleNamespace(
+        App=SimpleNamespace(lookup=lambda name, create_if_missing: "app"),
+        Image=SimpleNamespace(from_registry=from_registry),
+        Sandbox=SimpleNamespace(create=lambda *command, **kwargs: captured.update(command=command, kwargs=kwargs)),
+    ))
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+    )
+    runner._create_modal_sandbox(operation="compile", memory_mib=512, timeout_seconds=10)
+    assert captured["image_ref"] == DIGEST_IMAGE
+    assert captured["entrypoint"] == ["/usr/bin/env"]
+    assert captured["command"][:3] == ("/usr/bin/python3", "-I", "-c")
+    assert captured["kwargs"]["image"] is image
+    assert captured["kwargs"]["block_network"] is True
+    assert captured["kwargs"]["env"] == {}
+
+
 # ---------------------------------------------------------------------------
 # H7: Single overall deadline across create/wait/read/terminate + persisted cleanup failure
 # ---------------------------------------------------------------------------

@@ -695,7 +695,9 @@ class ModalSandboxRunner:
         import modal
 
         app = modal.App.lookup(self.app_name, create_if_missing=False)
-        image = modal.Image.from_registry(self.image_ref)
+        # The pinned Docker image has a launcher ENTRYPOINT; Modal's command must
+        # replace it so the ASCII wire wrapper runs before the trusted launcher.
+        image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
         return modal.Sandbox.create(
             '/usr/bin/python3', '-I', '-c', WIRE_WRAPPER, operation,
             app=app,
