@@ -7,6 +7,17 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.models import ExecutionResult
+from app.product_contract import _product_limits
+
+
+def test_modal_cold_start_compile_budget_remains_bounded(monkeypatch):
+    monkeypatch.setenv("CODEDNA_PRODUCT_WALL_SECONDS", "120")
+    monkeypatch.setenv("CODEDNA_EXECUTION_PROVIDER", "modal")
+    modal_limits = _product_limits(False)
+    assert modal_limits.compile_seconds == 30
+    assert modal_limits.wall_seconds == 120
+    monkeypatch.setenv("CODEDNA_EXECUTION_PROVIDER", "docker")
+    assert _product_limits(False).compile_seconds == 15
 
 
 def product_request():
