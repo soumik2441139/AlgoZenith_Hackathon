@@ -124,7 +124,7 @@ def test_h6_modal_passes_hard_resource_tuples_and_pins_sdk_range():
     assert captured_specs[0]["env"] == {}
 
     req_txt = (Path(__file__).resolve().parents[1] / "requirements-modal.txt").read_text(encoding="utf-8")
-    assert "modal==0.77.0" in req_txt
+    assert "modal==1.7.0" in req_txt
 
 
 # ---------------------------------------------------------------------------
