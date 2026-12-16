@@ -297,6 +297,29 @@ def test_h1_modal_consumer_end_to_end_both_modes_without_azure_vm(monkeypatch):
             payload = self.stdin.getvalue()
             if self.operation == 'compile':
                 output = b'\x7fELF' + payload
+            elif self.operation == 'run_batch':
+                import base64
+                size = struct.unpack('!I', payload[:4])[0]
+                source = payload[4:4+size]
+                pos = 4 + size
+                count = struct.unpack('!I', payload[pos:pos+4])[0]
+                pos += 4
+                items = []
+                for _ in range(count):
+                    ilen = struct.unpack('!I', payload[pos:pos+4])[0]
+                    pos += 4
+                    values = list(map(int, payload[pos:pos+ilen].split()))[1:]
+                    pos += ilen
+                    answer = 0 if b'cout<<0' in source else max(values)
+                    items.append({
+                        "stdout": base64.b64encode(f"{answer}\n".encode()).decode("ascii"),
+                        "stderr": base64.b64encode(START_MARKER).decode("ascii"),
+                        "returncode": 0,
+                        "timed_out": False,
+                        "overflow": False,
+                        "duration_ms": 2,
+                    })
+                output = json.dumps(items).encode("utf-8")
             else:
                 size = struct.unpack('!I', payload[:4])[0]
                 source = payload[4:4+size]
