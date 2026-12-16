@@ -69,7 +69,7 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await alice.getByRole('link', { name: 'Validation History' }).click();
     await expect(alice.getByText('programmer').first()).toBeVisible();
     await expect(alice.getByText('persisted in SQLite')).toHaveCount(0);
-    await alice.getByText('programmer').first().click();
+    await alice.locator('tbody tr').first().click();
     await expect(alice.getByText(/Session Details/)).toBeVisible();
 
     // 3. Register Bob in a separate context — Bob MUST NOT see Alice's history or mistakes
@@ -103,7 +103,7 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await alice.getByRole('link', { name: 'Validation History' }).click();
     await expect(alice.getByText('programmer').first()).toBeVisible();
     await expect(alice.getByText('persisted in SQLite')).toHaveCount(0);
-    await alice.getByText('programmer').first().click();
+    await alice.locator('tbody tr').first().click();
     await expect(alice.getByText(/Session Details/)).toBeVisible();
 
     await aliceCtx.close();
