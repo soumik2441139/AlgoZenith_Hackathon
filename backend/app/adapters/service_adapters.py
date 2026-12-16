@@ -39,7 +39,23 @@ class AIServiceAdapter:
                 resp = await client.get(f"{self.cfg.ai_service_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
-                return {"status": "ok", "mode": "real", "is_simulated": False, "details": data}
+                external_enabled = bool(data.get("external_ai_enabled", False))
+                creds_configured = bool(data.get("credentials_configured", False))
+                degraded = external_enabled and not creds_configured
+                return {
+                    "status": "degraded" if degraded else "ok",
+                    "mode": "real",
+                    "is_simulated": False,
+                    "provider_mode": data.get("provider_mode"),
+                    "external_ai_enabled": external_enabled,
+                    "credentials_configured": creds_configured,
+                    "details": data,
+                    **(
+                        {"error": "External AI is enabled, but provider credentials are not configured; using deterministic fallback."}
+                        if degraded
+                        else {}
+                    ),
+                }
         except Exception as exc:
             return {
                 "status": "unavailable",
@@ -122,22 +138,68 @@ class ValidationEngineAdapter:
     async def health(self) -> dict:
         if self.cfg.use_mock_validation:
             return await self.mock.health()
+        if self.cfg.execution_provider == "modal":
+            trigger_mode = self.cfg.modal_consumer_trigger_mode
+            trigger_configured = (
+                (
+                    trigger_mode == "azure_aca_job"
+                    and bool(self.cfg.azure_modal_consumer_job_name)
+                    and bool(self.cfg.azure_subscription_id)
+                    and bool(self.cfg.azure_resource_group)
+                )
+                or (trigger_mode == "webhook" and bool(self.cfg.modal_consumer_webhook_url))
+            )
+            if not trigger_configured:
+                return {
+                    "status": "not_configured",
+                    "mode": "real",
+                    "execution_provider": "modal",
+                    "consumer_trigger": trigger_mode,
+                    "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
+                    "is_simulated": False,
+                    "sandbox_ready": False,
+                    "error": f"Modal consumer trigger '{trigger_mode}' is not fully configured.",
+                }
+            return {
+                "status": "ok",
+                "mode": "real",
+                "execution_provider": "modal",
+                "dispatch_mode": "qstash" if self.cfg.qstash_enabled else "direct",
+                "consumer_trigger": trigger_mode,
+                "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
+                "is_simulated": False,
+                "sandbox_ready": True,
+                "details": {
+                    "provider": "modal",
+                    "consumer_trigger": trigger_mode,
+                    "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
+                    "qstash_enabled": self.cfg.qstash_enabled,
+                },
+            }
         try:
             async with httpx.AsyncClient(timeout=min(self.cfg.service_timeout_seconds, 5.0)) as client:
                 resp = await client.get(f"{self.cfg.validation_engine_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
+                sandbox_ready = bool(data.get("sandbox_ready", False))
                 return {
-                    "status": "ok",
+                    "status": "ok" if sandbox_ready else "degraded",
                     "mode": "real",
+                    "execution_provider": data.get("execution_provider", self.cfg.execution_provider),
                     "is_simulated": False,
-                    "sandbox_ready": bool(data.get("sandbox_ready", False)),
+                    "sandbox_ready": sandbox_ready,
                     "details": data,
+                    **(
+                        {"error": "Validation engine is reachable, but the isolated C++17 sandbox is not ready."}
+                        if not sandbox_ready
+                        else {}
+                    ),
                 }
         except Exception as exc:
             return {
                 "status": "unavailable",
                 "mode": "real",
+                "execution_provider": self.cfg.execution_provider,
                 "is_simulated": False,
                 "sandbox_ready": False,
                 "error": str(exc),
