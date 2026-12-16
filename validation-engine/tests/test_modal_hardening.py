@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.execution import START_MARKER
+from app.execution import START_MARKER, build_sandbox_runner
 from app.modal_sandbox import (
     DatabaseModalSpendGuard,
     MODAL_CPU_HARD_TUPLE,
@@ -208,6 +208,55 @@ def test_h7_stalled_create_and_stalled_wait_bound_by_deadline():
     assert elapsed2 < 1.2
     assert runner2.cleanup_failures == 1
     assert runner2.pending_cleanup_records[0]["sandbox_id"] == "sb_stuck_99"
+
+
+def test_modal_startup_has_separate_cap_without_extending_compile_or_workflow():
+    def slow_create(**spec):
+        time.sleep(0.06)
+        return _CooperativeFakeSandbox(stdout=b"\x7fELFcompiled")
+
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE, token_id="id", token_secret="secret",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5),
+        sandbox_factory=slow_create, startup_timeout_seconds=0.12,
+    )
+    started = time.monotonic()
+    binary, result = runner.compile("int main(){}", timeout=0.05,
+                                    workflow_deadline=started + 0.2)
+    assert result.status == "ok" and binary is not None
+    assert 0.05 < time.monotonic() - started < 0.2
+
+    runner._sandbox_factory = lambda **spec: _CooperativeFakeSandbox(
+        stdout=b"\x7fELFcompiled", wait_delay=0.15)
+    _, result = runner.compile("int main(){}", timeout=0.05,
+                               workflow_deadline=time.monotonic() + 0.2)
+    assert result.status == "timeout"  # Startup allowance cannot extend compilation.
+    assert "wait" in result.stderr
+
+    runner._sandbox_factory = slow_create
+    started = time.monotonic()
+    _, result = runner.compile("int main(){}", timeout=0.05,
+                               workflow_deadline=started + 0.02)
+    assert result.status == "timeout"  # Workflow deadline caps even the startup phase.
+    assert time.monotonic() - started < 0.15
+
+
+def test_production_modal_runner_enables_bounded_startup_allowance():
+    runner = build_sandbox_runner("modal")
+    assert runner.startup_timeout_seconds == 45.0
+
+
+def test_modal_run_startup_is_separate_from_program_time():
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE, token_id="id", token_secret="secret",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5),
+        sandbox_factory=lambda **spec: (time.sleep(0.06) or _CooperativeFakeSandbox(stdout=b"ok")),
+        startup_timeout_seconds=0.12,
+    )
+    result = runner.run(b"\x7fELFcompiled", "", timeout=0.05,
+                        workflow_deadline=time.monotonic() + 0.2)
+    assert result.status == "ok"
+    assert result.stdout == "ok"
 
 
 def test_h7_late_created_sandbox_is_terminated_after_host_timeout():
