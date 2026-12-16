@@ -9,8 +9,8 @@ Security & Execution Integrity Invariants:
   - Enforces immutable digest-pinned image references (`@sha256:<64 hex>`) in production.
   - Strictly bounded chunked output reading — fails closed on streams that do not support
     bounded `read(n)` (never calls unbounded `read()`) (M1).
-  - Enforces ONE overall wall-clock execution deadline across sandbox creation, stdin write,
-    wait, output reading, and bounded termination cleanup (H7).
+  - Bounds sandbox creation separately from program execution, under the workflow deadline.
+    Stdin, wait, and bounded output reads share the execution deadline (H7).
   - Persists failed termination records (`sandbox_cleanup_failures`) for retry/auditing (H7).
   - Shared transactional pre-admission spending guard (`DatabaseModalSpendGuard`) safe across
     concurrent processes and restarts; fails closed in production if durable storage is absent (H5).
@@ -54,6 +54,7 @@ _DIGEST_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 MODAL_SB_CPU_USD_PER_SEC = 0.00003942
 MODAL_SB_MEM_USD_PER_GIB_SEC = 0.00000667
 MODAL_CPU_HARD_TUPLE = (1.0, 1.0)
+MODAL_STARTUP_DEADLINE_SECONDS = 45.0
 
 
 class UnsupportedStreamError(RuntimeError):
@@ -578,6 +579,7 @@ class ModalSandboxRunner:
         spend_guard: ModalSpendGuard | DatabaseModalSpendGuard | None = None,
         sandbox_factory: Callable[..., Any] | None = None,
         cleanup_timeout_seconds: float = 5.0,
+        startup_timeout_seconds: float = 0.0,
     ) -> None:
         self.image_ref = (
             image_ref
@@ -614,6 +616,7 @@ class ModalSandboxRunner:
 
         self._sandbox_factory = sandbox_factory
         self._cleanup_timeout_seconds = max(0.1, float(cleanup_timeout_seconds))
+        self.startup_timeout_seconds = max(0.0, min(MODAL_STARTUP_DEADLINE_SECONDS, float(startup_timeout_seconds)))
         self.invocation_count = 0
         self.cleanup_failures = 0
         self.last_cleanup_error: str | None = None
@@ -651,22 +654,24 @@ class ModalSandboxRunner:
             return "modal-unavailable"
         return f"modal-gvisor:{self.image_ref}"
 
-    def compile(self, source: str, timeout: float) -> tuple[bytes | None, ExecutionResult]:
+    def compile(self, source: str, timeout: float, *,
+                workflow_deadline: float | None = None) -> tuple[bytes | None, ExecutionResult]:
         try:
             payload = source.encode("utf-8")
         except UnicodeEncodeError:
             return None, ExecutionResult(status="compile_error", stderr="Source must be valid UTF-8.")
         if len(payload) > SOURCE_LIMIT:
             return None, ExecutionResult(status="compile_error", stderr="Source exceeds byte limit.")
-        artifact, result = self._sandbox("compile", payload, timeout)
+        artifact, result = self._sandbox("compile", payload, timeout, workflow_deadline=workflow_deadline)
         return (artifact if result.status == "ok" else None), result
 
-    def run(self, artifact: bytes, stdin: str, timeout: float) -> ExecutionResult:
+    def run(self, artifact: bytes, stdin: str, timeout: float, *,
+            workflow_deadline: float | None = None) -> ExecutionResult:
         input_bytes = stdin.encode("utf-8")
         if not 0 < len(artifact) <= ARTIFACT_LIMIT or len(input_bytes) > MAX_STDIN_BYTES:
             return _infra_error("Isolated execution input exceeds protocol limits.")
         payload = struct.pack("!I", len(artifact)) + artifact + input_bytes
-        _, result = self._sandbox("run", payload, timeout)
+        _, result = self._sandbox("run", payload, timeout, workflow_deadline=workflow_deadline)
         return result
 
     def _create_modal_sandbox(
@@ -694,11 +699,16 @@ class ModalSandboxRunner:
 
         import modal
 
+        lookup_started = time.monotonic()
         app = modal.App.lookup(self.app_name, create_if_missing=False)
+        _LOG.info("Modal app lookup completed in %.3fs", time.monotonic() - lookup_started)
         # The pinned Docker image has a launcher ENTRYPOINT; Modal's command must
         # replace it so the ASCII wire wrapper runs before the trusted launcher.
+        image_started = time.monotonic()
         image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
-        return modal.Sandbox.create(
+        _LOG.info("Modal image handle prepared in %.3fs", time.monotonic() - image_started)
+        create_started = time.monotonic()
+        sandbox = modal.Sandbox.create(
             '/usr/bin/python3', '-I', '-c', WIRE_WRAPPER, operation,
             app=app,
             image=image,
@@ -708,6 +718,8 @@ class ModalSandboxRunner:
             block_network=True,
             env={},
         )
+        _LOG.info("Modal Sandbox.create returned in %.3fs", time.monotonic() - create_started)
+        return sandbox
 
     def _record_cleanup_failure(self, sb: Any, exc: BaseException) -> None:
         self.cleanup_failures += 1
@@ -730,7 +742,8 @@ class ModalSandboxRunner:
             exc,
         )
 
-    def _sandbox(self, operation: str, payload: bytes, timeout: float) -> tuple[bytes, ExecutionResult]:
+    def _sandbox(self, operation: str, payload: bytes, timeout: float, *,
+                 workflow_deadline: float | None = None) -> tuple[bytes, ExecutionResult]:
         if not self._has_credentials():
             return b"", _infra_error("Modal sandbox credentials (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET) are not configured.")
         if not self._image_valid():
@@ -746,14 +759,17 @@ class ModalSandboxRunner:
         bounded_timeout = max(1, min(60, math.ceil(timeout)))
         # Honor fractional test deadlines as well as integer production ceilings
         effective_budget = min(float(bounded_timeout), float(timeout))
-        deadline = started + effective_budget
+        deadline = started + effective_budget + self.startup_timeout_seconds
+        if workflow_deadline is not None:
+            deadline = min(deadline, workflow_deadline)
+        startup_deadline = min(deadline, started + self.startup_timeout_seconds) if self.startup_timeout_seconds else deadline
         compiling = operation == "compile"
         memory_mib = 512 if compiling else 128
 
         # Pre-admission spending reservation (conservative upper bound for hard limits)
         est_usd = (
-            bounded_timeout * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
-            + bounded_timeout * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
+            (bounded_timeout + self.startup_timeout_seconds) * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
+            + (bounded_timeout + self.startup_timeout_seconds) * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
         )
         allowed, reason = self.spend_guard.reserve(estimated_usd=est_usd)
         if not allowed:
@@ -764,18 +780,22 @@ class ModalSandboxRunner:
 
         sb = None
         try:
-            # H7: Every blocking control/IO operation shares one overall wall-clock deadline
+            # Provider startup has its own cap; both phases remain under the workflow deadline.
             sb = _run_with_deadline(
                 lambda: self._create_modal_sandbox(
                     operation=operation,
                     memory_mib=memory_mib,
-                    timeout_seconds=bounded_timeout,
+                    timeout_seconds=math.ceil(effective_budget + self.startup_timeout_seconds),
                 ),
-                deadline,
+                startup_deadline,
                 "create",
                 on_late_result=self._cleanup_sandbox,
             )
             self.invocation_count += 1
+            startup_elapsed = time.monotonic() - started
+            _LOG.info("Modal %s sandbox creation finished in %.3fs; execution allowance %.3fs",
+                      operation, startup_elapsed, effective_budget)
+            execution_deadline = min(deadline, time.monotonic() + effective_budget)
 
             stdin_stream = getattr(sb, "stdin", None)
             if stdin_stream is not None:
@@ -786,9 +806,9 @@ class ModalSandboxRunner:
                     if hasattr(stdin_stream, "drain"):
                         stdin_stream.drain()
 
-                _run_with_deadline(_write_stdin, deadline, "stdin")
+                _run_with_deadline(_write_stdin, execution_deadline, "stdin")
 
-            _run_with_deadline(lambda: sb.wait(), deadline, "wait")
+            _run_with_deadline(lambda: sb.wait(), execution_deadline, "wait")
 
             returncode = getattr(sb, "returncode", None)
             wire = self._sandbox_factory is None
@@ -796,12 +816,12 @@ class ModalSandboxRunner:
             wire_stderr_limit = 4 * ((stderr_limit + 3) // 3) if wire else stderr_limit
             raw_stdout, out_overflow = _run_with_deadline(
                 lambda: _read_bounded_stream(getattr(sb, "stdout", None), wire_stdout_limit),
-                deadline,
+                execution_deadline,
                 "stdout_read",
             )
             raw_stderr, err_overflow = _run_with_deadline(
                 lambda: _read_bounded_stream(getattr(sb, "stderr", None), wire_stderr_limit),
-                deadline,
+                execution_deadline,
                 "stderr_read",
             )
 

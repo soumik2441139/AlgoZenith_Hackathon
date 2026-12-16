@@ -97,12 +97,18 @@ class _Work:
     def compile(self, submission: Submission) -> tuple[bytes | None, ExecutionResult | None]:
         if self.deadline - monotonic() < self.limits.compile_seconds:
             return None, None
+        if getattr(self.runner, "startup_timeout_seconds", 0) > 0:
+            return self.runner.compile(submission.source, self.limits.compile_seconds,
+                                       workflow_deadline=self.deadline)
         return self.runner.compile(submission.source, self.limits.compile_seconds)
 
     def run(self, artifact: bytes, case: TestCase, deadline: float | None = None) -> ExecutionResult | None:
         stop = self.deadline if deadline is None else min(self.deadline, deadline)
         if stop - monotonic() < self.limits.run_seconds:
             return None
+        if getattr(self.runner, "startup_timeout_seconds", 0) > 0:
+            return self.runner.run(artifact, case.stdin, self.limits.run_seconds,
+                                   workflow_deadline=stop)
         return self.runner.run(artifact, case.stdin, self.limits.run_seconds)
 
 
