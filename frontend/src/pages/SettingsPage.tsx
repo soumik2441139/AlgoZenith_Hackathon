@@ -54,15 +54,36 @@ export function SettingsPage() {
     (typeof aiDetails.provider_mode === 'string' ? aiDetails.provider_mode : undefined);
   const aiProviderName = typeof aiDetails.provider === 'string' ? aiDetails.provider : undefined;
   const aiModelName = typeof aiDetails.model === 'string' ? aiDetails.model : undefined;
+  const aiExternalEnabled =
+    data?.ai_service.external_ai_enabled ??
+    (typeof aiDetails.external_ai_enabled === 'boolean' ? aiDetails.external_ai_enabled : undefined);
+  const aiCredsConfigured =
+    data?.ai_service.credentials_configured ??
+    (typeof aiDetails.credentials_configured === 'boolean' ? aiDetails.credentials_configured : undefined);
+  const aiIsFallback =
+    data?.ai_service.status === 'ok' &&
+    data.ai_service.mode !== 'mock' &&
+    (aiExternalEnabled === false ||
+      data.ai_service.fallback_active === true ||
+      aiProviderMode === 'fallback' ||
+      aiProviderMode === 'deterministic_only');
+  const aiIsExternalLive =
+    data?.ai_service.status === 'ok' &&
+    data.ai_service.mode !== 'mock' &&
+    aiExternalEnabled === true &&
+    aiCredsConfigured === true;
+
   const aiBadge =
     data?.ai_service.status === 'ok'
       ? data.ai_service.mode === 'mock'
         ? 'mock'
-        : aiProviderMode === 'live_configured' && aiModelName
-        ? `live (${aiModelName})`
-        : aiProviderMode === 'deterministic_only'
-        ? 'deterministic'
+        : aiIsExternalLive
+        ? `live (${aiModelName || aiProviderName || 'external'})`
+        : aiIsFallback
+        ? 'deterministic fallback'
         : data.ai_service.mode
+      : data?.ai_service.status === 'degraded'
+      ? 'degraded (missing key)'
       : data?.ai_service.status || 'offline';
 
   const valBadge =
@@ -99,15 +120,18 @@ export function SettingsPage() {
     {
       name: 'AI Intelligence Service',
       kind: 'ai',
-      status: data?.ai_service.status || 'unavailable',
+      status: aiIsFallback ? 'degraded' : data?.ai_service.status || 'unavailable',
       badge: aiBadge,
       url: data?.ai_service.configured_url || 'Not reported',
-      detail:
-        aiProviderMode === 'live_configured' && aiProviderName && aiModelName
-          ? `Assumption analysis, strategy hints, and explanations via ${aiProviderName} (${aiModelName}).`
-          : aiProviderMode === 'deterministic_only'
-          ? 'Reachable in deterministic-only mode (external LLM disabled; zero paid AI calls).'
-          : 'Assumption analysis, test strategy hints, and evidence-grounded explanations.',
+      detail: aiIsExternalLive
+        ? `Service available · External LLM enabled (${aiProviderName || 'provider'} / ${aiModelName || 'model'}) · Credentials configured.`
+        : aiIsFallback
+        ? `Service available · External LLM disabled (deterministic fallback active${
+            aiCredsConfigured ? '; provider key configured' : ''
+          }).`
+        : data?.ai_service.mode === 'mock'
+        ? 'Simulated mock AI adapter active (USE_MOCK_AI=true).'
+        : 'Assumption analysis, test strategy hints, and evidence-grounded explanations.',
       notice: data?.ai_service.error,
     },
     {

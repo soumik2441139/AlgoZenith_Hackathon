@@ -35,29 +35,40 @@ const TITLES: Record<string, string> = {
   '/settings': 'Settings & Service Status',
 };
 
-function StatusDot({ status, mode, label }: { status?: string; mode?: string; label: string }) {
+function StatusDot({
+  status,
+  mode,
+  label,
+  badgeOverride,
+  toneOverride,
+}: {
+  status?: string;
+  mode?: string;
+  label: string;
+  badgeOverride?: string;
+  toneOverride?: 'pass' | 'warn' | 'fail';
+}) {
   const isOk = status === 'ok';
   const isDegraded = status === 'degraded' || status === 'not_configured';
-  const dotColor = isOk
-    ? mode === 'mock'
-      ? 'bg-warn'
-      : 'bg-pass'
-    : isDegraded
-    ? 'bg-warn'
-    : 'bg-fail';
-  const badgeText = isOk
-    ? mode === 'mock'
-      ? 'MOCK'
-      : 'LIVE'
-    : status === 'degraded'
-    ? 'DEGRADED'
-    : status === 'not_configured'
-    ? 'UNSET'
-    : 'OFF';
+  const tone =
+    toneOverride ||
+    (isOk ? (mode === 'mock' ? 'warn' : 'pass') : isDegraded ? 'warn' : 'fail');
+  const dotColor = tone === 'pass' ? 'bg-pass' : tone === 'warn' ? 'bg-warn' : 'bg-fail';
+  const badgeText =
+    badgeOverride ||
+    (isOk
+      ? mode === 'mock'
+        ? 'MOCK'
+        : 'LIVE'
+      : status === 'degraded'
+      ? 'DEGRADED'
+      : status === 'not_configured'
+      ? 'UNSET'
+      : 'OFF');
   return (
     <div
       className="flex items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs"
-      title={`${label}: ${status || 'checking'} (${mode || 'unknown'})`}
+      title={`${label}: ${status || 'checking'} (${badgeText})`}
     >
       <span className={`h-2 w-2 rounded-full ${dotColor}`} />
       <span className="text-ink-muted">{label}</span>
@@ -185,11 +196,25 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto">
-            <StatusDot
-              label="AI"
-              status={status?.ai_service.status}
-              mode={status?.ai_service.mode}
-            />
+            {(() => {
+              const ai = status?.ai_service;
+              const aiFallback =
+                ai?.status === 'ok' &&
+                ai.mode !== 'mock' &&
+                (ai.external_ai_enabled === false ||
+                  ai.fallback_active === true ||
+                  ai.provider_mode === 'fallback' ||
+                  ai.provider_mode === 'deterministic_only');
+              return (
+                <StatusDot
+                  label="AI"
+                  status={ai?.status}
+                  mode={ai?.mode}
+                  badgeOverride={aiFallback ? 'FALLBACK' : undefined}
+                  toneOverride={aiFallback ? 'warn' : undefined}
+                />
+              );
+            })()}
             <StatusDot
               label="Engine"
               status={status?.validation_engine.status}

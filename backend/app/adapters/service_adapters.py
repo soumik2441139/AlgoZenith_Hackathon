@@ -42,13 +42,17 @@ class AIServiceAdapter:
                 external_enabled = bool(data.get("external_ai_enabled", False))
                 creds_configured = bool(data.get("credentials_configured", False))
                 degraded = external_enabled and not creds_configured
+                external_live = external_enabled and creds_configured
                 return {
                     "status": "degraded" if degraded else "ok",
                     "mode": "real",
                     "is_simulated": False,
+                    "service_available": True,
                     "provider_mode": data.get("provider_mode"),
                     "external_ai_enabled": external_enabled,
                     "credentials_configured": creds_configured,
+                    "external_ai_live": external_live,
+                    "fallback_active": not external_live,
                     "details": data,
                     **(
                         {"error": "External AI is enabled, but provider credentials are not configured; using deterministic fallback."}
@@ -61,6 +65,11 @@ class AIServiceAdapter:
                 "status": "unavailable",
                 "mode": "real",
                 "is_simulated": False,
+                "service_available": False,
+                "external_ai_enabled": False,
+                "credentials_configured": False,
+                "external_ai_live": False,
+                "fallback_active": False,
                 "error": str(exc),
                 "url": self.cfg.ai_service_url,
             }
