@@ -138,8 +138,15 @@ def build_sandbox_runner(provider: str | None = None) -> SandboxRunner:
     if selected == 'docker':
         return DockerRunner()
     if selected == 'modal':
-        from .modal_sandbox import MODAL_STARTUP_DEADLINE_SECONDS, ModalSandboxRunner
-        return ModalSandboxRunner(startup_timeout_seconds=MODAL_STARTUP_DEADLINE_SECONDS)
+        from .modal_sandbox import (
+            MODAL_REMOTE_IO_OVERHEAD_SECONDS,
+            MODAL_STARTUP_DEADLINE_SECONDS,
+            ModalSandboxRunner,
+        )
+        return ModalSandboxRunner(
+            startup_timeout_seconds=MODAL_STARTUP_DEADLINE_SECONDS,
+            remote_io_overhead_seconds=MODAL_REMOTE_IO_OVERHEAD_SECONDS,
+        )
     raise ValueError(f"Unsupported CODEDNA_EXECUTION_PROVIDER: '{selected}'. Expected 'docker' or 'modal'.")
 
 
