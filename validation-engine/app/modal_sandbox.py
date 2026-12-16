@@ -55,6 +55,7 @@ MODAL_SB_CPU_USD_PER_SEC = 0.00003942
 MODAL_SB_MEM_USD_PER_GIB_SEC = 0.00000667
 MODAL_CPU_HARD_TUPLE = (1.0, 1.0)
 MODAL_STARTUP_DEADLINE_SECONDS = 45.0
+MODAL_REMOTE_IO_OVERHEAD_SECONDS = 12.0
 
 
 class UnsupportedStreamError(RuntimeError):
@@ -580,6 +581,7 @@ class ModalSandboxRunner:
         sandbox_factory: Callable[..., Any] | None = None,
         cleanup_timeout_seconds: float = 5.0,
         startup_timeout_seconds: float = 0.0,
+        remote_io_overhead_seconds: float = 0.0,
     ) -> None:
         self.image_ref = (
             image_ref
@@ -617,10 +619,14 @@ class ModalSandboxRunner:
         self._sandbox_factory = sandbox_factory
         self._cleanup_timeout_seconds = max(0.1, float(cleanup_timeout_seconds))
         self.startup_timeout_seconds = max(0.0, min(MODAL_STARTUP_DEADLINE_SECONDS, float(startup_timeout_seconds)))
+        self.remote_io_overhead_seconds = max(
+            0.0, min(MODAL_REMOTE_IO_OVERHEAD_SECONDS, float(remote_io_overhead_seconds))
+        )
         self.invocation_count = 0
         self.cleanup_failures = 0
         self.last_cleanup_error: str | None = None
         self.pending_cleanup_records: list[dict[str, Any]] = []
+        self.last_phase_timings: dict[str, float] = {}
 
     def _has_credentials(self) -> bool:
         return bool(self._token_id and self._token_secret)
@@ -680,10 +686,12 @@ class ModalSandboxRunner:
         operation: str,
         memory_mib: int,
         timeout_seconds: int,
+        exec_timeout_seconds: float | None = None,
     ) -> Any:
         # H6: Pass explicit hard (request, limit) tuples — never scalar requests that can burst
         cpu_hard = MODAL_CPU_HARD_TUPLE
         memory_hard = (memory_mib, memory_mib)
+        effective_exec_timeout = float(timeout_seconds) if exec_timeout_seconds is None else float(exec_timeout_seconds)
         spec = {
             "command": ["/usr/bin/python3", "-I", "/usr/local/lib/codedna-sandbox.py", operation],
             "image_ref": self.image_ref,
@@ -691,6 +699,7 @@ class ModalSandboxRunner:
             "cpu": cpu_hard,
             "memory_mib": memory_hard,
             "timeout_seconds": timeout_seconds,
+            "exec_timeout_seconds": effective_exec_timeout,
             "block_network": True,
             "env": {},
         }
@@ -708,8 +717,16 @@ class ModalSandboxRunner:
         image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
         _LOG.info("Modal image handle prepared in %.3fs", time.monotonic() - image_started)
         create_started = time.monotonic()
+        io_limit = max(5.0, self.remote_io_overhead_seconds) if self.remote_io_overhead_seconds > 0 else 15.0
         sandbox = modal.Sandbox.create(
-            '/usr/bin/python3', '-I', '-c', WIRE_WRAPPER, operation,
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            WIRE_WRAPPER,
+            operation,
+            "/usr/local/lib/codedna-sandbox.py",
+            f"{effective_exec_timeout:.3f}",
+            f"{io_limit:.3f}",
             app=app,
             image=image,
             cpu=cpu_hard,
@@ -759,17 +776,20 @@ class ModalSandboxRunner:
         bounded_timeout = max(1, min(60, math.ceil(timeout)))
         # Honor fractional test deadlines as well as integer production ceilings
         effective_budget = min(float(bounded_timeout), float(timeout))
-        deadline = started + effective_budget + self.startup_timeout_seconds
+        remote_io_budget = self.remote_io_overhead_seconds
+        total_budget = effective_budget + self.startup_timeout_seconds + remote_io_budget
+        deadline = started + total_budget
         if workflow_deadline is not None:
             deadline = min(deadline, workflow_deadline)
         startup_deadline = min(deadline, started + self.startup_timeout_seconds) if self.startup_timeout_seconds else deadline
         compiling = operation == "compile"
         memory_mib = 512 if compiling else 128
 
-        # Pre-admission spending reservation (conservative upper bound for hard limits)
+        # Pre-admission spending reservation (conservative upper bound including startup & remote-I/O overhead)
+        billable_seconds = bounded_timeout + self.startup_timeout_seconds + remote_io_budget
         est_usd = (
-            (bounded_timeout + self.startup_timeout_seconds) * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
-            + (bounded_timeout + self.startup_timeout_seconds) * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
+            billable_seconds * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
+            + billable_seconds * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
         )
         allowed, reason = self.spend_guard.reserve(estimated_usd=est_usd)
         if not allowed:
@@ -779,24 +799,27 @@ class ModalSandboxRunner:
         stderr_limit = OUTPUT_LIMIT + len(START_MARKER)
 
         sb = None
+        timings: dict[str, float] = {}
         try:
-            # Provider startup has its own cap; both phases remain under the workflow deadline.
+            # Provider startup has its own cap; all phases remain strictly under workflow_deadline.
             sb = _run_with_deadline(
                 lambda: self._create_modal_sandbox(
                     operation=operation,
                     memory_mib=memory_mib,
-                    timeout_seconds=math.ceil(effective_budget + self.startup_timeout_seconds),
+                    timeout_seconds=math.ceil(total_budget),
+                    exec_timeout_seconds=effective_budget,
                 ),
                 startup_deadline,
                 "create",
                 on_late_result=self._cleanup_sandbox,
             )
             self.invocation_count += 1
-            startup_elapsed = time.monotonic() - started
-            _LOG.info("Modal %s sandbox creation finished in %.3fs; execution allowance %.3fs",
-                      operation, startup_elapsed, effective_budget)
-            execution_deadline = min(deadline, time.monotonic() + effective_budget)
+            timings["startup_s"] = round(time.monotonic() - started, 3)
+            # Host-side execution deadline includes bounded remote-I/O overhead while the
+            # internal WIRE_WRAPPER enforces `effective_budget` independently on the child process.
+            execution_deadline = min(deadline, time.monotonic() + effective_budget + remote_io_budget)
 
+            t_stdin = time.monotonic()
             stdin_stream = getattr(sb, "stdin", None)
             if stdin_stream is not None:
                 def _write_stdin() -> None:
@@ -807,9 +830,13 @@ class ModalSandboxRunner:
                         stdin_stream.drain()
 
                 _run_with_deadline(_write_stdin, execution_deadline, "stdin")
+            timings["stdin_s"] = round(time.monotonic() - t_stdin, 3)
 
+            t_wait = time.monotonic()
             _run_with_deadline(lambda: sb.wait(), execution_deadline, "wait")
+            timings["wait_s"] = round(time.monotonic() - t_wait, 3)
 
+            t_read = time.monotonic()
             returncode = getattr(sb, "returncode", None)
             wire = self._sandbox_factory is None
             wire_stdout_limit = 4 * ((stdout_limit + 3) // 3) if wire else stdout_limit
@@ -823,6 +850,20 @@ class ModalSandboxRunner:
                 lambda: _read_bounded_stream(getattr(sb, "stderr", None), wire_stderr_limit),
                 execution_deadline,
                 "stderr_read",
+            )
+            timings["read_s"] = round(time.monotonic() - t_read, 3)
+            timings["total_s"] = round(time.monotonic() - started, 3)
+            self.last_phase_timings = dict(timings)
+            _LOG.info(
+                "Modal %s timings: startup=%.3fs stdin=%.3fs wait=%.3fs read=%.3fs total=%.3fs (exec_limit=%.2fs io_overhead=%.2fs)",
+                operation,
+                timings["startup_s"],
+                timings["stdin_s"],
+                timings["wait_s"],
+                timings["read_s"],
+                timings["total_s"],
+                effective_budget,
+                remote_io_budget,
             )
 
             if wire:

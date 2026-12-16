@@ -376,3 +376,117 @@ def test_m1_bounded_stream_rejects_zero_arg_read_fail_closed():
     _, res = runner.compile("int main(){}", timeout=5.0)
     assert res.status == "infrastructure_error"
     assert "stream safety violation" in res.stderr.lower()
+
+
+# ---------------------------------------------------------------------------
+# Remote-I/O deadline separation & internal WIRE_WRAPPER timeout enforcement
+# ---------------------------------------------------------------------------
+
+
+def test_modal_remote_io_overhead_allows_fast_program_over_slow_rpc():
+    """Remote gRPC wait overhead does not falsely time out a fast C++ program."""
+    sb = _CooperativeFakeSandbox(stdout=b"-1\n", stderr=START_MARKER, returncode=0, wait_delay=0.22)
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=lambda **spec: sb,
+        remote_io_overhead_seconds=0.60,
+    )
+    res = runner.run(b"\x7fELF", "1\n-1\n", timeout=0.10)
+    assert res.status == "ok", res
+    assert res.stdout == "-1\n"
+    assert sb.terminated is True
+    assert runner.last_phase_timings["wait_s"] >= 0.20
+
+
+def test_wire_wrapper_enforces_internal_exec_timeout_independently(tmp_path):
+    """WIRE_WRAPPER kills a genuinely slow/infinite-loop child at exec_timeout (exit 124)
+    even when io_timeout and host-side deadlines are much larger."""
+    import base64
+    import subprocess
+    import sys
+    from app.modal_wire import WIRE_WRAPPER
+
+    launcher = tmp_path / "slow_launcher.py"
+    launcher.write_text(
+        "import sys, time\n"
+        "sys.stderr.buffer.write(b'CodeDNA sandbox child started\\n')\n"
+        "sys.stderr.buffer.flush()\n"
+        "time.sleep(5.0)\n",
+        encoding="utf-8",
+    )
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", WIRE_WRAPPER, "run", str(launcher), "0.35", "5.0"],
+        input=b"",
+        capture_output=True,
+        timeout=5.0,
+    )
+    elapsed = time.monotonic() - t0
+    assert proc.returncode == 124
+    assert elapsed < 2.0
+    assert base64.b64decode(proc.stderr, validate=True).startswith(START_MARKER)
+
+
+def test_modal_remote_io_overhead_cannot_bypass_workflow_deadline():
+    """Overall workflow_deadline remains strictly authoritative over remote_io_overhead_seconds."""
+    sb = _CooperativeFakeSandbox(stdout=b"0\n", stderr=START_MARKER, returncode=0, wait_delay=1.5)
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=lambda **spec: sb,
+        remote_io_overhead_seconds=12.0,
+        cleanup_timeout_seconds=0.2,
+    )
+    t0 = time.monotonic()
+    res = runner.run(b"\x7fELF", "1\n1\n", timeout=4.0, workflow_deadline=t0 + 0.18)
+    elapsed = time.monotonic() - t0
+    assert res.status == "timeout"
+    assert elapsed < 1.0
+    assert sb.terminated is True
+
+
+def test_modal_spend_reservation_includes_remote_io_overhead():
+    """Conservative spending reservation accounts for bounded remote_io_overhead_seconds."""
+    g_zero = ModalSpendGuard(max_monthly_usd=5.0)
+    g_io = ModalSpendGuard(max_monthly_usd=5.0)
+    r_zero = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        spend_guard=g_zero,
+        sandbox_factory=lambda **spec: _CooperativeFakeSandbox(stdout=b"1\n", stderr=START_MARKER, returncode=0),
+        startup_timeout_seconds=45.0,
+        remote_io_overhead_seconds=0.0,
+    )
+    r_io = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        spend_guard=g_io,
+        sandbox_factory=lambda **spec: _CooperativeFakeSandbox(stdout=b"1\n", stderr=START_MARKER, returncode=0),
+        startup_timeout_seconds=45.0,
+        remote_io_overhead_seconds=12.0,
+    )
+    assert r_zero.run(b"\x7fELF", "1\n", timeout=4.0).status == "ok"
+    assert r_io.run(b"\x7fELF", "1\n", timeout=4.0).status == "ok"
+    assert g_io.snapshot()["spent_usd"] > g_zero.snapshot()["spent_usd"]
+    # Exact ratio check: (4 + 45 + 12) / (4 + 45) = 61 / 49
+    assert g_io.snapshot()["spent_usd"] == pytest.approx(g_zero.snapshot()["spent_usd"] * (61.0 / 49.0), rel=1e-4)
+
+
+def test_build_sandbox_runner_modal_sets_both_startup_and_io_overhead(monkeypatch):
+    from app.execution import build_sandbox_runner
+    from app.modal_sandbox import MODAL_REMOTE_IO_OVERHEAD_SECONDS, MODAL_STARTUP_DEADLINE_SECONDS
+
+    monkeypatch.setenv("CODEDNA_EXECUTION_PROVIDER", "modal")
+    runner = build_sandbox_runner()
+    assert isinstance(runner, ModalSandboxRunner)
+    assert runner.startup_timeout_seconds == MODAL_STARTUP_DEADLINE_SECONDS == 45.0
+    assert runner.remote_io_overhead_seconds == MODAL_REMOTE_IO_OVERHEAD_SECONDS == 12.0
