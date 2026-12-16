@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import re
 from time import monotonic
@@ -102,6 +103,12 @@ class _Work:
                                        workflow_deadline=self.deadline)
         return self.runner.compile(submission.source, self.limits.compile_seconds)
 
+    def supports_batch(self) -> bool:
+        return callable(getattr(self.runner, "run_batch", None))
+
+    def supports_parallel_remote(self) -> bool:
+        return getattr(self.runner, "startup_timeout_seconds", 0) > 0
+
     def run(self, artifact: bytes, case: TestCase, deadline: float | None = None) -> ExecutionResult | None:
         stop = self.deadline if deadline is None else min(self.deadline, deadline)
         if stop - monotonic() < self.limits.run_seconds:
@@ -110,6 +117,22 @@ class _Work:
             return self.runner.run(artifact, case.stdin, self.limits.run_seconds,
                                    workflow_deadline=stop)
         return self.runner.run(artifact, case.stdin, self.limits.run_seconds)
+
+    def run_batch(
+        self,
+        artifact: bytes,
+        cases: list[TestCase],
+        deadline: float | None = None,
+    ) -> list[ExecutionResult] | None:
+        stop = self.deadline if deadline is None else min(self.deadline, deadline)
+        if stop - monotonic() < self.limits.run_seconds:
+            return None
+        return self.runner.run_batch(
+            artifact,
+            [case.stdin for case in cases],
+            self.limits.run_seconds,
+            workflow_deadline=stop,
+        )
 
 
 class Engine:
@@ -146,27 +169,60 @@ class Engine:
             report.error = StructuredError(code="no_valid_tests", message="No valid inputs were generated.")
             return report
 
-        reference, report.reference_compile = work.compile(request.reference)
+        if work.supports_parallel_remote():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ref_fut = pool.submit(work.compile, request.reference)
+                cand_fut = pool.submit(work.compile, request.candidate)
+                reference, report.reference_compile = ref_fut.result()
+                candidate, report.candidate_compile = cand_fut.result()
+        else:
+            reference, report.reference_compile = work.compile(request.reference)
+            candidate = None
+
         if reference is None:
             report.error = self._compile_error(report.reference_compile, reference=True)
             return report
-        candidate, report.candidate_compile = work.compile(request.candidate)
+        if not work.supports_parallel_remote():
+            candidate, report.candidate_compile = work.compile(request.candidate)
         if candidate is None:
             report.error = self._compile_error(report.candidate_compile)
             return report
 
         comparator = COMPARATORS[request.problem.comparator]
-        for case in suite.cases:
-            evidence = self._compare(work, case, reference, candidate, comparator)
-            if evidence is None:
+        if work.supports_batch() and len(suite.cases) > 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ref_batch_fut = pool.submit(work.run_batch, reference, suite.cases)
+                cand_batch_fut = pool.submit(work.run_batch, candidate, suite.cases)
+                ref_results = ref_batch_fut.result()
+                cand_results = cand_batch_fut.result()
+            if ref_results is None or cand_results is None:
                 report.error = _budget_error()
-                break
-            report.cases.append(evidence)
-            if report.first_failure_ms is None and evidence.outcome in VERIFIED:
-                report.first_failure_ms = work.elapsed_ms()
-            if evidence.outcome == "infrastructure_error":
-                report.error = _sandbox_error()
-                break
+            else:
+                for case, expected, observed in zip(suite.cases, ref_results, cand_results):
+                    evidence = _evidence(
+                        case,
+                        expected,
+                        observed if expected.status == "ok" else None,
+                        comparator,
+                    )
+                    report.cases.append(evidence)
+                    if report.first_failure_ms is None and evidence.outcome in VERIFIED:
+                        report.first_failure_ms = work.elapsed_ms()
+                    if evidence.outcome == "infrastructure_error":
+                        report.error = _sandbox_error()
+                        break
+        else:
+            for case in suite.cases:
+                evidence = self._compare(work, case, reference, candidate, comparator)
+                if evidence is None:
+                    report.error = _budget_error()
+                    break
+                report.cases.append(evidence)
+                if report.first_failure_ms is None and evidence.outcome in VERIFIED:
+                    report.first_failure_ms = work.elapsed_ms()
+                if evidence.outcome == "infrastructure_error":
+                    report.error = _sandbox_error()
+                    break
 
         failed = next((case for case in report.cases if case.outcome in VERIFIED), None)
         if any(case.outcome == "reference_failure" for case in report.cases) and report.error is None:
@@ -309,6 +365,17 @@ class Engine:
             return {}, StructuredError(code="no_valid_tests", message="No valid inputs were generated.")
         results = {}
         error = None
+        if work.supports_batch() and len(cases) > 1:
+            batch = work.run_batch(artifact, cases)
+            if batch is None:
+                return results, _budget_error()
+            for case, res in zip(cases, batch):
+                results[case.id] = res
+                if res.status == "infrastructure_error":
+                    return results, _sandbox_error()
+                if res.status != "ok":
+                    error = _reference_error()
+            return results, error
         for case in cases:
             result = work.run(artifact, case)
             if result is None:
@@ -328,19 +395,34 @@ class Engine:
             return MutantResult(id=mutant.id, status=status, compile=result)
         comparisons = []
         hits = []
-        for case in cases:
-            reference = expected[case.id]
-            candidate = None
-            if reference.status == "ok":
-                candidate = work.run(artifact, case)
-                if candidate is None:
+        if work.supports_batch() and len(cases) > 1:
+            ok_cases = [case for case in cases if expected[case.id].status == "ok"]
+            batch = work.run_batch(artifact, ok_cases) if ok_cases else []
+            if batch is not None:
+                cand_by_id = {case.id: res for case, res in zip(ok_cases, batch)}
+                for case in cases:
+                    reference = expected[case.id]
+                    candidate = cand_by_id.get(case.id) if reference.status == "ok" else None
+                    evidence = _evidence(case, reference, candidate, comparator)
+                    comparisons.append(evidence)
+                    if evidence.outcome == "infrastructure_error":
+                        break
+                    if evidence.outcome in VERIFIED:
+                        hits.append(case.id)
+        else:
+            for case in cases:
+                reference = expected[case.id]
+                candidate = None
+                if reference.status == "ok":
+                    candidate = work.run(artifact, case)
+                    if candidate is None:
+                        break
+                evidence = _evidence(case, reference, candidate, comparator)
+                comparisons.append(evidence)
+                if evidence.outcome == "infrastructure_error":
                     break
-            evidence = _evidence(case, reference, candidate, comparator)
-            comparisons.append(evidence)
-            if evidence.outcome == "infrastructure_error":
-                break
-            if evidence.outcome in VERIFIED:
-                hits.append(case.id)
+                if evidence.outcome in VERIFIED:
+                    hits.append(case.id)
         status = "inconclusive"
         if hits:
             status = "detected"

@@ -45,7 +45,7 @@ from .execution import (
 )
 from .inputs import MAX_STDIN_BYTES
 from .models import ExecutionResult
-from .modal_wire import WIRE_WRAPPER
+from .modal_wire import MAX_BATCH_CASES, WIRE_BATCH_WRAPPER, WIRE_WRAPPER
 
 _LOG = logging.getLogger(__name__)
 _DIGEST_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
@@ -627,6 +627,10 @@ class ModalSandboxRunner:
         self.last_cleanup_error: str | None = None
         self.pending_cleanup_records: list[dict[str, Any]] = []
         self.last_phase_timings: dict[str, float] = {}
+        self._handle_lock = threading.Lock()
+        self._stats_lock = threading.Lock()
+        self._cached_app: Any = None
+        self._cached_image: Any = None
 
     def _has_credentials(self) -> bool:
         return bool(self._token_id and self._token_secret)
@@ -680,6 +684,263 @@ class ModalSandboxRunner:
         _, result = self._sandbox("run", payload, timeout, workflow_deadline=workflow_deadline)
         return result
 
+    def run_batch(
+        self,
+        artifact: bytes,
+        stdins: list[str],
+        timeout: float,
+        *,
+        workflow_deadline: float | None = None,
+    ) -> list[ExecutionResult]:
+        """Run multiple test cases for a SINGLE compiled binary in ONE isolated ephemeral sandbox.
+
+        Isolation invariants:
+          - Never shared across users, jobs, or between reference/candidate/mutant binaries.
+          - Each test case inside the sandbox runs as its own fresh isolated subprocess of the
+            trusted launcher with independent RLIMITs, independent exec_timeout (SIGKILL), and
+            independent 16 KiB stdout/stderr limits.
+          - Network remains blocked (`block_network=True`), env remains empty (`env={}`), and
+            the sandbox is unconditionally terminated after the batch completes.
+        """
+        if not stdins:
+            return []
+        if len(stdins) == 1:
+            return [self.run(artifact, stdins[0], timeout, workflow_deadline=workflow_deadline)]
+        if len(stdins) > MAX_BATCH_CASES:
+            return [_infra_error(f"Batch size {len(stdins)} exceeds maximum {MAX_BATCH_CASES}.") for _ in stdins]
+        if not self._has_credentials():
+            err = _infra_error("Modal sandbox credentials (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET) are not configured.")
+            return [err for _ in stdins]
+        if not self._image_valid():
+            err = _infra_error(
+                "Modal sandbox requires a valid immutable digest-pinned image reference (@sha256:...) in production."
+            )
+            return [err for _ in stdins]
+        if not self._sdk_installed():
+            return [_infra_error("Modal Python SDK is not installed.") for _ in stdins]
+        if not math.isfinite(timeout) or timeout <= 0:
+            return [ExecutionResult(status="timeout") for _ in stdins]
+        if not 0 < len(artifact) <= ARTIFACT_LIMIT:
+            return [_infra_error("Isolated execution input exceeds protocol limits.") for _ in stdins]
+
+        encoded_inputs: list[bytes] = []
+        for stdin in stdins:
+            input_bytes = stdin.encode("utf-8")
+            if len(input_bytes) > MAX_STDIN_BYTES:
+                return [_infra_error("Isolated execution input exceeds protocol limits.") for _ in stdins]
+            encoded_inputs.append(input_bytes)
+
+        payload_parts = [struct.pack("!I", len(artifact)), artifact, struct.pack("!I", len(encoded_inputs))]
+        for inp in encoded_inputs:
+            payload_parts.append(struct.pack("!I", len(inp)))
+            payload_parts.append(inp)
+        payload = b"".join(payload_parts)
+
+        started = time.monotonic()
+        bounded_timeout = max(1, min(60, math.ceil(timeout)))
+        per_case_budget = min(float(bounded_timeout), float(timeout))
+        batch_exec_budget = min(90.0, per_case_budget * len(encoded_inputs))
+        remote_io_budget = self.remote_io_overhead_seconds
+        total_budget = batch_exec_budget + self.startup_timeout_seconds + remote_io_budget
+        deadline = started + total_budget
+        if workflow_deadline is not None:
+            deadline = min(deadline, workflow_deadline)
+        startup_deadline = min(deadline, started + self.startup_timeout_seconds) if self.startup_timeout_seconds else deadline
+        memory_mib = 128
+
+        # Conservative pre-admission spending reservation covering startup, remote I/O, and batch execution.
+        billable_seconds = math.ceil(batch_exec_budget) + self.startup_timeout_seconds + remote_io_budget
+        est_usd = (
+            billable_seconds * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
+            + billable_seconds * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
+        )
+        allowed, reason = self.spend_guard.reserve(estimated_usd=est_usd)
+        if not allowed:
+            return [_infra_error(f"Modal execution budget blocked: {reason}") for _ in stdins]
+
+        # Bounded output ceiling for JSON-encoded batch results: ~50 KiB per case max.
+        batch_json_limit = len(encoded_inputs) * (OUTPUT_LIMIT * 3 + 2048) + 4096
+        stderr_limit = OUTPUT_LIMIT + len(START_MARKER)
+
+        sb = None
+        timings: dict[str, float] = {}
+        try:
+            sb = _run_with_deadline(
+                lambda: self._create_modal_sandbox(
+                    operation="run_batch",
+                    memory_mib=memory_mib,
+                    timeout_seconds=math.ceil(total_budget),
+                    exec_timeout_seconds=per_case_budget,
+                    batch_budget_seconds=batch_exec_budget,
+                ),
+                startup_deadline,
+                "create",
+                on_late_result=self._cleanup_sandbox,
+            )
+            with self._stats_lock:
+                self.invocation_count += 1
+            timings["startup_s"] = round(time.monotonic() - started, 3)
+            execution_deadline = min(deadline, time.monotonic() + batch_exec_budget + remote_io_budget)
+
+            t_stdin = time.monotonic()
+            stdin_stream = getattr(sb, "stdin", None)
+            if stdin_stream is not None:
+                def _write_stdin() -> None:
+                    stdin_stream.write(payload)
+                    if hasattr(stdin_stream, "write_eof"):
+                        stdin_stream.write_eof()
+                    if hasattr(stdin_stream, "drain"):
+                        stdin_stream.drain()
+
+                _run_with_deadline(_write_stdin, execution_deadline, "stdin")
+            timings["stdin_s"] = round(time.monotonic() - t_stdin, 3)
+
+            t_wait = time.monotonic()
+            _run_with_deadline(lambda: sb.wait(), execution_deadline, "wait")
+            timings["wait_s"] = round(time.monotonic() - t_wait, 3)
+
+            t_read = time.monotonic()
+            returncode = getattr(sb, "returncode", None)
+            wire = self._sandbox_factory is None
+            wire_stdout_limit = 4 * ((batch_json_limit + 3) // 3) if wire else batch_json_limit
+            wire_stderr_limit = 4 * ((stderr_limit + 3) // 3) if wire else stderr_limit
+            raw_stdout, out_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stdout", None), wire_stdout_limit),
+                execution_deadline,
+                "stdout_read",
+            )
+            raw_stderr, err_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stderr", None), wire_stderr_limit),
+                execution_deadline,
+                "stderr_read",
+            )
+            timings["read_s"] = round(time.monotonic() - t_read, 3)
+            timings["total_s"] = round(time.monotonic() - started, 3)
+            timings["batch_cases"] = float(len(encoded_inputs))
+            with self._stats_lock:
+                self.last_phase_timings = dict(timings)
+            _LOG.info(
+                "Modal run_batch(%d cases) timings: startup=%.3fs stdin=%.3fs wait=%.3fs read=%.3fs total=%.3fs",
+                len(encoded_inputs),
+                timings["startup_s"],
+                timings["stdin_s"],
+                timings["wait_s"],
+                timings["read_s"],
+                timings["total_s"],
+            )
+
+            if wire:
+                if out_overflow or err_overflow:
+                    return [_infra_error("Modal batch sandbox exceeded wire envelope output limit.") for _ in stdins]
+                try:
+                    raw_stdout = base64.b64decode(raw_stdout, validate=True)
+                    raw_stderr = base64.b64decode(raw_stderr, validate=True)
+                except ValueError:
+                    return [_infra_error("Modal batch sandbox returned an invalid ASCII wire envelope.") for _ in stdins]
+
+            if not raw_stderr.startswith(START_MARKER):
+                return [_infra_error("Modal batch sandbox did not confirm startup.") for _ in stdins]
+            if returncode == 124:
+                return [
+                    ExecutionResult(
+                        status="timeout",
+                        stderr="Modal batch sandbox exceeded execution deadline.",
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                    )
+                    for _ in stdins
+                ]
+            if returncode != 0:
+                return [_infra_error(f"Modal batch supervisor exited with code {returncode}.") for _ in stdins]
+
+            try:
+                items = json.loads(raw_stdout.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return [_infra_error("Modal batch sandbox returned malformed JSON results.") for _ in stdins]
+            if not isinstance(items, list) or len(items) != len(encoded_inputs):
+                return [_infra_error("Modal batch sandbox returned mismatched case count.") for _ in stdins]
+
+            return [self._decode_batch_item(item) for item in items]
+        except (_OperationDeadlineExceeded, TimeoutError) as exc:
+            err_msg = str(exc) or "Modal batch sandbox exceeded wall-clock deadline."
+            dur = round((time.monotonic() - started) * 1000)
+            return [ExecutionResult(status="timeout", stderr=err_msg, duration_ms=dur) for _ in stdins]
+        except UnsupportedStreamError as exc:
+            return [_infra_error(f"Modal sandbox stream safety violation: {exc}") for _ in stdins]
+        except Exception as exc:
+            _LOG.warning("Modal batch sandbox execution error: %s", exc)
+            return [_infra_error(f"Modal sandbox control error: {exc}") for _ in stdins]
+        finally:
+            if sb is not None:
+                self._cleanup_sandbox(sb)
+
+    def _decode_batch_item(self, item: Any) -> ExecutionResult:
+        if not isinstance(item, dict):
+            return _infra_error("Modal batch case entry was not an object.")
+        try:
+            raw_out = base64.b64decode(item.get("stdout", ""), validate=True)
+            raw_err = base64.b64decode(item.get("stderr", ""), validate=True)
+        except (ValueError, TypeError):
+            return _infra_error("Modal batch case entry contained invalid base64 output.")
+
+        out_overflow = bool(item.get("overflow")) or len(raw_out) > OUTPUT_LIMIT
+        err_overflow = len(raw_err) > (OUTPUT_LIMIT + len(START_MARKER))
+        raw_out = raw_out[:OUTPUT_LIMIT]
+        raw_err = raw_err[: OUTPUT_LIMIT + len(START_MARKER)]
+        returncode = item.get("returncode")
+        timed_out = bool(item.get("timed_out"))
+        duration_ms = int(item.get("duration_ms") or 0)
+
+        if not raw_err.startswith(START_MARKER):
+            return _infra_error("Modal batch case did not confirm that the isolated program started.")
+
+        if out_overflow or err_overflow:
+            status = "output_limit"
+        elif timed_out or returncode == 124:
+            status = "timeout"
+        elif returncode is None:
+            return _infra_error("Modal batch case ended without a verified exit code.")
+        elif returncode == 137:
+            status = "memory_limit"
+        elif returncode == 125:
+            return _infra_error("Sandbox launcher failed while supervising the isolated program.")
+        elif returncode == 0:
+            status = "ok"
+        else:
+            status = "runtime_error"
+
+        stderr_text = raw_err[len(START_MARKER):].decode("utf-8", errors="replace")
+        try:
+            stdout_text = raw_out.decode("utf-8")
+        except UnicodeDecodeError:
+            stdout_text = raw_out.decode("utf-8", errors="replace")
+            if status == "ok":
+                status = "runtime_error"
+                stderr_text = "Program stdout was not valid UTF-8.\n" + stderr_text
+
+        return ExecutionResult(
+            status=status,
+            stdout=stdout_text,
+            stderr=stderr_text,
+            duration_ms=duration_ms,
+            exit_code=returncode if isinstance(returncode, int) else None,
+        )
+
+    def _get_modal_handles(self) -> tuple[Any, Any]:
+        with self._handle_lock:
+            if self._cached_app is not None and self._cached_image is not None:
+                return self._cached_app, self._cached_image
+            import modal
+
+            lookup_started = time.monotonic()
+            app = modal.App.lookup(self.app_name, create_if_missing=False)
+            _LOG.info("Modal app lookup completed in %.3fs (cached for runner)", time.monotonic() - lookup_started)
+            image_started = time.monotonic()
+            image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
+            _LOG.info("Modal image handle prepared in %.3fs (cached for runner)", time.monotonic() - image_started)
+            self._cached_app = app
+            self._cached_image = image
+            return app, image
+
     def _create_modal_sandbox(
         self,
         *,
@@ -687,6 +948,7 @@ class ModalSandboxRunner:
         memory_mib: int,
         timeout_seconds: int,
         exec_timeout_seconds: float | None = None,
+        batch_budget_seconds: float | None = None,
     ) -> Any:
         # H6: Pass explicit hard (request, limit) tuples — never scalar requests that can burst
         cpu_hard = MODAL_CPU_HARD_TUPLE
@@ -694,6 +956,7 @@ class ModalSandboxRunner:
         effective_exec_timeout = float(timeout_seconds) if exec_timeout_seconds is None else float(exec_timeout_seconds)
         spec = {
             "command": ["/usr/bin/python3", "-I", "/usr/local/lib/codedna-sandbox.py", operation],
+            "operation": operation,
             "image_ref": self.image_ref,
             "app_name": self.app_name,
             "cpu": cpu_hard,
@@ -703,59 +966,76 @@ class ModalSandboxRunner:
             "block_network": True,
             "env": {},
         }
+        if batch_budget_seconds is not None:
+            spec["batch_budget_seconds"] = float(batch_budget_seconds)
         if self._sandbox_factory is not None:
             return self._sandbox_factory(**spec)
 
         import modal
 
-        lookup_started = time.monotonic()
-        app = modal.App.lookup(self.app_name, create_if_missing=False)
-        _LOG.info("Modal app lookup completed in %.3fs", time.monotonic() - lookup_started)
-        # The pinned Docker image has a launcher ENTRYPOINT; Modal's command must
-        # replace it so the ASCII wire wrapper runs before the trusted launcher.
-        image_started = time.monotonic()
-        image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
-        _LOG.info("Modal image handle prepared in %.3fs", time.monotonic() - image_started)
+        app, image = self._get_modal_handles()
         create_started = time.monotonic()
         io_limit = max(5.0, self.remote_io_overhead_seconds) if self.remote_io_overhead_seconds > 0 else 15.0
-        sandbox = modal.Sandbox.create(
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            WIRE_WRAPPER,
-            operation,
-            "/usr/local/lib/codedna-sandbox.py",
-            f"{effective_exec_timeout:.3f}",
-            f"{io_limit:.3f}",
-            app=app,
-            image=image,
-            cpu=cpu_hard,
-            memory=memory_hard,
-            timeout=spec["timeout_seconds"],
-            block_network=True,
-            env={},
-        )
-        _LOG.info("Modal Sandbox.create returned in %.3fs", time.monotonic() - create_started)
+        if operation == "run_batch":
+            effective_batch_budget = float(batch_budget_seconds if batch_budget_seconds is not None else timeout_seconds)
+            sandbox = modal.Sandbox.create(
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                WIRE_BATCH_WRAPPER,
+                "/usr/local/lib/codedna-sandbox.py",
+                f"{effective_exec_timeout:.3f}",
+                f"{io_limit:.3f}",
+                f"{effective_batch_budget:.3f}",
+                app=app,
+                image=image,
+                cpu=cpu_hard,
+                memory=memory_hard,
+                timeout=spec["timeout_seconds"],
+                block_network=True,
+                env={},
+            )
+        else:
+            sandbox = modal.Sandbox.create(
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                WIRE_WRAPPER,
+                operation,
+                "/usr/local/lib/codedna-sandbox.py",
+                f"{effective_exec_timeout:.3f}",
+                f"{io_limit:.3f}",
+                app=app,
+                image=image,
+                cpu=cpu_hard,
+                memory=memory_hard,
+                timeout=spec["timeout_seconds"],
+                block_network=True,
+                env={},
+            )
+        _LOG.info("Modal Sandbox.create(%s) returned in %.3fs", operation, time.monotonic() - create_started)
         return sandbox
 
     def _record_cleanup_failure(self, sb: Any, exc: BaseException) -> None:
-        self.cleanup_failures += 1
-        err_msg = str(exc)[:300]
-        self.last_cleanup_error = err_msg
-        sandbox_id = str(getattr(sb, "object_id", None) or getattr(sb, "id", None) or f"unknown-{self.invocation_count}")
-        record = {
-            "provider": "modal",
-            "sandbox_id": sandbox_id,
-            "error_message": err_msg,
-            "recorded_at": _utcnow().isoformat(),
-        }
-        self.pending_cleanup_records.append(record)
+        with self._stats_lock:
+            self.cleanup_failures += 1
+            err_msg = str(exc)[:300]
+            self.last_cleanup_error = err_msg
+            sandbox_id = str(getattr(sb, "object_id", None) or getattr(sb, "id", None) or f"unknown-{self.invocation_count}")
+            record = {
+                "provider": "modal",
+                "sandbox_id": sandbox_id,
+                "error_message": err_msg,
+                "recorded_at": _utcnow().isoformat(),
+            }
+            self.pending_cleanup_records.append(record)
+            failures_count = self.cleanup_failures
         if hasattr(self.spend_guard, "record_cleanup_failure"):
             self.spend_guard.record_cleanup_failure(sandbox_id=sandbox_id, error_message=err_msg)
         _LOG.error(
             "CRITICAL: Failed to terminate Modal sandbox %s (cleanup_failures=%d): %s",
             sandbox_id,
-            self.cleanup_failures,
+            failures_count,
             exc,
         )
 
@@ -813,7 +1093,8 @@ class ModalSandboxRunner:
                 "create",
                 on_late_result=self._cleanup_sandbox,
             )
-            self.invocation_count += 1
+            with self._stats_lock:
+                self.invocation_count += 1
             timings["startup_s"] = round(time.monotonic() - started, 3)
             # Host-side execution deadline includes bounded remote-I/O overhead while the
             # internal WIRE_WRAPPER enforces `effective_budget` independently on the child process.
@@ -853,7 +1134,8 @@ class ModalSandboxRunner:
             )
             timings["read_s"] = round(time.monotonic() - t_read, 3)
             timings["total_s"] = round(time.monotonic() - started, 3)
-            self.last_phase_timings = dict(timings)
+            with self._stats_lock:
+                self.last_phase_timings = dict(timings)
             _LOG.info(
                 "Modal %s timings: startup=%.3fs stdin=%.3fs wait=%.3fs read=%.3fs total=%.3fs (exec_limit=%.2fs io_overhead=%.2fs)",
                 operation,

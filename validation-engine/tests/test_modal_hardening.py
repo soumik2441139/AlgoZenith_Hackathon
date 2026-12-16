@@ -490,3 +490,387 @@ def test_build_sandbox_runner_modal_sets_both_startup_and_io_overhead(monkeypatc
     assert isinstance(runner, ModalSandboxRunner)
     assert runner.startup_timeout_seconds == MODAL_STARTUP_DEADLINE_SECONDS == 45.0
     assert runner.remote_io_overhead_seconds == MODAL_REMOTE_IO_OVERHEAD_SECONDS == 12.0
+
+
+def test_wire_batch_wrapper_isolates_timeout_and_runtime_error_per_case(tmp_path):
+    """WIRE_BATCH_WRAPPER runs each test case in its own subprocess so TLE/crash never poisons later cases."""
+    import base64
+    import io
+    import json
+    import struct
+    import subprocess
+    import sys
+    from app.modal_wire import WIRE_BATCH_WRAPPER
+
+    fake_launcher = tmp_path / "fake_batch_launcher.py"
+    fake_launcher.write_text(
+        "import struct, sys, time\n"
+        "data = sys.stdin.buffer.read()\n"
+        "art_len = struct.unpack('!I', data[:4])[0]\n"
+        "inp = data[4 + art_len:].decode('utf-8')\n"
+        "sys.stderr.buffer.write(b'CodeDNA sandbox child started\\n')\n"
+        "sys.stderr.buffer.flush()\n"
+        "if inp == 'slow':\n"
+        "    while True:\n"
+        "        time.sleep(0.05)\n"
+        "elif inp == 'crash':\n"
+        "    sys.exit(11)\n"
+        "elif inp == 'flood':\n"
+        "    sys.stdout.buffer.write(b'A' * 30000)\n"
+        "    sys.stdout.buffer.flush()\n"
+        "else:\n"
+        "    sys.stdout.buffer.write(('echo:' + inp).encode('utf-8'))\n"
+        "    sys.stdout.buffer.flush()\n",
+        encoding="utf-8",
+    )
+
+    artifact = b"\x7fELF"
+    cases = [b"fast1", b"slow", b"crash", b"flood", b"fast2"]
+    payload = struct.pack("!I", len(artifact)) + artifact + struct.pack("!I", len(cases))
+    for c in cases:
+        payload += struct.pack("!I", len(c)) + c
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", WIRE_BATCH_WRAPPER, str(fake_launcher), "0.35", "5.0", "10.0"],
+        input=payload,
+        capture_output=True,
+        timeout=10.0,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert base64.b64decode(proc.stderr, validate=True).startswith(START_MARKER)
+    items = json.loads(base64.b64decode(proc.stdout, validate=True).decode("utf-8"))
+    assert len(items) == 5
+
+    # Decode via ModalSandboxRunner._decode_batch_item to verify full host-side contract
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE, token_id="tok", token_secret="sec", spend_guard=ModalSpendGuard(max_monthly_usd=5.0)
+    )
+    decoded = [runner._decode_batch_item(item) for item in items]
+    assert decoded[0].status == "ok" and decoded[0].stdout == "echo:fast1"
+    assert decoded[1].status == "timeout"
+    assert decoded[2].status == "runtime_error" and decoded[2].exit_code == 11
+    assert decoded[3].status == "output_limit"
+    assert decoded[4].status == "ok" and decoded[4].stdout == "echo:fast2"
+
+
+def test_modal_run_batch_enforces_security_budget_and_cleanup():
+    """run_batch uses 1 ephemeral sandbox with block_network=True, env={}, spend reservation, and cleanup."""
+    import base64
+    import io
+    import json
+
+    specs: list[dict] = []
+    sandboxes: list[_CooperativeFakeSandbox] = []
+
+    def factory(**spec):
+        specs.append(spec)
+        items = [
+            {
+                "stdout": base64.b64encode(b"10\n").decode("ascii"),
+                "stderr": base64.b64encode(START_MARKER).decode("ascii"),
+                "returncode": 0,
+                "timed_out": False,
+                "overflow": False,
+                "duration_ms": 5,
+            },
+            {
+                "stdout": base64.b64encode(b"-5\n").decode("ascii"),
+                "stderr": base64.b64encode(START_MARKER).decode("ascii"),
+                "returncode": 0,
+                "timed_out": False,
+                "overflow": False,
+                "duration_ms": 4,
+            },
+        ]
+        sb = _CooperativeFakeSandbox(
+            stdout=json.dumps(items).encode("utf-8"),
+            stderr=START_MARKER,
+            returncode=0,
+        )
+        sandboxes.append(sb)
+        return sb
+
+    guard = ModalSpendGuard(max_monthly_usd=5.0)
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        require_digest=True,
+        spend_guard=guard,
+        sandbox_factory=factory,
+        startup_timeout_seconds=45.0,
+        remote_io_overhead_seconds=12.0,
+    )
+    results = runner.run_batch(b"\x7fELF", ["1\n10\n", "1\n-5\n"], timeout=4.0)
+    assert len(results) == 2
+    assert [r.status for r in results] == ["ok", "ok"]
+    assert [r.stdout for r in results] == ["10\n", "-5\n"]
+    assert len(specs) == 1
+    assert specs[0]["operation"] == "run_batch"
+    assert specs[0]["block_network"] is True
+    assert specs[0]["env"] == {}
+    assert specs[0]["cpu"] == (1.0, 1.0)
+    assert specs[0]["memory_mib"] == (128, 128)
+    assert sandboxes[0].terminated is True
+    assert runner.invocation_count == 1
+    assert guard.snapshot()["invocations"] == 1
+    assert guard.snapshot()["spent_usd"] > 0
+
+
+def test_modal_run_batch_respects_workflow_deadline_and_terminates():
+    """Workflow deadline stops a stalled batch sandbox and guarantees termination."""
+    sb = _CooperativeFakeSandbox(stdout=b"[]", stderr=START_MARKER, returncode=0, wait_delay=1.5)
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=lambda **spec: sb,
+        remote_io_overhead_seconds=12.0,
+        cleanup_timeout_seconds=0.2,
+    )
+    t0 = time.monotonic()
+    results = runner.run_batch(b"\x7fELF", ["1\n1\n", "1\n2\n"], timeout=4.0, workflow_deadline=t0 + 0.18)
+    elapsed = time.monotonic() - t0
+    assert len(results) == 2
+    assert all(r.status == "timeout" for r in results)
+    assert elapsed < 1.0
+    assert sb.terminated is True
+
+
+def test_engine_validate_parallel_compile_and_isolated_batches():
+    """Engine.validate with ModalSandboxRunner runs ref+cand compiles in parallel and 1 batch sandbox per binary (4 total)."""
+    import base64
+    import io
+    import json
+    import struct
+    from pathlib import Path
+    from app.engine import Engine
+    from app.models import ValidationRequest
+
+    class _BatchCapableFakeSandbox:
+        def __init__(self, operation: str, delay: float = 0.0) -> None:
+            self.operation = operation
+            self.delay = delay
+            self.payload = bytearray()
+            self.terminated = False
+            self.returncode = 0
+            self.stdout = None
+            self.stderr = None
+            self.stdin = self
+
+        def write(self, data: bytes) -> None:
+            self.payload.extend(data)
+
+        def write_eof(self) -> None:
+            pass
+
+        def drain(self) -> None:
+            pass
+
+        def wait(self) -> None:
+            if self.delay > 0:
+                time.sleep(self.delay)
+            raw = bytes(self.payload)
+            if self.operation == "compile":
+                src = raw.decode("utf-8")
+                tag = b"REF" if "REF_IMPL" in src else b"CND"
+                self.stdout = io.BytesIO(b"\x7fELF" + tag)
+                self.stderr = io.BytesIO(START_MARKER)
+            elif self.operation == "run_batch":
+                art_len = struct.unpack("!I", raw[:4])[0]
+                art = raw[4 : 4 + art_len]
+                is_ref = art.endswith(b"REF")
+                pos = 4 + art_len
+                count = struct.unpack("!I", raw[pos : pos + 4])[0]
+                pos += 4
+                items = []
+                for _ in range(count):
+                    ilen = struct.unpack("!I", raw[pos : pos + 4])[0]
+                    pos += 4
+                    inp = raw[pos : pos + ilen].decode("utf-8")
+                    pos += ilen
+                    nums = [int(tok) for tok in inp.split()[1:]]
+                    ans = max(nums) if is_ref else max([0] + nums)
+                    items.append(
+                        {
+                            "stdout": base64.b64encode(f"{ans}\n".encode("utf-8")).decode("ascii"),
+                            "stderr": base64.b64encode(START_MARKER).decode("ascii"),
+                            "returncode": 0,
+                            "timed_out": False,
+                            "overflow": False,
+                            "duration_ms": 2,
+                        }
+                    )
+                self.stdout = io.BytesIO(json.dumps(items).encode("utf-8"))
+                self.stderr = io.BytesIO(START_MARKER)
+            else:
+                art_len = struct.unpack("!I", raw[:4])[0]
+                art = raw[4 : 4 + art_len]
+                inp = raw[4 + art_len :].decode("utf-8")
+                nums = [int(tok) for tok in inp.split()[1:]]
+                ans = max(nums) if art.endswith(b"REF") else max([0] + nums)
+                self.stdout = io.BytesIO(f"{ans}\n".encode("utf-8"))
+                self.stderr = io.BytesIO(START_MARKER)
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    created_ops: list[str] = []
+    created_sandboxes: list[_BatchCapableFakeSandbox] = []
+
+    def factory(**spec):
+        op = spec["operation"]
+        created_ops.append(op)
+        # Simulate 0.25s cold compile per sandbox; parallel compile should take ~0.25s not ~0.50s
+        sb = _BatchCapableFakeSandbox(op, delay=0.25 if op == "compile" else 0.02)
+        created_sandboxes.append(sb)
+        return sb
+
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=factory,
+        startup_timeout_seconds=45.0,
+        remote_io_overhead_seconds=12.0,
+    )
+    fixture = json.loads(
+        (Path(__file__).resolve().parents[1] / "fixtures" / "maximum-element.json").read_text(encoding="utf-8")
+    )
+    req = ValidationRequest.model_validate(
+        {
+            "problem": fixture["problem"],
+            "reference": {"id": "ref", "source": "// REF_IMPL"},
+            "candidate": {"id": "cand", "source": "// CAND_IMPL"},
+            "strategies": [{"id": "all_negative", "priority": 100}, {"id": "random", "priority": 50}],
+            "count": 5,
+            "seed": 42,
+            "limits": {
+                "wall_seconds": 30,
+                "compile_seconds": 10,
+                "run_seconds": 4,
+                "reduction_seconds": 1,
+                "reduction_attempts": 0,
+            },
+        }
+    )
+    t0 = time.monotonic()
+    report = Engine(runner).validate(req)
+    elapsed = time.monotonic() - t0
+
+    assert report.complete is True
+    assert report.verdict == "verified_failure"
+    assert len(report.cases) == 5
+    # Exactly 4 sandboxes: 2 parallel compiles + 1 ref run_batch + 1 cand run_batch (NOT 12!)
+    assert created_ops.count("compile") == 2
+    assert created_ops.count("run_batch") == 2
+    assert len(created_ops) == 4
+    # Reference and Candidate never shared a sandbox: each batch sandbox received a distinct artifact
+    batch_payloads = [bytes(sb.payload) for sb in created_sandboxes if sb.operation == "run_batch"]
+    assert len(batch_payloads) == 2
+    assert any(b"\x7fELFREF" in p for p in batch_payloads)
+    assert any(b"\x7fELFCND" in p for p in batch_payloads)
+    assert all(sb.terminated for sb in created_sandboxes)
+    # Parallel compilation proof: 2 x 0.25s compiles overlapped (< 0.45s total)
+    assert elapsed < 0.48
+
+
+def test_engine_mutation_uses_batch_sandboxes_per_binary():
+    """Engine.mutation with ModalSandboxRunner uses 4 sandboxes for 1 mutant x 5 cases (not 12)."""
+    import base64
+    import io
+    import json
+    import struct
+    from pathlib import Path
+    from app.engine import Engine
+    from app.models import MutationRequest
+
+    class _MutationFakeSandbox:
+        def __init__(self, operation: str) -> None:
+            self.operation = operation
+            self.payload = bytearray()
+            self.terminated = False
+            self.returncode = 0
+            self.stdout = None
+            self.stderr = None
+            self.stdin = self
+
+        def write(self, data: bytes) -> None:
+            self.payload.extend(data)
+
+        def write_eof(self) -> None:
+            pass
+
+        def drain(self) -> None:
+            pass
+
+        def wait(self) -> None:
+            raw = bytes(self.payload)
+            if self.operation == "compile":
+                tag = b"REF" if b"REF_IMPL" in raw else b"MUT"
+                self.stdout = io.BytesIO(b"\x7fELF" + tag)
+                self.stderr = io.BytesIO(START_MARKER)
+            else:
+                art_len = struct.unpack("!I", raw[:4])[0]
+                art = raw[4 : 4 + art_len]
+                is_ref = art.endswith(b"REF")
+                pos = 4 + art_len
+                count = struct.unpack("!I", raw[pos : pos + 4])[0]
+                pos += 4
+                items = []
+                for _ in range(count):
+                    ilen = struct.unpack("!I", raw[pos : pos + 4])[0]
+                    pos += 4
+                    inp = raw[pos : pos + ilen].decode("utf-8")
+                    pos += ilen
+                    nums = [int(tok) for tok in inp.split()[1:]]
+                    ans = max(nums) if is_ref else max([0] + nums)
+                    items.append(
+                        {
+                            "stdout": base64.b64encode(f"{ans}\n".encode("utf-8")).decode("ascii"),
+                            "stderr": base64.b64encode(START_MARKER).decode("ascii"),
+                            "returncode": 0,
+                            "timed_out": False,
+                            "overflow": False,
+                            "duration_ms": 1,
+                        }
+                    )
+                self.stdout = io.BytesIO(json.dumps(items).encode("utf-8"))
+                self.stderr = io.BytesIO(START_MARKER)
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    ops: list[str] = []
+    runner = ModalSandboxRunner(
+        image_ref=DIGEST_IMAGE,
+        token_id="tok",
+        token_secret="sec",
+        spend_guard=ModalSpendGuard(max_monthly_usd=5.0),
+        sandbox_factory=lambda **spec: (ops.append(spec["operation"]) or _MutationFakeSandbox(spec["operation"])),
+        startup_timeout_seconds=45.0,
+        remote_io_overhead_seconds=12.0,
+    )
+    fixture = json.loads(
+        (Path(__file__).resolve().parents[1] / "fixtures" / "maximum-element.json").read_text(encoding="utf-8")
+    )
+    req = MutationRequest.model_validate(
+        {
+            "problem": fixture["problem"],
+            "reference": {"id": "ref", "source": "// REF_IMPL"},
+            "mutants": [{"id": "m1", "source": "// MUT_IMPL"}],
+            "strategies": [{"id": "all_negative", "priority": 100}, {"id": "random", "priority": 50}],
+            "count": 5,
+            "seed": 42,
+            "limits": {"wall_seconds": 30, "compile_seconds": 10, "run_seconds": 4},
+        }
+    )
+    report = Engine(runner).mutation(req)
+    assert report.complete is True
+    assert report.detected == 1
+    assert report.detection_rate == 1.0
+    assert ops == ["compile", "run_batch", "compile", "run_batch"]
+
