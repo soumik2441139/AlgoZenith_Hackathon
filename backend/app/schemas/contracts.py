@@ -200,6 +200,10 @@ class ValidationReport(BaseModel):
     seed: int | None = None
     runtime_info: str | None = None
     diagnostics: str | None = None
+    minimization_status: Literal["pending", "running", "completed", "failed", "timed_out", "skipped"] | None = None
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    generation_metadata: dict[str, Any] | None = None
+    metrics: dict[str, Any] | None = None
     error: StructuredError | None = None
     data_source: str = "mock"
     is_simulated: bool = True
@@ -243,6 +247,7 @@ class Explanation(BaseModel):
     inferred_assumption: str | None = None
     suggested_category: str | None = None
     verification_status: VerificationStatus = VerificationStatus.inferred_from_evidence
+    evidence_diagnosis: dict[str, Any] | None = None
     data_source: str = "deterministic_fallback"
     is_simulated: bool = False
 
@@ -349,6 +354,9 @@ class ValidationSessionRequest(BaseModel):
     ai_analysis_enabled: bool = True
     mistake_prioritization_enabled: bool = True
     minimization_enabled: bool = True
+    async_minimization: bool = False
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    ai_mode: Literal["fast", "deep"] = "fast"
     label: str | None = None
     parent_submission_id: str | None = None
 
@@ -361,6 +369,9 @@ class RevalidateRequest(BaseModel):
     ai_analysis_enabled: bool = True
     mistake_prioritization_enabled: bool = True
     minimization_enabled: bool = True
+    async_minimization: bool = False
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    ai_mode: Literal["fast", "deep"] = "fast"
     label: str | None = None
 
 
