@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Code2,
   FlaskConical,
+  RefreshCw,
   ShieldAlert,
   Terminal,
   XCircle,
@@ -18,11 +19,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api } from '../services/api';
+import { api, formatErrorForDisplay } from '../services/api';
 import { EmptyState, formatCategory, SimulatedBadge, Surface, VerdictBadge } from '../components/Badges';
 
 export function OverviewPage() {
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-summary'],
     queryFn: api.getDashboardSummary,
   });
@@ -45,7 +46,16 @@ export function OverviewPage() {
       <EmptyState
         icon={<XCircle className="h-8 w-8 text-fail" />}
         title="Backend unavailable"
-        description={`Could not load overview metrics from the CodeDNA backend. Ensure FastAPI is running on localhost:8000. (${error instanceof Error ? error.message : ''})`}
+        description={`Could not load overview metrics from the CodeDNA backend. (${formatErrorForDisplay(error)})`}
+        action={
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="ui-btn inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-3 py-1.5 text-xs text-ink hover:bg-border"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Retry
+          </button>
+        }
       />
     );
   }
