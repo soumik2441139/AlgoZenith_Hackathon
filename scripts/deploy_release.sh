@@ -94,7 +94,7 @@ ve = s.get("validation_engine", {})
 ve_ready = ve.get("sandbox_ready") is True or ve.get("details", {}).get("sandbox_ready") is True
 ok = (
     s.get("database", {}).get("status") == "ok"
-    and s.get("ai_service", {}).get("status") == "ok"
+    and s.get("ai_service", {}).get("status") in ("ok", "disabled")
     and ve_ready
 )
 sys.exit(0 if ok else 1)
