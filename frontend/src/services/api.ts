@@ -137,16 +137,22 @@ export function formatErrorForDisplay(err: unknown): string {
   return 'Unexpected error while communicating with the server.';
 }
 
+export function mergeRequestHeaders(initHeaders?: HeadersInit): Headers {
+  const headers = new Headers(initHeaders);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return headers;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const { headers: initHeaders, ...restInit } = init || {};
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init?.headers || {}),
-      },
-      ...init,
+      ...restInit,
+      headers: mergeRequestHeaders(initHeaders),
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
