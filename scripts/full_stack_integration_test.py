@@ -108,7 +108,8 @@ def main() -> int:
             with httpx.Client(base_url="http://127.0.0.1:18000", timeout=180.0) as client:
                 # Verify real service connectivity & sandbox readiness
                 st = client.get("/api/v1/services/status").json()
-                assert st["ai_service"]["status"] == "ok", st
+                assert st["ai_service"]["status"] in {"ok", "disabled"}, st
+                assert st["ai_service"]["service_available"] is True, st
                 assert st["ai_service"]["is_simulated"] is False, st
                 assert st["validation_engine"]["sandbox_ready"] is True, st
                 assert st["validation_engine"]["is_simulated"] is False, st

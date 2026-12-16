@@ -102,7 +102,7 @@ def test_services_status_modal_reports_degraded_on_emergency_stop_and_no_localho
             assert body["database"]["engine"] == "sqlite"
             ve = body["validation_engine"]
             assert ve["execution_provider"] == "modal"
-            assert ve["status"] == "degraded"
+            assert ve["status"] == "paused"
             assert ve["emergency_stop"] is True
             assert ve["sandbox_ready"] is False
             assert ve["configured_url"] == "modal://codedna-modal-consumer"
@@ -190,3 +190,121 @@ def test_ai_adapter_reports_degraded_when_external_enabled_without_credentials()
         res = asyncio.run(_run_adapter_health(adapter))
         assert res["status"] == "degraded"
         assert res["credentials_configured"] is False
+        assert res["external_ai_live"] is False
+        assert res["fallback_active"] is True
+
+
+def test_ai_adapter_distinguishes_disabled_fallback_from_live_external_ai():
+    import asyncio
+
+    cfg = Settings(use_mock_ai=False)
+    adapter = AIServiceAdapter(cfg)
+
+    class FallbackResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "status": "ok",
+                "provider_mode": "fallback",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "external_ai_enabled": False,
+                "credentials_configured": True,
+            }
+
+    class LiveResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "status": "ok",
+                "provider_mode": "live_configured",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "external_ai_enabled": True,
+                "credentials_configured": True,
+            }
+
+    with patch("backend.app.adapters.service_adapters.httpx.AsyncClient.get", new=AsyncMock(return_value=FallbackResp())):
+        res_fb = asyncio.run(_run_adapter_health(adapter))
+        assert res_fb["status"] == "disabled"
+        assert res_fb["service_available"] is True
+        assert res_fb["external_ai_enabled"] is False
+        assert res_fb["external_ai_live"] is False
+        assert res_fb["fallback_active"] is True
+
+    with patch("backend.app.adapters.service_adapters.httpx.AsyncClient.get", new=AsyncMock(return_value=LiveResp())):
+        res_live = asyncio.run(_run_adapter_health(adapter))
+        assert res_live["status"] == "ok"
+        assert res_live["service_available"] is True
+        assert res_live["external_ai_enabled"] is True
+        assert res_live["credentials_configured"] is True
+        assert res_live["external_ai_live"] is True
+        assert res_live["fallback_active"] is False
+
+
+def test_ai_and_docker_adapters_report_starting_on_cold_start_timeout():
+    import asyncio
+    import httpx
+
+    ai_adapter = AIServiceAdapter(Settings(use_mock_ai=False, payg_mode=True))
+    val_adapter = ValidationEngineAdapter(Settings(use_mock_validation=False, execution_provider="docker", payg_mode=True))
+
+    with patch(
+        "backend.app.adapters.service_adapters.httpx.AsyncClient.get",
+        new=AsyncMock(side_effect=httpx.ReadTimeout("cold start")),
+    ):
+        ai_res = asyncio.run(_run_adapter_health(ai_adapter))
+        assert ai_res["status"] == "starting"
+        assert ai_res["service_available"] is False
+        assert "warming up" in ai_res["error"].lower()
+
+        val_res = asyncio.run(_run_adapter_health(val_adapter))
+        assert val_res["status"] == "starting"
+        assert val_res["sandbox_ready"] is False
+
+
+def test_modal_emergency_stop_blocks_admission_and_unresolved_cleanup_reports_degraded():
+    from database.models import SandboxCleanupFailure
+
+    SessionLocal = _make_memory_db()
+    with SessionLocal() as db:
+        db.add(WorkerRuntimeLedger(pool_id="default", day_utc="2026-12-16", month_utc="2026-12", emergency_stop=False))
+        db.add(
+            SandboxCleanupFailure(
+                provider="modal",
+                sandbox_id="sb_leak_1",
+                error_message="terminate timeout",
+                resolved=False,
+            )
+        )
+        db.commit()
+
+    def _override_db():
+        with SessionLocal() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("backend.app.main.settings.use_mock_validation", False),
+            patch("backend.app.main.settings.execution_provider", "modal"),
+            patch("backend.app.main.settings.modal_consumer_trigger_mode", "azure_aca_job"),
+            patch("backend.app.main.settings.azure_modal_consumer_job_name", "codedna-modal-consumer"),
+            patch("backend.app.main.settings.azure_subscription_id", "sub-123"),
+            patch("backend.app.main.settings.azure_resource_group", "codedna-staging-rg"),
+            patch("backend.app.main.settings.qstash_enabled", False),
+            patch("backend.app.main.settings.use_mock_ai", True),
+        ):
+            client = TestClient(app)
+            resp = client.get("/api/v1/services/status")
+            assert resp.status_code == 200
+            ve = resp.json()["validation_engine"]
+            assert ve["status"] == "degraded"
+            assert ve["emergency_stop"] is False
+            assert "cleanup failure" in ve["error"].lower()
+    finally:
+        app.dependency_overrides.clear()

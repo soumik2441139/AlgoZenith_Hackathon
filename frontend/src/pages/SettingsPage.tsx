@@ -27,7 +27,13 @@ function statusBadgeStyle(status: string, isMock: boolean): string {
       ? 'border-warn/40 bg-warn/10 text-warn'
       : 'border-pass/40 bg-pass/10 text-pass';
   }
-  if (status === 'degraded' || status === 'not_configured') {
+  if (
+    status === 'degraded' ||
+    status === 'not_configured' ||
+    status === 'paused' ||
+    status === 'disabled' ||
+    status === 'starting'
+  ) {
     return 'border-warn/40 bg-warn/10 text-warn';
   }
   return 'border-fail/40 bg-fail/10 text-fail';
@@ -54,16 +60,42 @@ export function SettingsPage() {
     (typeof aiDetails.provider_mode === 'string' ? aiDetails.provider_mode : undefined);
   const aiProviderName = typeof aiDetails.provider === 'string' ? aiDetails.provider : undefined;
   const aiModelName = typeof aiDetails.model === 'string' ? aiDetails.model : undefined;
+  const aiExternalEnabled =
+    data?.ai_service.external_ai_enabled ??
+    (typeof aiDetails.external_ai_enabled === 'boolean' ? aiDetails.external_ai_enabled : undefined);
+  const aiCredsConfigured =
+    data?.ai_service.credentials_configured ??
+    (typeof aiDetails.credentials_configured === 'boolean' ? aiDetails.credentials_configured : undefined);
+  const aiIsFallback =
+    (data?.ai_service.status === 'ok' || data?.ai_service.status === 'disabled') &&
+    data.ai_service.mode !== 'mock' &&
+    (data.ai_service.status === 'disabled' ||
+      aiExternalEnabled === false ||
+      data.ai_service.fallback_active === true ||
+      aiProviderMode === 'fallback' ||
+      aiProviderMode === 'deterministic_only');
+  const aiIsExternalLive =
+    data?.ai_service.status === 'ok' &&
+    data.ai_service.mode !== 'mock' &&
+    aiExternalEnabled === true &&
+    aiCredsConfigured === true;
+
   const aiBadge =
     data?.ai_service.status === 'ok'
       ? data.ai_service.mode === 'mock'
         ? 'mock'
-        : aiProviderMode === 'live_configured' && aiModelName
-        ? `live (${aiModelName})`
-        : aiProviderMode === 'deterministic_only'
-        ? 'deterministic'
+        : aiIsExternalLive
+        ? `live (${aiModelName || aiProviderName || 'external'})`
+        : aiIsFallback
+        ? 'deterministic fallback'
         : data.ai_service.mode
-      : data?.ai_service.status || 'offline';
+      : data?.ai_service.status === 'disabled'
+      ? 'deterministic fallback'
+      : data?.ai_service.status === 'starting'
+      ? 'starting / warming up'
+      : data?.ai_service.status === 'degraded'
+      ? 'degraded (missing key)'
+      : data?.ai_service.status || 'unavailable';
 
   const valBadge =
     data?.validation_engine.status === 'ok'
@@ -72,13 +104,17 @@ export function SettingsPage() {
         : isModal
         ? 'modal · ready'
         : 'docker · ready'
+      : data?.validation_engine.status === 'paused'
+      ? 'paused (emergency stop)'
+      : data?.validation_engine.status === 'starting'
+      ? 'starting / warming up'
       : data?.validation_engine.status === 'degraded'
       ? data.validation_engine.emergency_stop
         ? 'paused (emergency stop)'
         : 'degraded'
       : data?.validation_engine.status === 'not_configured'
       ? 'not configured'
-      : 'offline';
+      : 'unavailable';
 
   const rows: ServiceRow[] = [
     {
@@ -99,15 +135,20 @@ export function SettingsPage() {
     {
       name: 'AI Intelligence Service',
       kind: 'ai',
-      status: data?.ai_service.status || 'unavailable',
+      status: aiIsFallback ? 'disabled' : data?.ai_service.status || 'unavailable',
       badge: aiBadge,
       url: data?.ai_service.configured_url || 'Not reported',
-      detail:
-        aiProviderMode === 'live_configured' && aiProviderName && aiModelName
-          ? `Assumption analysis, strategy hints, and explanations via ${aiProviderName} (${aiModelName}).`
-          : aiProviderMode === 'deterministic_only'
-          ? 'Reachable in deterministic-only mode (external LLM disabled; zero paid AI calls).'
-          : 'Assumption analysis, test strategy hints, and evidence-grounded explanations.',
+      detail: aiIsExternalLive
+        ? `Service healthy · External LLM enabled (${aiProviderName || 'provider'} / ${aiModelName || 'model'}) · Credentials configured.`
+        : aiIsFallback
+        ? `Service healthy · External LLM intentionally disabled (deterministic fallback active${
+            aiCredsConfigured ? '; provider key configured' : ''
+          }).`
+        : data?.ai_service.status === 'starting'
+        ? 'Container is warming up from scale-to-zero; refresh shortly.'
+        : data?.ai_service.mode === 'mock'
+        ? 'Simulated mock AI adapter active (USE_MOCK_AI=true).'
+        : 'Assumption analysis, test strategy hints, and evidence-grounded explanations.',
       notice: data?.ai_service.error,
     },
     {
@@ -158,7 +199,12 @@ export function SettingsPage() {
       <div className="grid gap-3 md:grid-cols-2">
         {rows.map((r) => {
           const isOk = r.status === 'ok';
-          const isWarn = r.status === 'degraded' || r.status === 'not_configured';
+          const isWarn =
+            r.status === 'degraded' ||
+            r.status === 'not_configured' ||
+            r.status === 'paused' ||
+            r.status === 'disabled' ||
+            r.status === 'starting';
           const isMock = r.badge === 'mock';
           return (
             <Surface key={r.kind} className="p-4">

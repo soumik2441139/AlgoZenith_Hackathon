@@ -278,9 +278,12 @@ export interface ServicesStatus {
     mode: string;
     is_simulated?: boolean;
     configured_url?: string;
+    service_available?: boolean;
     provider_mode?: string;
     external_ai_enabled?: boolean;
     credentials_configured?: boolean;
+    external_ai_live?: boolean;
+    fallback_active?: boolean;
     error?: string;
     details?: Record<string, unknown>;
   };

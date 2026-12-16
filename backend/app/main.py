@@ -480,7 +480,7 @@ def _enrich_modal_validation_status(
 
     if enriched.get("status") == "ok":
         if emergency_stop:
-            enriched["status"] = "degraded"
+            enriched["status"] = "paused"
             enriched["sandbox_ready"] = False
             enriched["error"] = "Worker emergency stop is active; new validation jobs are paused."
         elif unresolved_cleanup_failures > 0:
