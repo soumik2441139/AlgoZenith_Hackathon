@@ -211,13 +211,18 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
             qstash_enabled: true,
           },
           ai_service: {
-            status: 'ok',
+            status: 'disabled',
             mode: 'real',
-            provider_mode: 'deterministic_only',
+            service_available: true,
+            provider_mode: 'fallback',
+            external_ai_enabled: false,
+            credentials_configured: true,
+            external_ai_live: false,
+            fallback_active: true,
             configured_url: 'https://codedna-staging-ai.internal.example',
           },
           validation_engine: {
-            status: 'degraded',
+            status: 'paused',
             mode: 'real',
             execution_provider: 'modal',
             dispatch_mode: 'qstash',
@@ -251,6 +256,11 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await expect(page.getByText('Modal C++17 Execution Provider')).toBeVisible();
     await expect(page.getByText('modal://codedna-modal-consumer')).toBeVisible();
     await expect(page.getByText(/Worker emergency stop is active/i)).toBeVisible();
+    await expect(page.getByText(/deterministic fallback/i).first()).toBeVisible();
+    await expect(page.locator('header').getByText('FALLBACK')).toBeVisible();
+    await expect(page.locator('header').getByText('PAUSED')).toBeVisible();
+    await expect(page.locator('header').getByText('LIVE')).toHaveCount(0);
+    await expect(page.locator('header').getByText('DEGRADED')).toHaveCount(0);
     await expect(page.getByText('database/codedna.db')).toHaveCount(0);
     await expect(page.getByText('localhost:8002')).toHaveCount(0);
 

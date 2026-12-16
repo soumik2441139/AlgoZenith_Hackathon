@@ -34,21 +34,32 @@ class AIServiceAdapter:
     async def health(self) -> dict:
         if self.cfg.use_mock_ai:
             return await self.mock.health()
+        probe_timeout = min(self.cfg.service_timeout_seconds, 12.0 if self.cfg.payg_mode else 5.0)
         try:
-            async with httpx.AsyncClient(timeout=min(self.cfg.service_timeout_seconds, 5.0)) as client:
+            async with httpx.AsyncClient(timeout=probe_timeout) as client:
                 resp = await client.get(f"{self.cfg.ai_service_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
                 external_enabled = bool(data.get("external_ai_enabled", False))
                 creds_configured = bool(data.get("credentials_configured", False))
                 degraded = external_enabled and not creds_configured
+                external_live = external_enabled and creds_configured
+                if degraded:
+                    status = "degraded"
+                elif not external_enabled:
+                    status = "disabled"
+                else:
+                    status = "ok"
                 return {
-                    "status": "degraded" if degraded else "ok",
+                    "status": status,
                     "mode": "real",
                     "is_simulated": False,
+                    "service_available": True,
                     "provider_mode": data.get("provider_mode"),
                     "external_ai_enabled": external_enabled,
                     "credentials_configured": creds_configured,
+                    "external_ai_live": external_live,
+                    "fallback_active": not external_live,
                     "details": data,
                     **(
                         {"error": "External AI is enabled, but provider credentials are not configured; using deterministic fallback."}
@@ -56,11 +67,29 @@ class AIServiceAdapter:
                         else {}
                     ),
                 }
+        except httpx.TimeoutException:
+            return {
+                "status": "starting",
+                "mode": "real",
+                "is_simulated": False,
+                "service_available": False,
+                "external_ai_enabled": False,
+                "credentials_configured": False,
+                "external_ai_live": False,
+                "fallback_active": False,
+                "error": "AI service is starting or warming up from scale-to-zero; refresh shortly.",
+                "url": self.cfg.ai_service_url,
+            }
         except Exception as exc:
             return {
                 "status": "unavailable",
                 "mode": "real",
                 "is_simulated": False,
+                "service_available": False,
+                "external_ai_enabled": False,
+                "credentials_configured": False,
+                "external_ai_live": False,
+                "fallback_active": False,
                 "error": str(exc),
                 "url": self.cfg.ai_service_url,
             }
@@ -176,8 +205,9 @@ class ValidationEngineAdapter:
                     "qstash_enabled": self.cfg.qstash_enabled,
                 },
             }
+        probe_timeout = min(self.cfg.service_timeout_seconds, 12.0 if self.cfg.payg_mode else 5.0)
         try:
-            async with httpx.AsyncClient(timeout=min(self.cfg.service_timeout_seconds, 5.0)) as client:
+            async with httpx.AsyncClient(timeout=probe_timeout) as client:
                 resp = await client.get(f"{self.cfg.validation_engine_url.rstrip('/')}/health")
                 resp.raise_for_status()
                 data = resp.json()
@@ -195,6 +225,16 @@ class ValidationEngineAdapter:
                         else {}
                     ),
                 }
+        except httpx.TimeoutException:
+            return {
+                "status": "starting",
+                "mode": "real",
+                "execution_provider": self.cfg.execution_provider,
+                "is_simulated": False,
+                "sandbox_ready": False,
+                "error": "Validation engine is starting or warming up; refresh shortly.",
+                "url": self.cfg.validation_engine_url,
+            }
         except Exception as exc:
             return {
                 "status": "unavailable",
