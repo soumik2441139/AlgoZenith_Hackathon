@@ -255,6 +255,106 @@ class DockerRunner:
         _, result = self._sandbox('run', payload, timeout)
         return result
 
+    def compile_and_run_batch(
+        self,
+        source: str,
+        cases: list,
+        compile_timeout: float,
+        run_timeout: float,
+        *,
+        workflow_deadline: float | None = None,
+    ):
+        """Compile source ONCE and run every testcase in a fresh child process inside ONE isolated Docker container."""
+        from .batch_protocol import (
+            BatchExecutionOutcome,
+            decode_compile_and_run_envelope,
+            encode_compile_and_run_payload,
+        )
+        from .modal_wire import WIRE_COMPILE_AND_RUN_BATCH_WRAPPER
+
+        payload, encode_err = encode_compile_and_run_payload(source, cases)
+        if encode_err or payload is None:
+            err = ExecutionResult(status='compile_error', stderr=encode_err or 'Invalid batch input.')
+            return BatchExecutionOutcome(compile_result=err, case_results=[])
+
+        image = self._resolve()
+        if not image or not self.docker:
+            return BatchExecutionOutcome(compile_result=_infrastructure(), case_results=[])
+        if not math.isfinite(compile_timeout) or compile_timeout <= 0 or not math.isfinite(run_timeout) or run_timeout <= 0:
+            return BatchExecutionOutcome(compile_result=ExecutionResult(status='timeout'), case_results=[])
+
+        started = time.monotonic()
+        bounded_compile = max(1.0, min(60.0, float(compile_timeout)))
+        bounded_run = max(0.1, min(60.0, float(run_timeout)))
+        batch_budget = min(90.0, bounded_run * len(cases) + 2.0)
+        total_budget = bounded_compile + batch_budget + 5.0
+        deadline = started + total_budget
+        if workflow_deadline is not None:
+            deadline = min(deadline, workflow_deadline)
+        if time.monotonic() >= deadline:
+            return BatchExecutionOutcome(compile_result=ExecutionResult(status='timeout'), case_results=[])
+
+        name = f'codedna-batch-{uuid.uuid4().hex}'
+        batch_stdout_limit = len(cases) * (OUTPUT_LIMIT * 3 + 2048) + 8192
+        try:
+            created = self._control(
+                'container', 'create', *_FIXED_FLAGS, *_PROXY_FLAGS, f'--name={name}',
+                '--label=io.codedna.sandbox=1', '--memory=512m', '--memory-swap=512m',
+                image, '-I', '-c', WIRE_COMPILE_AND_RUN_BATCH_WRAPPER,
+                '/usr/local/lib/codedna-sandbox.py',
+                f'{bounded_compile:.3f}',
+                '15.000',
+                f'{batch_budget:.3f}',
+                timeout=min(CONTROL_TIMEOUT, max(1.0, deadline - time.monotonic())),
+            )
+            if created.returncode:
+                return BatchExecutionOutcome(
+                    compile_result=_infrastructure('Docker rejected isolated batch container creation.'),
+                    case_results=[],
+                )
+            t_attach = time.monotonic()
+            startup_s = t_attach - started
+            attached = _attached_command(
+                self._docker_command('container', 'start', '--attach', '--interactive', name),
+                payload,
+                deadline,
+                batch_stdout_limit,
+                stderr_limit=OUTPUT_LIMIT + len(START_MARKER),
+                env=self._explicit_client_env,
+            )
+            if attached.forced_status == 'timeout':
+                return BatchExecutionOutcome(
+                    compile_result=ExecutionResult(status='timeout', duration_ms=round((time.monotonic() - started) * 1000)),
+                    case_results=[],
+                    timings={'startup_s': round(startup_s, 4), 'total_s': round(time.monotonic() - started, 4)},
+                )
+            if attached.forced_status == 'output_limit':
+                return BatchExecutionOutcome(
+                    compile_result=_infrastructure('Docker batch container exceeded envelope output limit.'),
+                    case_results=[],
+                )
+            if not attached.stderr.startswith(START_MARKER):
+                return BatchExecutionOutcome(
+                    compile_result=_infrastructure('Docker batch container did not confirm startup.'),
+                    case_results=[],
+                )
+            if attached.returncode != 0:
+                return BatchExecutionOutcome(
+                    compile_result=_infrastructure(f'Docker batch supervisor exited with code {attached.returncode}.'),
+                    case_results=[],
+                )
+            outcome = decode_compile_and_run_envelope(attached.stdout, len(cases))
+            outcome.timings['startup_s'] = round(startup_s, 4)
+            outcome.timings['total_s'] = round(time.monotonic() - started, 4)
+            return outcome
+        except (OSError, subprocess.SubprocessError):
+            return BatchExecutionOutcome(
+                compile_result=_infrastructure('Docker batch control operation failed or timed out.'),
+                case_results=[],
+            )
+        finally:
+            self._remove(name)
+
     def _sandbox(self, operation: str, payload: bytes, timeout: float) -> tuple[bytes, ExecutionResult]:
         image = self._resolve()
         if not image or not self.docker:
