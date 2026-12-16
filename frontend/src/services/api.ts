@@ -244,8 +244,14 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  getHistory: (mode?: string) =>
-    request<ValidationSession[]>(mode ? `/history?mode=${encodeURIComponent(mode)}` : '/history'),
+  getHistory: (mode?: string, opts?: { limit?: number; offset?: number }) => {
+    const params = new URLSearchParams();
+    if (mode) params.set('mode', mode);
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.offset !== undefined) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    return request<ValidationSession[]>(qs ? `/history?${qs}` : '/history');
+  },
 
   // Event-driven PAYG async job queue endpoints
   submitAsyncValidationJob: (
