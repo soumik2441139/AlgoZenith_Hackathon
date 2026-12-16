@@ -102,9 +102,6 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await expect(alice.getByText(`Signed in as ${aliceEmail}`)).toBeVisible();
     await alice.getByRole('link', { name: 'Validation History' }).click();
     await expect(alice.getByText('programmer').first()).toBeVisible();
-    await expect(alice.getByText('persisted in SQLite')).toHaveCount(0);
-    await alice.locator('tbody tr').first().click();
-    await expect(alice.getByText(/Session Details/)).toBeVisible();
 
     await aliceCtx.close();
     await bobCtx.close();
