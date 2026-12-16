@@ -334,6 +334,157 @@ def apply_remote_retention(
     return expired
 
 
+def secure_delete_file(path: Path) -> None:
+    """Best-effort overwrite with zero bytes before unlinking sensitive plaintext dumps."""
+    if not path.exists() or not path.is_file():
+        return
+    try:
+        size = path.stat().st_size
+        if size > 0:
+            with path.open("r+b") as fh:
+                remaining = size
+                chunk = b"\x00" * min(65536, size)
+                while remaining > 0:
+                    to_write = min(len(chunk), remaining)
+                    fh.write(chunk[:to_write])
+                    remaining -= to_write
+                fh.flush()
+                os.fsync(fh.fileno())
+    except OSError:
+        pass
+    finally:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+CORE_DR_TABLES: tuple[str, ...] = (
+    "profiles",
+    "user_accounts",
+    "user_sessions",
+    "problems",
+    "submissions",
+    "validation_sessions",
+    "test_results",
+    "mistake_records",
+    "mutation_reports",
+    "async_jobs",
+    "execution_spend_reservations",
+    "ai_spend_reservations",
+)
+
+# (child_table, child_col, parent_table, parent_col, nullable)
+CRITICAL_FK_CHECKS: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("user_accounts", "profile_id", "profiles", "profile_id", False),
+    ("user_sessions", "profile_id", "profiles", "profile_id", False),
+    ("user_sessions", "user_id", "user_accounts", "user_id", True),
+    ("submissions", "profile_id", "profiles", "profile_id", False),
+    ("validation_sessions", "profile_id", "profiles", "profile_id", False),
+    ("test_results", "session_id", "validation_sessions", "session_id", False),
+    ("mistake_records", "profile_id", "profiles", "profile_id", False),
+    ("mistake_records", "session_id", "validation_sessions", "session_id", False),
+    ("mutation_reports", "session_id", "validation_sessions", "session_id", False),
+    ("async_jobs", "profile_id", "profiles", "profile_id", False),
+)
+
+
+def _normalize_sa_url(database_url: str) -> str:
+    url = database_url.strip()
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    return url
+
+
+def _inspect_database_state(database_url: str) -> dict[str, Any]:
+    from sqlalchemy import create_engine, inspect as sa_inspect, text
+
+    eng = create_engine(_normalize_sa_url(database_url), future=True)
+    try:
+        inspector = sa_inspect(eng)
+        existing_tables = set(inspector.get_table_names())
+        alembic_rev: str | None = None
+        table_counts: dict[str, int] = {}
+        fk_orphans: dict[str, int] = {}
+
+        with eng.connect() as conn:
+            if "alembic_version" in existing_tables:
+                row = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).fetchone()
+                alembic_rev = str(row[0]) if row and row[0] is not None else None
+
+            for table in CORE_DR_TABLES:
+                if table in existing_tables:
+                    count = conn.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar_one()
+                    table_counts[table] = int(count)
+
+            for child_t, child_c, parent_t, parent_c, nullable in CRITICAL_FK_CHECKS:
+                if child_t in existing_tables and parent_t in existing_tables:
+                    null_clause = f'c."{child_c}" IS NOT NULL AND ' if nullable else ""
+                    sql = (
+                        f'SELECT COUNT(*) FROM "{child_t}" c '
+                        f'WHERE {null_clause}NOT EXISTS ('
+                        f'SELECT 1 FROM "{parent_t}" p WHERE p."{parent_c}" = c."{child_c}")'
+                    )
+                    orphans = int(conn.execute(text(sql)).scalar_one())
+                    fk_orphans[f"{child_t}.{child_c}->{parent_t}.{parent_c}"] = orphans
+
+        return {
+            "alembic_revision": alembic_rev,
+            "table_counts": table_counts,
+            "fk_orphans": fk_orphans,
+        }
+    finally:
+        eng.dispose()
+
+
+def verify_restored_database(
+    restored_url: str,
+    *,
+    source_url: str = "",
+    expected_alembic_revision: str = "",
+) -> dict[str, Any]:
+    """Verify Alembic revision, core table row counts, and FK referential integrity on a restored DB."""
+    restored_state = _inspect_database_state(restored_url)
+    source_state: dict[str, Any] | None = None
+    mismatches: list[str] = []
+
+    if expected_alembic_revision.strip():
+        if restored_state["alembic_revision"] != expected_alembic_revision.strip():
+            mismatches.append(
+                f"Alembic revision mismatch: expected {expected_alembic_revision.strip()!r}, "
+                f"got {restored_state['alembic_revision']!r}"
+            )
+
+    if source_url.strip():
+        source_state = _inspect_database_state(source_url)
+        if source_state["alembic_revision"] != restored_state["alembic_revision"]:
+            mismatches.append(
+                f"Alembic revision mismatch vs source: source={source_state['alembic_revision']!r}, "
+                f"restored={restored_state['alembic_revision']!r}"
+            )
+        for table, src_count in source_state["table_counts"].items():
+            restored_count = restored_state["table_counts"].get(table)
+            if restored_count != src_count:
+                mismatches.append(f"Row-count mismatch on {table}: source={src_count}, restored={restored_count}")
+
+    for fk_name, orphan_count in restored_state["fk_orphans"].items():
+        if orphan_count > 0:
+            mismatches.append(f"Foreign-key orphan violation on {fk_name}: {orphan_count} orphan rows")
+
+    if mismatches:
+        raise RuntimeError("Post-restore database verification failed: " + "; ".join(mismatches))
+
+    return {
+        "verified": True,
+        "alembic_revision": restored_state["alembic_revision"],
+        "table_counts": restored_state["table_counts"],
+        "source_table_counts": source_state["table_counts"] if source_state else None,
+        "fk_orphans": restored_state["fk_orphans"],
+    }
+
+
 def run_pg_restore(dump_path: Path, target_database_url: str) -> dict[str, Any]:
     """Restore a custom-format PostgreSQL dump into a disposable target database (H8).
 
@@ -442,6 +593,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     ping_healthchecks(hc_url, suffix="/start")
+    generated_raw_dump: Path | None = None
+    source_db_url = ""
     try:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -449,13 +602,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.source_file:
             raw_dump = Path(args.source_file)
         else:
-            db_url = (os.environ.get("DIRECT_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
-            if not db_url:
+            source_db_url = (os.environ.get("DIRECT_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
+            if not source_db_url:
                 raise ValueError("DIRECT_DATABASE_URL or DATABASE_URL is required for pg_dump.")
-            raw_dump = run_pg_dump(db_url, out_dir / f"codedna-{ts}.dump")
+            raw_dump = run_pg_dump(source_db_url, out_dir / f"codedna-{ts}.dump")
+            generated_raw_dump = raw_dump
 
         enc_path = out_dir / f"codedna-{ts}.dump.enc"
-        manifest = encrypt_backup_file(raw_dump, enc_path, passphrase)
+        try:
+            manifest = encrypt_backup_file(raw_dump, enc_path, passphrase)
+        finally:
+            if generated_raw_dump is not None:
+                secure_delete_file(generated_raw_dump)
+                generated_raw_dump = None
+
         manifest_path = out_dir / f"codedna-{ts}.manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -478,15 +638,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             verify_enc_source = remote_info["downloaded_enc_path"]
 
+        restore_verification: dict[str, Any] | None = None
         if args.verify_restore or args.restore_target_url:
             verify_path = out_dir / f"codedna-{ts}.verify.dump"
             try:
                 decrypt_and_verify_backup(verify_enc_source, verify_path, passphrase, manifest["plaintext_sha256"])
                 if args.restore_target_url:
                     run_pg_restore(verify_path, args.restore_target_url)
+                    restore_verification = verify_restored_database(
+                        args.restore_target_url,
+                        source_url=source_db_url,
+                    )
             finally:
-                if verify_path.exists():
-                    verify_path.unlink()
+                secure_delete_file(verify_path)
 
         pruned_keys: list[str] = []
         if not args.local_only and remote_info is not None:
@@ -503,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
             **manifest,
             "remote_uploaded": not args.local_only,
             "remote_verified": bool(remote_info and remote_info.get("remote_verified")),
+            "restore_verification": restore_verification,
             "pruned_keys": pruned_keys,
         }
         # H8: Ping Healthchecks success ONLY AFTER remote upload + verification + restore checks succeed
@@ -513,6 +678,9 @@ def main(argv: list[str] | None = None) -> int:
         ping_healthchecks(hc_url, suffix="/fail", body=str(exc)[:200])
         print(f"Backup failed: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if generated_raw_dump is not None:
+            secure_delete_file(generated_raw_dump)
 
 
 if __name__ == "__main__":
