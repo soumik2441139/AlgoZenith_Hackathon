@@ -9,7 +9,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { api, ASYNC_JOBS_ENABLED, pollAsyncJobUntilDone } from '../services/api';
+import { api, ASYNC_JOBS_ENABLED, formatErrorForDisplay, pollAsyncJobUntilDone } from '../services/api';
 import type { MutantInput, ValidationSession } from '../types/contracts';
 import { EmptyState, formatCategory, SimulatedBadge, Surface } from '../components/Badges';
 
@@ -88,9 +88,9 @@ export function ProblemSetterPage() {
       setErrorMsg(null);
       setSession(res);
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setAsyncStatus(null);
-      setErrorMsg(err.message);
+      setErrorMsg(formatErrorForDisplay(err));
     },
   });
 

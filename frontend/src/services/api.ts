@@ -9,27 +9,172 @@ import type {
   ValidationSession,
 } from '../types/contracts';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
 export const ASYNC_JOBS_ENABLED = import.meta.env.VITE_ASYNC_JOBS === 'true';
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-    ...init,
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const errBody = await res.json();
-      message = errBody?.detail?.message || errBody?.detail || message;
-    } catch {
-      // keep default message
+export function getResolvedApiEndpoint(): string {
+  if (API_BASE.startsWith('/')) {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return `${window.location.origin}${API_BASE}`;
     }
-    throw new Error(message);
+    return API_BASE;
+  }
+  return API_BASE;
+}
+
+export type ApiErrorKind = 'validation' | 'timeout' | 'infrastructure' | 'auth' | 'rate_limit' | 'unknown';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly kind: ApiErrorKind;
+
+  constructor(message: string, opts: { status: number; code: string; kind: ApiErrorKind }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.kind = opts.kind;
+  }
+}
+
+function classifyErrorKind(status: number, code: string): ApiErrorKind {
+  const upper = code.toUpperCase();
+  if (status === 408 || status === 504 || upper.includes('TIMEOUT')) return 'timeout';
+  if (status === 401 || status === 403 || upper.includes('AUTH') || upper.includes('CREDENTIAL')) return 'auth';
+  if (status === 429 || upper.includes('RATE_LIMIT') || upper.includes('CAPACITY')) return 'rate_limit';
+  if (status === 400 || status === 413 || status === 422 || upper.includes('VALIDATION') || upper.includes('INVALID')) {
+    return 'validation';
+  }
+  if (
+    status >= 500 ||
+    status === 0 ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('INFRASTRUCTURE') ||
+    upper.includes('BUDGET') ||
+    upper.includes('EMERGENCY')
+  ) {
+    return 'infrastructure';
+  }
+  return 'unknown';
+}
+
+function stringifyUnknownDetail(detail: unknown): { code?: string; message: string } {
+  if (typeof detail === 'string' && detail.trim()) {
+    return { message: detail.trim() };
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc.filter((seg) => seg !== 'body').join('.')
+            : '';
+          const msg = typeof rec.msg === 'string' ? rec.msg : typeof rec.message === 'string' ? rec.message : '';
+          if (loc && msg) return `${loc}: ${msg}`;
+          if (msg) return msg;
+          return JSON.stringify(rec);
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    return { code: 'VALIDATION_ERROR', message: parts.join('; ') };
+  }
+  if (detail && typeof detail === 'object') {
+    const rec = detail as Record<string, unknown>;
+    const code = typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : undefined;
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return { code, message: rec.message.trim() };
+    }
+    if (typeof rec.error === 'string' && rec.error.trim()) {
+      return { code, message: rec.error.trim() };
+    }
+    if (typeof rec.detail === 'string' && rec.detail.trim()) {
+      return { code, message: rec.detail.trim() };
+    }
+    try {
+      const serialized = JSON.stringify(rec);
+      if (serialized && serialized !== '{}') {
+        return { code, message: serialized };
+      }
+    } catch {
+      // ignore circular JSON
+    }
+  }
+  return { message: '' };
+}
+
+export function buildApiError(status: number, errBody: unknown): ApiError {
+  const rec = errBody && typeof errBody === 'object' ? (errBody as Record<string, unknown>) : null;
+  const candidate = rec && 'detail' in rec ? rec.detail : errBody;
+  const parsed = stringifyUnknownDetail(candidate);
+  const code = parsed.code || (status === 422 ? 'VALIDATION_ERROR' : status >= 500 ? 'INFRASTRUCTURE_ERROR' : `HTTP_${status}`);
+  const message = parsed.message || `Request failed (HTTP ${status}).`;
+  const kind = classifyErrorKind(status, code);
+  return new ApiError(message, { status, code, kind });
+}
+
+export function formatErrorForDisplay(err: unknown): string {
+  if (err instanceof ApiError) {
+    return `${err.code}: ${err.message}`;
+  }
+  if (err instanceof Error) {
+    const msg = err.message && err.message !== '[object Object]' ? err.message : 'Unexpected application error.';
+    if (err.name === 'AbortError' || msg.toLowerCase().includes('timeout')) {
+      return `REQUEST_TIMEOUT: ${msg}`;
+    }
+    if (msg === 'Failed to fetch') {
+      return 'NETWORK_ERROR: Could not reach the CodeDNA backend API. Check service status and try again.';
+    }
+    return msg;
+  }
+  const parsed = stringifyUnknownDetail(err);
+  if (parsed.message) {
+    return parsed.code ? `${parsed.code}: ${parsed.message}` : parsed.message;
+  }
+  return 'Unexpected error while communicating with the server.';
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+      ...init,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('The request timed out before the server responded.', {
+        status: 408,
+        code: 'REQUEST_TIMEOUT',
+        kind: 'timeout',
+      });
+    }
+    throw new ApiError('Could not reach the CodeDNA backend API. Check network or service status.', {
+      status: 0,
+      code: 'BACKEND_UNREACHABLE',
+      kind: 'infrastructure',
+    });
+  }
+  if (!res.ok) {
+    let errBody: unknown = null;
+    try {
+      errBody = await res.json();
+    } catch {
+      try {
+        const text = (await res.text()).trim();
+        if (text) errBody = text.slice(0, 300);
+      } catch {
+        // keep default message
+      }
+    }
+    throw buildApiError(res.status, errBody);
   }
   return res.json() as Promise<T>;
 }
@@ -162,9 +307,22 @@ export async function pollAsyncJobUntilDone(
       throw new Error('Validation job finished without an attached session.');
     }
     if (job.status === 'failed' || job.status === 'cancelled') {
-      throw new Error(job.error?.message || `Validation job ${job.status}.`);
+      const code = job.error?.code || (job.status === 'cancelled' ? 'JOB_CANCELLED' : 'JOB_FAILED');
+      const msg =
+        typeof job.error?.message === 'string' && job.error.message.trim()
+          ? job.error.message.trim()
+          : `Validation job ${job.status}.`;
+      throw new ApiError(msg, {
+        status: 503,
+        code,
+        kind: classifyErrorKind(503, code),
+      });
     }
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
   }
-  throw new Error('Timed out waiting for on-demand validation worker.');
+  throw new ApiError('Timed out waiting for on-demand validation worker.', {
+    status: 504,
+    code: 'WORKER_POLL_TIMEOUT',
+    kind: 'timeout',
+  });
 }

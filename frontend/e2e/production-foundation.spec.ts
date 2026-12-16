@@ -189,4 +189,102 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await expect(page.getByText('N/A').first()).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Incomplete \/ Inconclusive Evaluation/i)).toBeVisible();
   });
+
+  test('renders accurate PostgreSQL/Modal status on SettingsPage and structured errors without [object Object]', async ({
+    page,
+  }) => {
+    await page.route('**/api/v1/services/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: {
+          'Access-Control-Allow-Origin': 'http://127.0.0.1:5173',
+          'Access-Control-Allow-Credentials': 'true',
+        },
+        body: JSON.stringify({
+          backend: {
+            status: 'ok',
+            mode: 'live',
+            environment: 'staging',
+            execution_provider: 'modal',
+            payg_mode: true,
+            qstash_enabled: true,
+          },
+          ai_service: {
+            status: 'ok',
+            mode: 'real',
+            provider_mode: 'deterministic_only',
+            configured_url: 'https://codedna-staging-ai.internal.example',
+          },
+          validation_engine: {
+            status: 'degraded',
+            mode: 'real',
+            execution_provider: 'modal',
+            dispatch_mode: 'qstash',
+            consumer_job: 'codedna-modal-consumer',
+            emergency_stop: true,
+            sandbox_ready: false,
+            configured_url: 'modal://codedna-modal-consumer',
+            error: 'Worker emergency stop is active; new validation jobs are paused.',
+          },
+          database: {
+            status: 'ok',
+            engine: 'postgresql',
+            label: 'PostgreSQL (Neon / Managed)',
+            location: 'Managed PostgreSQL (TLS)',
+          },
+          config: {
+            use_mock_ai: false,
+            use_mock_validation: false,
+            service_timeout_seconds: 150,
+            max_source_bytes: 65536,
+            execution_provider: 'modal',
+            payg_mode: true,
+            qstash_enabled: true,
+          },
+        }),
+      });
+    });
+
+    await page.goto('/settings');
+    await expect(page.getByText('PostgreSQL (Neon / Managed)')).toBeVisible();
+    await expect(page.getByText('Modal C++17 Execution Provider')).toBeVisible();
+    await expect(page.getByText('modal://codedna-modal-consumer')).toBeVisible();
+    await expect(page.getByText(/Worker emergency stop is active/i)).toBeVisible();
+    await expect(page.getByText('database/codedna.db')).toHaveCount(0);
+    await expect(page.getByText('localhost:8002')).toHaveCount(0);
+
+    // Controlled 422 array error on Challenge Solution must NEVER render [object Object]
+    await page.route('**/api/v1/validation/sessions', async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        await route.fulfill({
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': 'http://127.0.0.1:5173',
+            'Access-Control-Allow-Credentials': 'true',
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 422,
+        contentType: 'application/json',
+        headers: {
+          'Access-Control-Allow-Origin': 'http://127.0.0.1:5173',
+          'Access-Control-Allow-Credentials': 'true',
+        },
+        body: JSON.stringify({
+          detail: [{ loc: ['body', 'test_count'], msg: 'Input should be less than or equal to 32', type: 'less_than_equal' }],
+        }),
+      });
+    });
+
+    await page.goto('/workspace');
+    await expect(page.locator('#problem-select')).toBeVisible();
+    await page.getByRole('button', { name: 'Challenge Solution' }).click();
+    await expect(page.getByText(/VALIDATION_ERROR: test_count: Input should be less than or equal to 32/)).toBeVisible();
+    await expect(page.getByText('[object Object]')).toHaveCount(0);
+  });
 });

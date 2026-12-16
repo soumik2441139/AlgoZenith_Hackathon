@@ -265,15 +265,54 @@ export interface MistakeRecord {
 }
 
 export interface ServicesStatus {
-  backend: { status: string; mode: string };
-  ai_service: { status: string; mode: string; is_simulated?: boolean; configured_url?: string; error?: string };
-  validation_engine: { status: string; mode: string; is_simulated?: boolean; configured_url?: string; error?: string };
-  database: { status: string; engine: string };
+  backend: {
+    status: string;
+    mode: string;
+    environment?: string;
+    execution_provider?: string;
+    payg_mode?: boolean;
+    qstash_enabled?: boolean;
+  };
+  ai_service: {
+    status: string;
+    mode: string;
+    is_simulated?: boolean;
+    configured_url?: string;
+    provider_mode?: string;
+    external_ai_enabled?: boolean;
+    credentials_configured?: boolean;
+    error?: string;
+    details?: Record<string, unknown>;
+  };
+  validation_engine: {
+    status: string;
+    mode: string;
+    execution_provider?: string;
+    dispatch_mode?: string;
+    consumer_trigger?: string;
+    consumer_job?: string | null;
+    is_simulated?: boolean;
+    sandbox_ready?: boolean;
+    emergency_stop?: boolean;
+    configured_url?: string;
+    error?: string;
+    details?: Record<string, unknown>;
+  };
+  database: {
+    status: string;
+    engine: string;
+    label?: string;
+    location?: string;
+    error?: string;
+  };
   config: {
     use_mock_ai: boolean;
     use_mock_validation: boolean;
     service_timeout_seconds: number;
     max_source_bytes: number;
+    execution_provider?: string;
+    payg_mode?: boolean;
+    qstash_enabled?: boolean;
   };
 }
 

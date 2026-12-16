@@ -81,10 +81,10 @@ test.describe('CodeDNA End-to-End Verification (Mock Mode)', () => {
     await page.getByRole('link', { name: 'Settings & Status' }).click();
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByText('Main Application Backend')).toBeVisible();
-    await expect(page.getByText('AI Intelligence Service (Soumik)')).toBeVisible();
-    await expect(page.getByText('Adversarial Validation Engine (Raunak)')).toBeVisible();
-    await expect(page.getByText('Local SQLite Database')).toBeVisible();
-    await expect(page.getByText('Honest Simulation Policy')).toBeVisible();
+    await expect(page.getByText('AI Intelligence Service')).toBeVisible();
+    await expect(page.getByText('Adversarial Validation Engine')).toBeVisible();
+    await expect(page.getByText('Local SQLite')).toBeVisible();
+    await expect(page.getByText('Honest Execution & Simulation Policy')).toBeVisible();
     await page.screenshot({ path: 'e2e-screenshots/06-settings.png', fullPage: true });
 
     expect(failedRequests, `Unexpected failed HTTP responses: ${failedRequests.join(', ')}`).toEqual([]);

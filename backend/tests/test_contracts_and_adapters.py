@@ -196,7 +196,7 @@ class _StubServiceHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send_json(200, {"status": "ok"})
+            self._send_json(200, {"status": "ok", "sandbox_ready": True})
             return
         self._send_json(404, {"error": "not_found"})
 

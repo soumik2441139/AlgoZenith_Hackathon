@@ -15,7 +15,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { api, ASYNC_JOBS_ENABLED, pollAsyncJobUntilDone } from '../services/api';
+import { api, ASYNC_JOBS_ENABLED, formatErrorForDisplay, pollAsyncJobUntilDone } from '../services/api';
 import type { ProblemSpec, ValidationSession } from '../types/contracts';
 import {
   formatCategory,
@@ -117,9 +117,9 @@ export function ProgrammerWorkspacePage() {
       const firstFail = session.results?.find((r) => r.verdict === 'fail');
       setSelectedTestId(firstFail?.test_id || session.results?.[0]?.test_id || null);
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setAsyncStatus(null);
-      setErrorMsg(err.message);
+      setErrorMsg(formatErrorForDisplay(err));
     },
   });
 
@@ -148,7 +148,7 @@ export function ProgrammerWorkspacePage() {
       const firstFail = res.new_session.results?.find((r) => r.verdict === 'fail');
       setSelectedTestId(firstFail?.test_id || res.new_session.results?.[0]?.test_id || null);
     },
-    onError: (err: Error) => setErrorMsg(err.message),
+    onError: (err: unknown) => setErrorMsg(formatErrorForDisplay(err)),
   });
 
   const handleCopy = (label: string, text: string) => {
@@ -468,7 +468,10 @@ export function ProgrammerWorkspacePage() {
 
             {activeSession.error && (
               <div className="mt-3 rounded-md border border-fail/40 bg-fail/10 p-3 text-xs text-fail">
-                <strong>{activeSession.error.code}:</strong> {activeSession.error.message}
+                <strong>{String(activeSession.error.code || 'ERROR')}:</strong>{' '}
+                {typeof activeSession.error.message === 'string'
+                  ? activeSession.error.message
+                  : formatErrorForDisplay(activeSession.error)}
               </div>
             )}
           </Surface>

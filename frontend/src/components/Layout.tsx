@@ -37,7 +37,23 @@ const TITLES: Record<string, string> = {
 
 function StatusDot({ status, mode, label }: { status?: string; mode?: string; label: string }) {
   const isOk = status === 'ok';
-  const dotColor = !isOk ? 'bg-fail' : mode === 'mock' ? 'bg-warn' : 'bg-pass';
+  const isDegraded = status === 'degraded' || status === 'not_configured';
+  const dotColor = isOk
+    ? mode === 'mock'
+      ? 'bg-warn'
+      : 'bg-pass'
+    : isDegraded
+    ? 'bg-warn'
+    : 'bg-fail';
+  const badgeText = isOk
+    ? mode === 'mock'
+      ? 'MOCK'
+      : 'LIVE'
+    : status === 'degraded'
+    ? 'DEGRADED'
+    : status === 'not_configured'
+    ? 'UNSET'
+    : 'OFF';
   return (
     <div
       className="flex items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs"
@@ -46,7 +62,7 @@ function StatusDot({ status, mode, label }: { status?: string; mode?: string; la
       <span className={`h-2 w-2 rounded-full ${dotColor}`} />
       <span className="text-ink-muted">{label}</span>
       <span className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-        {!isOk ? 'OFF' : mode === 'mock' ? 'MOCK' : 'LIVE'}
+        {badgeText}
       </span>
     </div>
   );

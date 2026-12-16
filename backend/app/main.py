@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import desc
+from sqlalchemy import desc, text
 from sqlalchemy.orm import Session
 
 from backend.app.adapters.service_adapters import (
@@ -376,21 +376,157 @@ async def auth_me(request: Request, response: Response, db: Session = Depends(ge
     }
 
 
+def _probe_database_status(db: Session) -> dict[str, Any]:
+    """Execute a lightweight connectivity check and report the actual active DB engine without leaking secrets."""
+    bind = db.get_bind()
+    dialect = getattr(getattr(bind, "dialect", None), "name", "unknown") or "unknown"
+    url_obj = getattr(bind, "url", None)
+    is_postgres = dialect.startswith("postgres")
+    is_sqlite = dialect == "sqlite"
+    engine_name = "postgresql" if is_postgres else ("sqlite" if is_sqlite else dialect)
+
+    host = (getattr(url_obj, "host", None) or "").lower()
+    is_remote_pg = is_postgres and host not in {"", "localhost", "127.0.0.1", "postgres", "db"}
+    if is_remote_pg:
+        label = "PostgreSQL (Neon / Managed)" if "neon" in host else "PostgreSQL (Managed)"
+        location = "Managed PostgreSQL (TLS)"
+    elif is_postgres:
+        label = "PostgreSQL"
+        location = "PostgreSQL"
+    elif is_sqlite:
+        db_name = getattr(url_obj, "database", None) or "database/codedna.db"
+        if db_name == ":memory:":
+            location = ":memory:"
+        else:
+            # Show relative-friendly path without exposing unrelated host internals
+            location = "database/codedna.db" if db_name.endswith("codedna.db") else db_name.split("/")[-1]
+        label = "Local SQLite"
+    else:
+        label = engine_name
+        location = engine_name
+
+    try:
+        db.execute(text("SELECT 1"))
+        return {
+            "status": "ok",
+            "engine": engine_name,
+            "label": label,
+            "location": location,
+        }
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "engine": engine_name,
+            "label": label,
+            "location": location,
+            "error": f"Database connectivity check failed: {type(exc).__name__}",
+        }
+
+
+def _enrich_modal_validation_status(
+    db: Session,
+    val_health: dict[str, Any],
+    db_status: dict[str, Any],
+) -> dict[str, Any]:
+    """Combine Modal consumer configuration with live ledger/emergency-stop state from the active database."""
+    enriched = dict(val_health)
+    enriched["configured_url"] = (
+        f"modal://{settings.azure_modal_consumer_job_name or 'on-demand-consumer'}"
+    )
+    if db_status.get("status") != "ok":
+        enriched["status"] = "unavailable"
+        enriched["sandbox_ready"] = False
+        enriched["error"] = "Cannot verify Modal execution readiness because the database is unavailable."
+        return enriched
+
+    if settings.qstash_enabled and not (settings.qstash_token and settings.qstash_dispatch_url):
+        enriched["status"] = "not_configured"
+        enriched["sandbox_ready"] = False
+        enriched["error"] = "QStash dispatch is enabled, but QStash credentials or dispatch URL are incomplete."
+        return enriched
+
+    details = dict(enriched.get("details") or {})
+    emergency_stop = False
+    monthly_invocations = 0
+    unresolved_cleanup_failures = 0
+
+    try:
+        from database.models import ExecutionSpendLedger, SandboxCleanupFailure, WorkerRuntimeLedger
+
+        wl = db.get(WorkerRuntimeLedger, "default")
+        if wl is not None:
+            emergency_stop = bool(wl.emergency_stop)
+        ex = db.get(ExecutionSpendLedger, "modal")
+        if ex is not None:
+            monthly_invocations = int(ex.monthly_invocations or 0)
+        unresolved_cleanup_failures = (
+            db.query(SandboxCleanupFailure)
+            .filter(SandboxCleanupFailure.resolved.is_(False))
+            .count()
+        )
+    except Exception:
+        # Optional PAYG tables may not exist in minimal unit-test schemas; keep base config health
+        pass
+
+    details.update(
+        {
+            "emergency_stop": emergency_stop,
+            "monthly_invocations": monthly_invocations,
+            "unresolved_cleanup_failures": unresolved_cleanup_failures,
+        }
+    )
+    enriched["details"] = details
+    enriched["emergency_stop"] = emergency_stop
+
+    if enriched.get("status") == "ok":
+        if emergency_stop:
+            enriched["status"] = "degraded"
+            enriched["sandbox_ready"] = False
+            enriched["error"] = "Worker emergency stop is active; new validation jobs are paused."
+        elif unresolved_cleanup_failures > 0:
+            enriched["status"] = "degraded"
+            enriched["sandbox_ready"] = True
+            enriched["error"] = f"{unresolved_cleanup_failures} unresolved Modal sandbox cleanup failure(s) recorded."
+
+    return enriched
+
+
 @app.get("/api/v1/services/status")
-async def services_status():
+async def services_status(db: Session = Depends(get_db)):
     ai_adapter, validation_adapter = _get_adapters()
+    db_status = _probe_database_status(db)
     ai_health = await ai_adapter.health()
     val_health = await validation_adapter.health()
+
+    if not settings.use_mock_validation and settings.execution_provider == "modal":
+        val_payload = _enrich_modal_validation_status(db, val_health, db_status)
+    else:
+        val_payload = {**val_health, "configured_url": settings.validation_engine_url}
+
+    env_name = settings.sentry_environment.strip().lower() if settings.sentry_environment else ""
+    if env_name not in {"local", "development", "staging", "production"}:
+        env_name = "production" if settings.cookie_secure else "local"
+
     return {
-        "backend": {"status": "ok", "mode": "live"},
+        "backend": {
+            "status": "ok",
+            "mode": "live",
+            "environment": env_name,
+            "execution_provider": settings.execution_provider,
+            "payg_mode": settings.payg_mode,
+            "qstash_enabled": settings.qstash_enabled,
+        },
         "ai_service": {**ai_health, "configured_url": settings.ai_service_url},
-        "validation_engine": {**val_health, "configured_url": settings.validation_engine_url},
-        "database": {"status": "ok", "engine": "sqlite"},
+        "validation_engine": val_payload,
+        "database": db_status,
         "config": {
             "use_mock_ai": settings.use_mock_ai,
             "use_mock_validation": settings.use_mock_validation,
             "service_timeout_seconds": settings.service_timeout_seconds,
             "max_source_bytes": settings.max_source_bytes,
+            "execution_provider": settings.execution_provider,
+            "payg_mode": settings.payg_mode,
+            "qstash_enabled": settings.qstash_enabled,
         },
     }
 
