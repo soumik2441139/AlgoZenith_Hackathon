@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -72,10 +72,13 @@ class GeneratedTests(Model):
 class WorkRequest(GenerateRequest):
     reference: Submission
     limits: Limits = Field(default_factory=Limits)
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    historical_mistake_categories: list[str] = Field(default_factory=list)
 
 
 class ValidationRequest(WorkRequest):
     candidate: Submission
+    async_minimization: bool = False
 
     @model_validator(mode="after")
     def distinct_submissions(self):
@@ -155,6 +158,10 @@ class ValidationReport(Model):
     reference_compile: ExecutionResult | None = None
     candidate_compile: ExecutionResult | None = None
     counterexample: Counterexample | None = None
+    minimization_status: Literal["pending", "running", "completed", "failed", "timed_out", "skipped"] | None = None
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    generation_metadata: dict[str, Any] | None = None
+    metrics: dict[str, Any] | None = None
     warnings: list[StructuredError] = Field(default_factory=list)
     error: StructuredError | None = None
 
@@ -185,5 +192,8 @@ class MutationReport(Model):
     inconclusive: int
     detection_rate: float | None
     test_effectiveness: float | None
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    generation_metadata: dict[str, Any] | None = None
+    metrics: dict[str, Any] | None = None
     warnings: list[StructuredError] = Field(default_factory=list)
     error: StructuredError | None = None
