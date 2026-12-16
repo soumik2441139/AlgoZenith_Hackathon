@@ -268,6 +268,9 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
         });
         return;
       }
+      if (route.request().method() === 'POST') {
+        expect(route.request().headers()['content-type']).toContain('application/json');
+      }
       await route.fulfill({
         status: 422,
         contentType: 'application/json',
