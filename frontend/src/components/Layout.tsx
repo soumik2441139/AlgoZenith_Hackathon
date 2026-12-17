@@ -39,7 +39,7 @@ export function Layout({ children }: { children: ReactNode }) {
     refetchInterval: 15000,
     retry: 1,
   });
-  const { data: authUser } = useQuery({
+  const { data: authUser, isFetched: authFetched } = useQuery({
     queryKey: ['auth-me'],
     queryFn: api.authMe,
     retry: false,
@@ -86,6 +86,24 @@ export function Layout({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Auth-aware Landing Page entry gate: open Sign In if unauthenticated, or go straight to Overview/target if already signed in
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('auth') !== 'signin' || !authFetched) return;
+    if (!authUser?.authenticated) {
+      setAuthError(null);
+      setAuthNotice(null);
+      setAuthMode('login');
+      setAuthModalOpen(true);
+    }
+    params.delete('auth');
+    const cleanSearch = params.toString();
+    navigate(
+      { pathname: location.pathname, search: cleanSearch ? `?${cleanSearch}` : '' },
+      { replace: true },
+    );
+  }, [location.pathname, location.search, authFetched, authUser?.authenticated, navigate]);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();

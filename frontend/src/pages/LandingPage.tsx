@@ -14,16 +14,18 @@ function StudioLink({
   children: React.ReactNode;
 }) {
   const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const path = to.startsWith('/') ? to : `/${to}`;
+  const sep = path.includes('?') ? '&' : '?';
+  const gatedTarget = `${path}${sep}auth=signin`;
   if (host === 'codedna.in' || host === 'www.codedna.in') {
-    const path = to.startsWith('/') ? to : `/${to}`;
     return (
-      <a href={`https://app.codedna.in${path}`} className={className}>
+      <a href={`https://app.codedna.in${gatedTarget}`} className={className}>
         {children}
       </a>
     );
   }
   return (
-    <Link to={to} className={className}>
+    <Link to={gatedTarget} className={className}>
       {children}
     </Link>
   );
