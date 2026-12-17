@@ -330,7 +330,7 @@ class MistakeUpdateRequest(BaseModel):
 class WorkflowStage(BaseModel):
     stage: str
     label: str
-    status: Literal["pending", "running", "completed", "skipped", "failed"]
+    status: Literal["pending", "running", "completed", "partially_completed", "skipped", "failed"]
     detail: str | None = None
 
 
