@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.worker_agent import poll_once
+from backend.app.security.monitoring import capture_execution_infra_error, init_sentry_if_configured
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s codedna.modal_consumer %(message)s")
 logger = logging.getLogger("codedna.modal_consumer")
@@ -137,6 +138,14 @@ def main(argv: list[str] | None = None) -> int:
     worker_token = os.getenv("WORKER_SHARED_SECRET", "").strip()
     worker_id = os.getenv("CODEDNA_WORKER_ID", f"modal-consumer-{socket.gethostname()}")
 
+    init_sentry_if_configured(
+        dsn=os.getenv("SENTRY_DSN", ""),
+        environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        release=os.getenv("SENTRY_RELEASE", "") or None,
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05")),
+        service_name="codedna-modal-consumer",
+    )
+
     if not backend_url or not worker_token:
         logger.error("CODEDNA_BACKEND_URL and WORKER_SHARED_SECRET are required.")
         return 2
@@ -145,11 +154,21 @@ def main(argv: list[str] | None = None) -> int:
         return drain_modal_queue(backend_url=backend_url, engine_url=url,
             worker_token=worker_token, worker_id=worker_id, max_jobs=args.max_jobs)
 
-    if args.local_engine:
-        with local_modal_engine() as local_url:
-            summary = drain(local_url)
-    else:
-        summary = drain(engine_url)
+    try:
+        if args.local_engine:
+            with local_modal_engine() as local_url:
+                summary = drain(local_url)
+        else:
+            summary = drain(engine_url)
+    except Exception as exc:
+        capture_execution_infra_error(
+            exc,
+            provider="modal",
+            operation="modal_consumer_drain",
+            release=os.getenv("SENTRY_RELEASE", "") or None,
+            environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        )
+        raise
     if not summary["ready"]:
         return 1
     logger.info("Modal consumer drained %d job(s) and is exiting cleanly.", summary["processed"])

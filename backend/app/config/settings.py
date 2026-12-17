@@ -76,6 +76,17 @@ class Settings:
     # Optional Sentry monitoring (strictly disabled when SENTRY_DSN is empty)
     sentry_dsn: str = field(default_factory=lambda: os.getenv("SENTRY_DSN", ""))
     sentry_environment: str = field(default_factory=lambda: os.getenv("SENTRY_ENVIRONMENT", "development"))
+    sentry_release: str = field(default_factory=lambda: os.getenv("SENTRY_RELEASE", ""))
+    sentry_traces_sample_rate: float = field(default_factory=lambda: float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05")))
+    # Optional Resend transactional email & account email verification (server-side only)
+    resend_api_key: str = field(default_factory=lambda: os.getenv("RESEND_API_KEY", ""))
+    resend_from_email: str = field(default_factory=lambda: os.getenv("RESEND_FROM_EMAIL", ""))
+    resend_webhook_secret: str = field(default_factory=lambda: os.getenv("RESEND_WEBHOOK_SECRET", ""))
+    app_public_url: str = field(default_factory=lambda: os.getenv("APP_PUBLIC_URL", ""))
+    email_verification_required: bool = field(default_factory=lambda: _parse_bool(os.getenv("EMAIL_VERIFICATION_REQUIRED"), False))
+    email_verification_token_ttl_seconds: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_VERIFICATION_TOKEN_TTL_SECONDS", "3600"))
+    )
 
 
 settings = Settings()

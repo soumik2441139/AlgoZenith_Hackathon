@@ -37,6 +37,9 @@ def create_app(
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
+    from app.security.monitoring import init_ai_sentry_if_configured
+    init_ai_sentry_if_configured()
+
     app = FastAPI(
         title="CodeDNA AI Intelligence Service",
         description=(

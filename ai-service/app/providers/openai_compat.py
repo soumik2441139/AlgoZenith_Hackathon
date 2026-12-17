@@ -234,11 +234,15 @@ class OpenAICompatProvider(BaseAIProvider):
         return await self._generate_json(messages, task_name, max_output_tokens)
 
     async def generate_json_budgeted(
-        self, messages: list[dict[str, str]], task_name: str,
-        budget_guard: AIBudgetGuard, user_scope: str,
+        self,
+        messages: list[dict[str, str]],
+        task_name: str,
+        budget_guard: AIBudgetGuard,
+        user_scope: str,
+        max_output_tokens: int | None = None,
     ) -> ProviderResult:
         """Pipeline entry point: account each transport attempt before sending it."""
-        return await self._generate_json(messages, task_name, None, budget_guard, user_scope)
+        return await self._generate_json(messages, task_name, max_output_tokens, budget_guard, user_scope)
 
     async def _generate_json(
         self, messages: list[dict[str, str]], task_name: str,
