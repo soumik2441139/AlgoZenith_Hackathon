@@ -97,6 +97,7 @@ resource ai 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'AI_BUDGET_DATABASE_URL', secretRef: 'database-url' }
           empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
           { name: 'SENTRY_ENVIRONMENT', value: sentryEnvironment }
+          { name: 'CODEDNA_ENVIRONMENT', value: 'staging' }
           { name: 'SENTRY_RELEASE', value: sentryRelease }
           { name: 'SENTRY_TRACES_SAMPLE_RATE', value: sentryTracesSampleRate }
         ]

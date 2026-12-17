@@ -275,7 +275,7 @@ jobs:
         run: |
           set -euo pipefail
           docker compose -f docker-compose.prod.yml config > /dev/null
-          AI_ENABLED=false COOKIE_SECURE=false ALLOW_ANONYMOUS_DEMO=true CORS_ORIGINS=http://127.0.0.1:8080 \
+          AI_ENABLED=false CODEDNA_ENVIRONMENT=development COOKIE_SECURE=false ALLOW_ANONYMOUS_DEMO=true CORS_ORIGINS=http://127.0.0.1:8080 \
             docker compose -f docker-compose.prod.yml up -d --no-build --pull never
           trap "docker compose -f docker-compose.prod.yml down -v" EXIT
 
