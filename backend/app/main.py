@@ -29,6 +29,7 @@ from backend.app.auth.security import (
     ensure_profile,
     hash_password,
     rate_limiter,
+    require_verified_user,
     reserve_persistent_quota,
     resolve_actor,
     resolve_client_ip,
@@ -78,6 +79,12 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 async def lifespan(_app: FastAPI):
     from backend.app.security.monitoring import init_sentry_if_configured
 
+    deployment_mode = (os.getenv("CODEDNA_ENVIRONMENT") or settings.sentry_environment).strip().lower()
+    public_app = settings.app_public_url.strip().lower().startswith("https://app.codedna.in")
+    if deployment_mode in {"staging", "production"} or public_app:
+        if not settings.cookie_secure or not settings.email_verification_required or settings.allow_anonymous_demo:
+            raise RuntimeError("Secure deployment requires secure cookies, email verification, and no anonymous demo.")
+
     init_sentry_if_configured(
         dsn=settings.sentry_dsn,
         environment=settings.sentry_environment,
@@ -90,6 +97,9 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
+    docs_url=None if settings.cookie_secure else "/docs",
+    redoc_url=None if settings.cookie_secure else "/redoc",
+    openapi_url=None if settings.cookie_secure else "/openapi.json",
     title="CodeDNA Application Backend",
     version=SCHEMA_VERSION,
     description=(
@@ -106,6 +116,18 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _no_store_api_responses(request: Request, call_next):
+    """Prevent shared/proxy/browser caching of authenticated API responses and strip spoofable identity headers."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/") and request.url.path != "/api/v1/health":
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers.setdefault("Vary", "Cookie")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return response
 
 
 def _get_adapters() -> tuple[AIServiceAdapter, ValidationEngineAdapter]:
@@ -254,8 +276,6 @@ async def health():
         "status": "ok",
         "service": "codedna-backend",
         "schema_version": SCHEMA_VERSION,
-        "use_mock_ai": settings.use_mock_ai,
-        "use_mock_validation": settings.use_mock_validation,
     }
 
 
@@ -1267,7 +1287,7 @@ def _enrich_modal_validation_status(
     return enriched
 
 
-@app.get("/api/v1/services/status")
+@app.get("/api/v1/services/status", dependencies=[Depends(require_verified_user)])
 async def services_status(request: Request, db: Session = Depends(get_db)):
     import hmac
 
@@ -1332,8 +1352,8 @@ async def services_status(request: Request, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/v1/capabilities")
-async def capabilities():
+@app.get("/api/v1/capabilities", dependencies=[Depends(require_verified_user)])
+async def capabilities(_actor=Depends(require_verified_user)):
     return {
         "schema_version": SCHEMA_VERSION,
         "supported_languages": ["cpp17"],
@@ -1347,21 +1367,21 @@ async def capabilities():
     }
 
 
-@app.get("/api/v1/problems")
-async def list_problems(db: Session = Depends(get_db)):
+@app.get("/api/v1/problems", dependencies=[Depends(require_verified_user)])
+async def list_problems(_actor=Depends(require_verified_user), db: Session = Depends(get_db)):
     rows = db.query(Problem).order_by(Problem.is_curated.desc(), Problem.title.asc()).all()
     return [_serialize_problem(p) for p in rows]
 
 
-@app.get("/api/v1/problems/{problem_id}")
-async def get_problem(problem_id: str, db: Session = Depends(get_db)):
+@app.get("/api/v1/problems/{problem_id}", dependencies=[Depends(require_verified_user)])
+async def get_problem(problem_id: str, _actor=Depends(require_verified_user), db: Session = Depends(get_db)):
     problem = db.get(Problem, problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail={"code": "PROBLEM_NOT_FOUND", "message": f"Problem '{problem_id}' not found."})
     return _serialize_problem(problem)
 
 
-@app.post("/api/v1/problems", status_code=201)
+@app.post("/api/v1/problems", status_code=201, dependencies=[Depends(require_verified_user)])
 async def create_problem(
     req: ProblemCreateRequest,
     request: Request,
@@ -1417,7 +1437,7 @@ async def create_problem(
     return _serialize_problem(problem)
 
 
-@app.post("/api/v1/validation/sessions", status_code=201)
+@app.post("/api/v1/validation/sessions", status_code=201, dependencies=[Depends(require_verified_user)])
 async def create_validation_session(
     req: ValidationSessionRequest,
     request: Request,
@@ -1462,7 +1482,7 @@ async def create_validation_session(
     return _serialize_session(db, session, include_details=True)
 
 
-@app.get("/api/v1/validation/sessions/{session_id}")
+@app.get("/api/v1/validation/sessions/{session_id}", dependencies=[Depends(require_verified_user)])
 async def get_validation_session(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
@@ -1471,7 +1491,7 @@ async def get_validation_session(session_id: str, request: Request, response: Re
     return _serialize_session(db, session, include_details=True)
 
 
-@app.get("/api/v1/validation/sessions/{session_id}/results")
+@app.get("/api/v1/validation/sessions/{session_id}/results", dependencies=[Depends(require_verified_user)])
 async def get_validation_results(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
@@ -1487,7 +1507,7 @@ async def get_validation_results(session_id: str, request: Request, response: Re
     }
 
 
-@app.get("/api/v1/validation/sessions/{session_id}/hints")
+@app.get("/api/v1/validation/sessions/{session_id}/hints", dependencies=[Depends(require_verified_user)])
 async def get_validation_hints(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
@@ -1501,7 +1521,7 @@ async def get_validation_hints(session_id: str, request: Request, response: Resp
     }
 
 
-@app.post("/api/v1/validation/sessions/{session_id}/revalidate", status_code=201)
+@app.post("/api/v1/validation/sessions/{session_id}/revalidate", status_code=201, dependencies=[Depends(require_verified_user)])
 async def revalidate_session(
     session_id: str,
     req: RevalidateRequest,
@@ -1549,7 +1569,7 @@ async def revalidate_session(
     }
 
 
-@app.post("/api/v1/test-suites/evaluate", status_code=201)
+@app.post("/api/v1/test-suites/evaluate", status_code=201, dependencies=[Depends(require_verified_user)])
 async def evaluate_test_suite(
     req: TestSuiteEvaluateRequest,
     request: Request,
@@ -1592,7 +1612,7 @@ async def evaluate_test_suite(
     return _serialize_session(db, session, include_details=True)
 
 
-@app.get("/api/v1/test-suites/{session_id}")
+@app.get("/api/v1/test-suites/{session_id}", dependencies=[Depends(require_verified_user)])
 async def get_test_suite(session_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     session = db.get(ValidationSession, session_id)
@@ -1601,7 +1621,7 @@ async def get_test_suite(session_id: str, request: Request, response: Response, 
     return _serialize_session(db, session, include_details=True)
 
 
-@app.get("/api/v1/test-suites/{session_id}/export")
+@app.get("/api/v1/test-suites/{session_id}/export", dependencies=[Depends(require_verified_user)])
 async def export_test_suite(
     session_id: str,
     request: Request,
@@ -1666,7 +1686,7 @@ async def export_test_suite(
     )
 
 
-@app.get("/api/v1/mistakes")
+@app.get("/api/v1/mistakes", dependencies=[Depends(require_verified_user)])
 async def list_mistakes(
     request: Request,
     response: Response,
@@ -1687,7 +1707,7 @@ async def list_mistakes(
     return [_serialize_mistake(m) for m in rows]
 
 
-@app.get("/api/v1/mistakes/summary")
+@app.get("/api/v1/mistakes/summary", dependencies=[Depends(require_verified_user)])
 async def mistakes_summary(request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     rows = db.query(MistakeEntity).filter(MistakeEntity.profile_id == actor.profile_id).all()
@@ -1708,7 +1728,7 @@ async def mistakes_summary(request: Request, response: Response, db: Session = D
     }
 
 
-@app.get("/api/v1/mistakes/{mistake_id}")
+@app.get("/api/v1/mistakes/{mistake_id}", dependencies=[Depends(require_verified_user)])
 async def get_mistake(mistake_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     row = db.get(MistakeEntity, mistake_id)
@@ -1717,7 +1737,7 @@ async def get_mistake(mistake_id: str, request: Request, response: Response, db:
     return _serialize_mistake(row)
 
 
-@app.patch("/api/v1/mistakes/{mistake_id}")
+@app.patch("/api/v1/mistakes/{mistake_id}", dependencies=[Depends(require_verified_user)])
 async def update_mistake(
     mistake_id: str,
     req: MistakeUpdateRequest,
@@ -1741,7 +1761,7 @@ async def update_mistake(
     return _serialize_mistake(row)
 
 
-@app.get("/api/v1/history")
+@app.get("/api/v1/history", dependencies=[Depends(require_verified_user)])
 async def list_history(
     request: Request,
     response: Response,
@@ -1761,7 +1781,7 @@ async def list_history(
     return [_serialize_session(db, s, include_details=False) for s in rows]
 
 
-@app.get("/api/v1/dashboard/summary")
+@app.get("/api/v1/dashboard/summary", dependencies=[Depends(require_verified_user)])
 async def dashboard_summary(request: Request, response: Response, db: Session = Depends(get_db)):
     actor = resolve_actor(request, response, db, create_anon_if_missing=False)
     sessions = (
@@ -1974,7 +1994,7 @@ def _serialize_job_with_session(db: Session, job: AsyncValidationJob) -> dict:
     return data
 
 
-@app.post("/api/v1/jobs/validation", status_code=202)
+@app.post("/api/v1/jobs/validation", status_code=202, dependencies=[Depends(require_verified_user)])
 async def submit_async_validation_job(
     req: ValidationSessionRequest,
     request: Request,
@@ -2062,7 +2082,7 @@ async def submit_async_validation_job(
     return _serialize_job_with_session(db, job)
 
 
-@app.post("/api/v1/jobs/test-suites", status_code=202)
+@app.post("/api/v1/jobs/test-suites", status_code=202, dependencies=[Depends(require_verified_user)])
 async def submit_async_test_suite_job(
     req: TestSuiteEvaluateRequest,
     request: Request,
@@ -2141,7 +2161,7 @@ async def submit_async_test_suite_job(
     return _serialize_job_with_session(db, job)
 
 
-@app.get("/api/v1/jobs/{job_id}")
+@app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(require_verified_user)])
 async def get_async_job_status(
     job_id: str,
     request: Request,
@@ -2157,7 +2177,7 @@ async def get_async_job_status(
     return _serialize_job_with_session(db, job)
 
 
-@app.post("/api/v1/jobs/{job_id}/cancel")
+@app.post("/api/v1/jobs/{job_id}/cancel", dependencies=[Depends(require_verified_user)])
 async def cancel_async_job(
     job_id: str,
     request: Request,
@@ -2537,8 +2557,8 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/v1/providers")
-async def list_execution_providers():
+@app.get("/api/v1/providers", dependencies=[Depends(require_verified_user)])
+async def list_execution_providers(_actor=Depends(require_verified_user)):
     """Return sanitized execution provider catalog, active provider, and V2 feature flags."""
     from backend.app.config.feature_flags import get_feature_flags
 
@@ -2605,8 +2625,8 @@ async def list_execution_providers():
     }
 
 
-@app.get("/api/v1/integrations/status")
-async def get_integrations_status():
+@app.get("/api/v1/integrations/status", dependencies=[Depends(require_verified_user)])
+async def get_integrations_status(_actor=Depends(require_verified_user)):
     """Return honest, secret-free readiness status for all registered external integrations."""
     from backend.app.integrations import (
         build_default_integration_registry,
@@ -2621,8 +2641,8 @@ async def get_integrations_status():
     }
 
 
-@app.get("/api/v1/integrations/platforms")
-async def list_competitive_programming_platforms():
+@app.get("/api/v1/integrations/platforms", dependencies=[Depends(require_verified_user)])
+async def list_competitive_programming_platforms(_actor=Depends(require_verified_user)):
     """Return supported competitive programming platforms and their honest capabilities."""
     from backend.app.integrations import build_default_platform_registry
 
@@ -2633,7 +2653,7 @@ async def list_competitive_programming_platforms():
     }
 
 
-@app.post("/api/v1/integrations/problems/import")
+@app.post("/api/v1/integrations/problems/import", dependencies=[Depends(require_verified_user)])
 async def import_external_problem(
     request: Request,
     response: Response,
@@ -2688,7 +2708,7 @@ async def import_external_problem(
     }
 
 
-@app.get("/api/v1/integrations/problems/imports")
+@app.get("/api/v1/integrations/problems/imports", dependencies=[Depends(require_verified_user)])
 async def get_imported_problems(
     request: Request,
     response: Response,
@@ -2703,7 +2723,7 @@ async def get_imported_problems(
     }
 
 
-@app.get("/api/v1/integrations/github/status")
+@app.get("/api/v1/integrations/github/status", dependencies=[Depends(require_verified_user)])
 async def get_github_connection_status(
     request: Request,
     response: Response,
@@ -2737,7 +2757,7 @@ async def get_github_connection_status(
     }
 
 
-@app.post("/api/v1/integrations/github/disconnect")
+@app.post("/api/v1/integrations/github/disconnect", dependencies=[Depends(require_verified_user)])
 async def disconnect_github_integration(
     request: Request,
     response: Response,
@@ -2765,7 +2785,7 @@ async def disconnect_github_integration(
     return {"provider": "github", "status": "disconnected"}
 
 
-@app.post("/api/v1/integrations/competitive-companion/import")
+@app.post("/api/v1/integrations/competitive-companion/import", dependencies=[Depends(require_verified_user)])
 async def import_competitive_companion_problem(
     request: Request,
     response: Response,

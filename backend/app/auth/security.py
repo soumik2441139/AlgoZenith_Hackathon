@@ -13,11 +13,12 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import bcrypt
-from fastapi import HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.config.settings import settings
+from database.db import get_db
 from database.models import Profile, UsageQuotaRecord, UserAccount, UserSession
 
 AUTH_COOKIE_NAME = "codedna_session"
@@ -149,6 +150,11 @@ def _lookup_valid_session(db: Session, raw_token: str | None, *, expect_anonymou
     return rec
 
 
+def anonymous_demo_permitted() -> bool:
+    """Anonymous demo access is only possible when explicitly enabled AND not in a secure (production) deployment."""
+    return bool(settings.allow_anonymous_demo) and not bool(settings.cookie_secure)
+
+
 def resolve_actor(
     request: Request,
     response: Response,
@@ -200,10 +206,11 @@ def resolve_actor(
             session_id=rec.session_id,
         )
 
-    if not settings.allow_anonymous_demo:
+    if not anonymous_demo_permitted():
         raise HTTPException(
             status_code=401,
             detail={"code": "AUTH_REQUIRED", "message": "Sign in to access CodeDNA."},
+            headers={"Cache-Control": "no-store"},
         )
 
     anon_token = request.cookies.get(ANON_COOKIE_NAME)
@@ -260,6 +267,11 @@ def verify_csrf_origin(request: Request) -> None:
     referer = request.headers.get("referer")
     candidate = origin or referer
     if not candidate:
+        if settings.cookie_secure and request.cookies.get(AUTH_COOKIE_NAME):
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "CSRF_ORIGIN_REQUIRED", "message": "Request origin is required."},
+            )
         return
     parsed = urlparse(candidate)
     if not parsed.scheme or not parsed.netloc:
@@ -391,3 +403,27 @@ def reserve_persistent_quota(
 
 
 rate_limiter = SlidingWindowRateLimiter()
+
+
+def require_verified_user(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> ActorIdentity:
+    """Default-deny FastAPI dependency for every protected product endpoint.
+
+    Validates the server-side session (cookie -> hashed token -> unexpired, unrevoked session ->
+    active account -> verified email) and returns the authoritative identity derived ONLY from the
+    server session (never from request bodies/headers). Anonymous demo actors are accepted ONLY when
+    ALLOW_ANONYMOUS_DEMO=true AND COOKIE_SECURE=false (isolated local dev/CI); in any secure/production
+    deployment protected resources, jobs, AI and execution are unreachable anonymously. Fails closed.
+    """
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    anonymous_ok = anonymous_demo_permitted() and actor.is_anonymous
+    if not (actor.is_authenticated and actor.user_id) and not anonymous_ok:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_REQUIRED", "message": "Sign in to access CodeDNA."},
+            headers={"Cache-Control": "no-store"},
+        )
+    return actor

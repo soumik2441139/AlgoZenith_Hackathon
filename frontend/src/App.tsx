@@ -10,6 +10,7 @@ import { MistakeMemoryPage } from './pages/MistakeMemoryPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VerifyOtpPage } from './pages/VerifyOtpPage';
+import { PublicStatusPage } from './pages/PublicStatusPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,7 +27,7 @@ function RootRoute() {
     return <LandingPage />;
   }
   if (host === 'status.codedna.in') {
-    return <SettingsPage />;
+    return <PublicStatusPage />;
   }
   return <OverviewPage />;
 }
@@ -46,6 +47,9 @@ export function App() {
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/verify-email" element={<VerifyOtpPage />} />
+            <Route path="/login" element={null} />
+            <Route path="/register" element={null} />
+            <Route path="/forgot-password" element={null} />
           </Routes>
         </Layout>
       </BrowserRouter>

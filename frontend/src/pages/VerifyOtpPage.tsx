@@ -6,6 +6,7 @@ import { api, formatErrorForDisplay } from '../services/api';
 import { OtpCodeInput } from '../components/auth/OtpCodeInput';
 import { AuthSecurityBackdrop } from '../components/auth/AuthSecurityBackdrop';
 import { queueProfileOverviewTransition } from '../components/preloaders/ProfileToOverviewTransition';
+import { safeNextPath } from '../auth/safeNext';
 
 export interface OtpChallengeState {
   challengeId: string;
@@ -402,6 +403,7 @@ export function VerifyOtpPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
+  const [verifiedSession, setVerifiedSession] = useState(false);
   const [linkVerifying, setLinkVerifying] = useState(false);
   const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
 
@@ -430,6 +432,7 @@ export function VerifyOtpPage() {
       setError(null);
       setNotice(null);
       setVerified(false);
+      setVerifiedSession(false);
     }
   }, [routeState]);
 
@@ -462,9 +465,11 @@ export function VerifyOtpPage() {
 
   useEffect(() => {
     if (!verified) return;
-    const redirectTimer = window.setTimeout(() => navigate('/', { replace: true }), 1400);
+    const next = safeNextPath(new URLSearchParams(location.search).get('next'));
+    const target = verifiedSession ? next : `/login?next=${encodeURIComponent(next)}`;
+    const redirectTimer = window.setTimeout(() => navigate(target, { replace: true }), 1400);
     return () => window.clearTimeout(redirectTimer);
-  }, [verified, navigate]);
+  }, [verified, verifiedSession, location.search, navigate]);
 
   const expiresInSec = challenge ? Math.max(0, Math.ceil((challenge.expiresAtMs - nowMs) / 1000)) : 0;
   const resendInSec = challenge ? Math.max(0, Math.ceil((challenge.resendAvailableAtMs - nowMs) / 1000)) : 0;
@@ -488,6 +493,7 @@ export function VerifyOtpPage() {
       await api.authVerifyOtp({ challenge_id: challenge.challengeId, otp });
       clearOtpChallengeMeta();
       queueProfileOverviewTransition(challenge.emailMasked);
+      setVerifiedSession(true);
       setVerified(true);
       await queryClient.invalidateQueries();
     } catch (err) {
