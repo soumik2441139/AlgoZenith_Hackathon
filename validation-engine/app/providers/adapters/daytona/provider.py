@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import time
 import uuid
 from pathlib import Path
@@ -436,12 +437,19 @@ class DaytonaExecutionProvider:
             session.state = SandboxLifecycleState.RUNNING
             self._active_sandboxes[session.sandbox_id] = sb
 
-            # 1. Upload C++17 source and compile once into read-only binary
+            # 1. Upload C++17 source and compile once into root-owned read-only binary directory
+            # Untrusted testcases execute as unprivileged `nobody` (65534:65534) so candidate code
+            # cannot chmod/overwrite the compiled binary or tamper with other testcases.
             self._upload_bytes(sb, "/tmp/main.cpp", source.encode("utf-8"))
             t_comp = time.monotonic()
             comp_exit, raw_comp_out, raw_comp_err = self._exec_cmd(
                 sb,
-                "g++ -std=c++17 -O2 -pipe -Wall -Wextra -o /tmp/submission /tmp/main.cpp 2>&1 && chmod 555 /tmp/submission && rm -f /tmp/main.cpp",
+                (
+                    "mkdir -p /opt/codedna_bin && chmod 755 /opt/codedna_bin && "
+                    "g++ -std=c++17 -O2 -pipe -Wall -Wextra -o /opt/codedna_bin/submission /tmp/main.cpp 2>&1 && "
+                    "chown root:root /opt/codedna_bin/submission && chmod 555 /opt/codedna_bin/submission && "
+                    "chmod 555 /opt/codedna_bin && rm -f /tmp/main.cpp"
+                ),
                 timeout=compile_timeout,
             )
             comp_ms = round((time.monotonic() - t_comp) * 1000)
@@ -513,9 +521,34 @@ class DaytonaExecutionProvider:
                 self._upload_bytes(sb, in_path, case.stdin.encode("utf-8"))
                 t_case = time.monotonic()
                 timeout_s = max(1, int(round(run_timeout)))
-                cmd = f"ulimit -f 4096; timeout -k 1 {timeout_s}s /tmp/submission < {in_path}; rc=$?; rm -f {in_path}; exit $rc"
+                cpu_s = max(2, timeout_s + 1)
+                cap_bytes = DAYTONA_OUTPUT_LIMIT_BYTES + 1
+                # Security guarantees enforced per testcase:
+                # 1. Unprivileged UID/GID 65534 (nobody) with --no-new-privs (cannot modify root-owned binary).
+                # 2. Fresh isolated per-case working directory (chmod 700, deleted after every case).
+                # 3. Process/memory/CPU/file-size limits (ulimit -u/-v/-t/-f) + setsid/timeout -s KILL.
+                # 4. In-flight stdout/stderr cap (head -c 16385) enforced DURING execution.
+                # 5. Unconditional descendant cleanup (pkill -9 -u 65534) after every case.
+                cmd = (
+                    f"d=$(mktemp -d /tmp/cdna_XXXXXX); "
+                    f"chown 65534:65534 \"$d\" && chmod 700 \"$d\" && chmod 444 {in_path}; "
+                    f"outf=\"$d/.out\"; errf=\"$d/.err\"; "
+                    f"env -i PATH=/usr/bin:/bin HOME=\"$d\" "
+                    f"timeout -s KILL -k 1 {timeout_s}s "
+                    f"setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs "
+                    f"sh -c 'cd \"$1\" && ulimit -u 64 -f 4096 -t {cpu_s} -v 524288 2>/dev/null || true; "
+                    f"exec /opt/codedna_bin/submission' _ \"$d\" < {in_path} "
+                    f"> >(head -c {cap_bytes} > \"$outf\") 2> >(head -c {cap_bytes} > \"$errf\"); "
+                    f"rc=$?; wait 2>/dev/null || true; "
+                    f"pkill -9 -u 65534 2>/dev/null || true; "
+                    f"cat \"$outf\" 2>/dev/null || true; "
+                    f"cat \"$errf\" >&2 2>/dev/null || true; "
+                    f"rm -rf \"$d\" {in_path}; exit $rc"
+                )
+                # Note: execute via bash -c with shlex.quote so process substitution >(...) is preserved literally.
+                wrapped_cmd = f"bash -c {shlex.quote(cmd)}"
                 try:
-                    exit_code, raw_out, raw_err = self._exec_cmd(sb, cmd, timeout=run_timeout + 3.0)
+                    exit_code, raw_out, raw_err = self._exec_cmd(sb, wrapped_cmd, timeout=run_timeout + 3.0)
                     case_ms = round((time.monotonic() - t_case) * 1000)
                     run_total_ms += case_ms
                     out_txt, out_trunc = _truncate_output(raw_out)
@@ -608,6 +641,15 @@ class DaytonaExecutionProvider:
                     client.close()
                 except Exception:
                     pass
+            # Settle exact wall-clock cost INCLUDING sandbox cleanup duration (idempotent per exec_id)
+            total_elapsed = max(0.01, time.monotonic() - total_start)
+            settled_usd = max(0.000001, round(total_elapsed * DAYTONA_ESTIMATED_USD_PER_SEC, 6))
+            if hasattr(self._spend_guard, "settle"):
+                self._spend_guard.settle(
+                    reserved_usd=reserved_usd,
+                    actual_usd=settled_usd,
+                    execution_id=exec_id,
+                )
 
     def compile_single(self, *, config: SandboxConfig, source: str, timeout: float) -> NormalizedCompileResult:
         self._require_ready("compile_single")

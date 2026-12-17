@@ -156,6 +156,8 @@ def build_sandbox_runner(provider: str | None = None) -> SandboxRunner:
 class DockerRunner:
     """Use a trusted local image, Linux resource enforcement and no host fallback."""
 
+    provider_name = "docker"
+
     def __init__(self) -> None:
         self.docker = shutil.which('docker')
         self.image = os.environ.get('CODEDNA_SANDBOX_IMAGE', 'codedna-sandbox:local')

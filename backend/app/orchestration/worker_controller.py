@@ -27,6 +27,7 @@ from typing import Protocol
 import httpx
 from sqlalchemy.orm import Session
 
+from backend.app.config.provider_capabilities import is_remote_execution_provider
 from backend.app.config.settings import Settings, settings as default_settings
 from database.models import AsyncValidationJob, WorkerRuntimeLedger
 
@@ -365,8 +366,13 @@ class WorkerLifecycleController:
         self._lock = threading.RLock()
 
     @property
+    def _is_remote_provider(self) -> bool:
+        return is_remote_execution_provider(getattr(self.cfg, "execution_provider", "docker"))
+
+    @property
     def _modal_provider(self) -> bool:
-        return getattr(self.cfg, "execution_provider", "docker") in {"modal", "daytona"}
+        """Backward-compatible alias for `_is_remote_provider` (capability-driven)."""
+        return self._is_remote_provider
 
     def _lock_ledger_row(self, db: Session, now: datetime) -> WorkerRuntimeLedger:
         """Fetch (or create) the pool ledger row with DB-level row lock when supported."""
@@ -772,7 +778,7 @@ class WorkerLifecycleController:
                 .filter(AsyncValidationJob.status.in_(ACTIVE_JOB_STATES))
                 .count()
             )
-            if getattr(self.cfg, "execution_provider", "docker") in {"modal", "daytona"}:
+            if self._is_remote_provider:
                 provider = getattr(self.cfg, "execution_provider", "modal")
                 ledger = self._lock_ledger_row(db, cur)
                 db.commit()  # Persist idempotent repair of older cloud provider VM cursors.

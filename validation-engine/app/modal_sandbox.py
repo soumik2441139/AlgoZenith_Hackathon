@@ -265,6 +265,8 @@ class DatabaseModalSpendGuard:
         connect_args = {"check_same_thread": False, "timeout": 30} if norm_url.startswith("sqlite") else {}
         self._engine = create_engine(norm_url, pool_pre_ping=True, future=True, connect_args=connect_args)
         self._session_factory = sessionmaker(bind=self._engine, autoflush=False, autocommit=False, future=True)
+        self._settled_lock = threading.Lock()
+        self._settled_ids: set[str] = set()
         self._corrupt = False
         try:
             self._meta.create_all(self._engine)
@@ -351,6 +353,48 @@ class DatabaseModalSpendGuard:
                 return True, "ok"
         except Exception as exc:
             return False, f"Modal database spend reservation failed closed: {exc}"
+
+    def settle(
+        self,
+        *,
+        reserved_usd: float,
+        actual_usd: float,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically reconcile actual execution+cleanup cost against reserved USD (idempotent per execution_id)."""
+        if execution_id:
+            with self._settled_lock:
+                if execution_id in self._settled_ids:
+                    return {"settled": False, "reason": "duplicate_settlement_ignored"}
+                self._settled_ids.add(execution_id)
+
+        from sqlalchemy import select
+
+        now = _utcnow()
+        month_utc = now.strftime("%Y-%m")
+        delta = round(max(0.0, float(actual_usd)) - max(0.0, float(reserved_usd)), 8)
+        if abs(delta) < 1e-9:
+            return {"settled": True, "delta_usd": 0.0}
+        try:
+            with self._session_factory() as db:
+                stmt = select(self._ledger_tbl).where(self._ledger_tbl.c.provider == self.provider)
+                if self._engine.dialect.name in {"postgresql", "mysql", "oracle", "mssql"}:
+                    stmt = stmt.with_for_update()
+                row = db.execute(stmt).mappings().first()
+                if row is None or row["month_utc"] != month_utc:
+                    return {"settled": False, "reason": "ledger_month_changed"}
+                new_daily = max(0.0, round(float(row["daily_usd"] or 0.0) + delta, 8))
+                new_monthly = max(0.0, round(float(row["monthly_usd"] or 0.0) + delta, 8))
+                db.execute(
+                    self._ledger_tbl.update()
+                    .where(self._ledger_tbl.c.provider == self.provider)
+                    .values(daily_usd=new_daily, monthly_usd=new_monthly, updated_at=now)
+                )
+                db.commit()
+                return {"settled": True, "delta_usd": delta, "monthly_usd": new_monthly}
+        except Exception as exc:
+            _LOG.error("Failed to settle execution spend delta for provider=%s: %s", self.provider, exc)
+            return {"settled": False, "reason": str(exc)}
 
     def record_cleanup_failure(self, *, sandbox_id: str, error_message: str) -> None:
         now = _utcnow()
@@ -543,6 +587,33 @@ class ModalSpendGuard:
             finally:
                 if lock_fh is not None:
                     self._release_file_lock(lock_fh)
+
+    def settle(
+        self,
+        *,
+        reserved_usd: float,
+        actual_usd: float,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reconcile actual execution+cleanup cost against reserved USD (idempotent per execution_id)."""
+        if self._db_guard is not None:
+            return self._db_guard.settle(
+                reserved_usd=reserved_usd,
+                actual_usd=actual_usd,
+                execution_id=execution_id,
+            )
+        with self._lock:
+            if not hasattr(self, "_settled_ids"):
+                self._settled_ids: set[str] = set()
+            if execution_id:
+                if execution_id in self._settled_ids:
+                    return {"settled": False, "reason": "duplicate_settlement_ignored"}
+                self._settled_ids.add(execution_id)
+            delta = round(max(0.0, float(actual_usd)) - max(0.0, float(reserved_usd)), 8)
+            self._spent_usd = max(0.0, round(self._spent_usd + delta, 8))
+            if self.state_path is not None and not self._corrupt:
+                self._save()
+            return {"settled": True, "delta_usd": delta, "monthly_usd": self._spent_usd}
 
     def record_cleanup_failure(self, *, sandbox_id: str, error_message: str) -> None:
         if self._db_guard is not None:

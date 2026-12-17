@@ -8,6 +8,10 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from backend.app.config.provider_capabilities import (
+    requires_consumer_dispatch,
+    requires_local_vm,
+)
 from backend.app.config.settings import Settings, settings as default_settings
 from backend.app.orchestration.worker_controller import (
     ACTIVE_JOB_STATES,
@@ -157,8 +161,8 @@ def enqueue_validation_job(
         db.refresh(job)
         return job, True
 
-    # VM-independent cloud execution providers (Modal / Daytona): require durable consumer handoff (H1)
-    if getattr(c, "execution_provider", "docker") in {"modal", "daytona"}:
+    # Capability-driven remote consumer handoff (H1): any provider requiring cloud consumer dispatch
+    if requires_consumer_dispatch(getattr(c, "execution_provider", "docker")):
         from backend.app.orchestration.modal_dispatcher import (
             ModalConsumerUnavailableError,
             build_modal_consumer_trigger,
@@ -273,8 +277,8 @@ def claim_next_job(
     # Recover any abandoned leases before claiming
     recover_expired_leases(db, now=cur, controller=controller)
 
-    # The VM readiness probe applies only to Docker; cloud providers (Modal/Daytona) create sandboxes after claim.
-    if c.execution_provider not in {"modal", "daytona"} and not controller.control_plane.is_sandbox_ready():
+    # Local VM sandbox readiness probe applies ONLY to providers that require a local VM.
+    if requires_local_vm(c.execution_provider) and not controller.control_plane.is_sandbox_ready():
         return None
 
     candidate = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 
+from backend.app.config.provider_capabilities import is_remote_execution_provider
 from backend.app.config.settings import Settings
 from backend.app.mocks.mock_ai import MockAIServiceAdapter
 from backend.app.mocks.mock_validation import MockValidationEngineAdapter
@@ -167,7 +168,7 @@ class ValidationEngineAdapter:
     async def health(self) -> dict:
         if self.cfg.use_mock_validation:
             return await self.mock.health()
-        if self.cfg.execution_provider in {"modal", "daytona"}:
+        if is_remote_execution_provider(self.cfg.execution_provider):
             provider = self.cfg.execution_provider
             trigger_mode = self.cfg.modal_consumer_trigger_mode
             trigger_configured = (

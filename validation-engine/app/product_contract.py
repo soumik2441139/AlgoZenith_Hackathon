@@ -151,10 +151,24 @@ def product_wall_seconds() -> float:
     return wall
 
 
+def _compile_timeout_cap_seconds() -> int:
+    """Resolve compile timeout ceiling from provider capabilities rather than hardcoded names."""
+    selected = os.environ.get("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower() or "docker"
+    try:
+        from .providers.bootstrap import create_default_provider_registry
+
+        registry = create_default_provider_registry()
+        provider = registry.get(selected)
+        # Remote cloud providers incur cold-start/image overhead during compile; local Docker does not.
+        return 30 if provider.runtime_type != "docker" else 15
+    except Exception:
+        return 15
+
+
 def _product_limits(minimization_enabled: bool) -> Limits:
     wall = product_wall_seconds()
     scale = wall / 12
-    compile_cap = 30 if os.environ.get("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower() in {"modal", "daytona"} else 15
+    compile_cap = _compile_timeout_cap_seconds()
     return Limits(
         wall_seconds=wall, compile_seconds=min(compile_cap, 4 * scale), run_seconds=min(4, 1.5 * scale),
         reduction_seconds=min(12, 4 * scale) if minimization_enabled else 0,

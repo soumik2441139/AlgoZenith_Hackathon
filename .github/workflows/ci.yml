@@ -221,6 +221,7 @@ jobs:
         env:
           OWNER_RAW: ${{ github.repository_owner }}
           SHORT_SHA: ${{ github.sha }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
         run: |
           set -euo pipefail
           TAG="sha-${SHORT_SHA:0:12}"
@@ -238,7 +239,15 @@ jobs:
             esac
             IMG="ghcr.io/${OWNER_LOWER}/codedna-${svc}:${TAG}"
             BUILD_ARGS=()
-            if [ "$svc" = frontend ]; then BUILD_ARGS+=(--build-arg VITE_ASYNC_JOBS=true); fi
+            if [ "$svc" = frontend ]; then
+              BUILD_ARGS+=(
+                --build-arg VITE_ASYNC_JOBS=true
+                --build-arg "VITE_SENTRY_DSN=${VITE_SENTRY_DSN:-}"
+                --build-arg VITE_SENTRY_ENVIRONMENT=staging
+                --build-arg "VITE_SENTRY_RELEASE=codedna@${SHORT_SHA}"
+                --build-arg VITE_SENTRY_TRACES_SAMPLE_RATE=0.05
+              )
+            fi
             docker buildx build \
               --file "$DF" \
               "${BUILD_ARGS[@]}" \
@@ -247,9 +256,9 @@ jobs:
               --cache-to "type=gha,scope=${svc},mode=max" \
               --load "$CTX"
           done
-      - name: Verify packaged Modal SDK contract without provider calls
+      - name: Verify packaged cloud provider SDKs (Modal + Daytona) and consumer contract without credentials
         run: |
-          docker run --rm --entrypoint python "ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-modal-consumer:${CODEDNA_IMAGE_TAG}" -c "import inspect,modal; assert modal.__version__ == '1.7.0'; s=str(inspect.signature(modal.Sandbox.create)); assert 'tuple' in s and 'block_network' in s; import scripts.modal_job_consumer; print('Pinned SDK and packaged consumer imported without credentials')"
+          docker run --rm --entrypoint python "ghcr.io/${CODEDNA_REGISTRY_OWNER}/codedna-modal-consumer:${CODEDNA_IMAGE_TAG}" -c "import inspect, sys, modal, daytona; assert modal.__version__ == '1.7.0'; s=str(inspect.signature(modal.Sandbox.create)); assert 'tuple' in s and 'block_network' in s; sys.path.insert(0, '/app/validation-engine'); from app.providers.adapters.daytona.provider import DaytonaSandboxRunner; assert DaytonaSandboxRunner.provider_name == 'daytona'; sig=inspect.signature(DaytonaSandboxRunner.compile_and_run_batch); assert sig.parameters['compile_timeout'].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD and sig.parameters['run_timeout'].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD; import scripts.modal_job_consumer; print('Pinned Modal + Daytona SDKs and packaged consumer contract verified without credentials')"
       - name: App-container Compose smoke test (frontend -> backend -> ai-service)
         run: |
           set -euo pipefail

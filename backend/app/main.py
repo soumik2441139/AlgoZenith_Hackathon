@@ -35,6 +35,10 @@ from backend.app.auth.security import (
     verify_csrf_origin,
     verify_password,
 )
+from backend.app.config.provider_capabilities import (
+    is_remote_execution_provider,
+    requires_consumer_dispatch,
+)
 from backend.app.config.settings import settings
 from backend.app.orchestration.workflow import (
     run_problem_setter_evaluation,
@@ -661,7 +665,7 @@ async def services_status(request: Request, db: Session = Depends(get_db)):
         and hmac.compare_digest(reconciler_hdr, settings.worker_reconciler_token)
     )
 
-    if not settings.use_mock_validation and settings.execution_provider in {"modal", "daytona"}:
+    if not settings.use_mock_validation and is_remote_execution_provider(settings.execution_provider):
         val_payload = _enrich_modal_validation_status(
             db,
             val_health,
@@ -1428,7 +1432,7 @@ async def submit_async_validation_job(
             session_id=session.session_id,
             cfg=settings,
             qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
-            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider in {"modal", "daytona"} else None,
+            modal_trigger=_get_modal_consumer_trigger() if requires_consumer_dispatch(settings.execution_provider) else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1507,7 +1511,7 @@ async def submit_async_test_suite_job(
             session_id=session.session_id,
             cfg=settings,
             qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
-            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider in {"modal", "daytona"} else None,
+            modal_trigger=_get_modal_consumer_trigger() if requires_consumer_dispatch(settings.execution_provider) else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1711,7 +1715,7 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
         outbox_flush = _get_qstash_dispatcher().flush_pending_outbox(db, controller=ctrl)
 
     modal_retriggered = False
-    if settings.execution_provider in {"modal", "daytona"}:
+    if requires_consumer_dispatch(settings.execution_provider):
         queued_modal = db.query(AsyncValidationJob).filter(AsyncValidationJob.status == "queued").first()
         if queued_modal is not None:
             try:
@@ -1782,7 +1786,7 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
     if job.status in TERMINAL_JOB_STATES or job.status in {"running", "finalizing"}:
         return {"status": "duplicate_ignored", "job_id": job_id, "job_status": job.status}
 
-    if settings.execution_provider in {"modal", "daytona"}:
+    if requires_consumer_dispatch(settings.execution_provider):
         try:
             trigger_res = _get_modal_consumer_trigger().trigger_consumer(job_id=job_id)
         except ModalConsumerUnavailableError as exc:
