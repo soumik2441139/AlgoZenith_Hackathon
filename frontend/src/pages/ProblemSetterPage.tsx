@@ -342,42 +342,6 @@ export function ProblemSetterPage() {
           {/* Test-to-Mutant Matrix */}
           <Surface className="p-4">
             <h3 className="mb-3 text-sm font-semibold text-ink">Test-to-Mutant Detection Matrix</h3>
-            {/* Mobile Stitch Mutant Summary Cards (< md) */}
-            <div className="space-y-2.5 md:hidden">
-              {report.mutants.map((m) => {
-                const killedBy = report.matrix
-                  .filter((row) => row.cells[m.mutant_id] === 'detected')
-                  .map((row) => row.test_id);
-                const isKilled = killedBy.length > 0;
-                return (
-                  <div
-                    key={m.mutant_id}
-                    className="border-2 border-light-outline bg-light-surface-container-low p-3 dark:border-dark-outline dark:bg-dark-background"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-xs font-bold text-ink">
-                        {m.mutant_id} · {m.name}
-                      </span>
-                      <span
-                        className={`shrink-0 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                          isKilled
-                            ? 'border-fail bg-fail/15 text-fail'
-                            : 'border-warn bg-warn/15 text-warn'
-                        }`}
-                      >
-                        {isKilled ? 'KILLED' : 'SURVIVED'}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 font-mono text-[11px] text-ink-muted">
-                      {isKilled
-                        ? `Detected by ${killedBy.length} test(s): ${killedBy.slice(0, 3).join(', ')}`
-                        : 'Survived all generated tests'}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
             <div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -429,6 +393,42 @@ export function ProblemSetterPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile Stitch Mutant Summary Cards (< md) */}
+            <div className="space-y-2.5 md:hidden">
+              {report.mutants.map((m) => {
+                const killedBy = report.matrix
+                  .filter((row) => row.cells[m.mutant_id] === 'detected')
+                  .map((row) => row.test_id);
+                const isKilled = killedBy.length > 0;
+                return (
+                  <div
+                    key={m.mutant_id}
+                    className="border-2 border-light-outline bg-light-surface-container-low p-3 dark:border-dark-outline dark:bg-dark-background"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-xs font-bold text-ink">
+                        {m.mutant_id} · {m.name}
+                      </span>
+                      <span
+                        className={`shrink-0 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                          isKilled
+                            ? 'border-fail bg-fail/15 text-fail'
+                            : 'border-warn bg-warn/15 text-warn'
+                        }`}
+                      >
+                        {isKilled ? 'KILLED' : 'SURVIVED'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 font-mono text-[11px] text-ink-muted">
+                      {isKilled
+                        ? `Detected by ${killedBy.length} test(s): ${killedBy.slice(0, 3).join(', ')}`
+                        : 'Survived all generated tests'}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
             {report.diagnostics && (
               <p className="mt-3 text-[11px] text-ink-subtle">{report.diagnostics}</p>
