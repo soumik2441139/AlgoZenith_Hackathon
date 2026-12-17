@@ -841,47 +841,6 @@ export function ProgrammerWorkspacePage() {
                     />
                   )}
 
-                  {selectedResult.counterexample && (
-                    <div className="hidden rounded-md border border-engine/30 bg-engine/5 p-3">
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-engine">Counterexample Reduction</span>
-                        {selectedResult.counterexample.original_complexity != null &&
-                          selectedResult.counterexample.reduced_complexity != null && (
-                            <span className="tabular-nums font-mono text-[11px] text-ink-muted">
-                              Complexity: {selectedResult.counterexample.original_complexity} →{' '}
-                              <strong className="text-pass">
-                                {selectedResult.counterexample.reduced_complexity}
-                              </strong>{' '}
-                              ({selectedResult.counterexample.reduction_attempts ?? 0} attempts)
-                            </span>
-                          )}
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <div className="mb-1 text-[10px] uppercase text-ink-subtle">Original Failing Input</div>
-                          <pre className="overflow-x-auto rounded border border-border bg-canvas p-2 font-mono text-[11px] text-ink-muted">
-                            {selectedResult.counterexample.original_input}
-                          </pre>
-                        </div>
-                        <div>
-                          <div className="mb-1 flex items-center justify-between text-[10px] uppercase text-pass">
-                            <span>Reduced Failing Input</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy('ce', selectedResult.counterexample!.reduced_input)}
-                              className="text-ink-subtle hover:text-ink"
-                            >
-                              {copiedText === 'ce' ? 'Copied' : 'Copy'}
-                            </button>
-                          </div>
-                          <pre className="overflow-x-auto rounded border border-pass/40 bg-canvas p-2 font-mono text-[11px] text-pass">
-                            {selectedResult.counterexample.reduced_input}
-                          </pre>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   {!selectedResult.counterexample && (
                     <div>
                       <div className="mb-1 text-[10px] uppercase text-ink-subtle">Test Input</div>
