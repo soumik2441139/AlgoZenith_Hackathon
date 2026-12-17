@@ -110,12 +110,12 @@ def local_modal_engine():
     try:
         for _ in range(40):
             if child.poll() is not None:
-                raise RuntimeError("Local Modal engine exited during startup")
-            if verify_modal_engine_ready("http://127.0.0.1:8002", timeout=0.5):
+                raise RuntimeError(f"Local {provider} engine exited during startup")
+            if verify_modal_engine_ready("http://127.0.0.1:8002", timeout=0.5, expected_provider=provider):
                 yield "http://127.0.0.1:8002"
                 return
             time.sleep(0.25)
-        raise RuntimeError("Local Modal engine did not become ready; refusing job claims")
+        raise RuntimeError(f"Local {provider} engine did not become ready; refusing job claims")
     finally:
         child.terminate()
         try:
@@ -130,8 +130,14 @@ def verify_modal_engine_ready(
     *,
     engine_client: httpx.Client | None = None,
     timeout: float = 5.0,
+    expected_provider: str | None = None,
 ) -> bool:
-    """Verify the target validation-engine is healthy and configured for Modal execution."""
+    """Verify the target validation-engine is healthy and configured for the expected cloud execution provider."""
+    target_provider = (
+        expected_provider
+        if expected_provider is not None
+        else os.environ.get("CODEDNA_EXECUTION_PROVIDER", "modal")
+    ).strip().lower() or "modal"
     try:
         url = f"{engine_url.rstrip('/')}/health"
         if engine_client is not None:
@@ -141,7 +147,7 @@ def verify_modal_engine_ready(
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(data.get("sandbox_ready") is True and data.get("execution_provider") == "modal")
+        return bool(data.get("sandbox_ready") is True and data.get("execution_provider") == target_provider)
     except Exception:
         return False
 
@@ -157,14 +163,20 @@ def drain_modal_queue(
     heartbeat_interval_seconds: float | None = None,
     backend_client: httpx.Client | None = None,
     engine_client: httpx.Client | None = None,
+    expected_provider: str | None = None,
 ) -> dict[str, Any]:
-    """Drain queued validation jobs using Modal execution and exit cleanly when empty.
+    """Drain queued validation jobs using the configured cloud execution provider and exit cleanly when empty.
 
     Fail-closed: refuses to claim jobs if the validation engine does not report
-    `sandbox_ready=True` AND `execution_provider="modal"`.
+    `sandbox_ready=True` AND `execution_provider == target_provider`.
     """
-    if not verify_modal_engine_ready(engine_url, engine_client=engine_client):
-        logger.error("Modal validation-engine at %s is not ready or not in modal mode (fail-closed).", engine_url)
+    target_provider = (
+        expected_provider
+        if expected_provider is not None
+        else os.environ.get("CODEDNA_EXECUTION_PROVIDER", "modal")
+    ).strip().lower() or "modal"
+    if not verify_modal_engine_ready(engine_url, engine_client=engine_client, expected_provider=target_provider):
+        logger.error("Validation engine at %s is not ready or not in %s mode (fail-closed).", engine_url, target_provider)
         return {"ready": False, "processed": 0, "results": []}
 
     results: list[dict[str, Any]] = []
@@ -221,8 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         capture_execution_infra_error(
             exc,
-            provider="modal",
-            operation="modal_consumer_drain",
+            provider=os.environ.get("CODEDNA_EXECUTION_PROVIDER", "modal").strip().lower() or "modal",
+            operation="cloud_consumer_drain",
             release=os.getenv("SENTRY_RELEASE", "") or None,
             environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
         )
