@@ -19,7 +19,7 @@ export function VerdictBadge({ verdict }: { verdict?: Verdict | string | null })
     case 'verified_failure_found':
       return (
         <span className="inline-flex items-center gap-1.5 border-2 border-fail bg-fail/15 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-fail">
-          <XCircle className="h-3.5 w-3.5" /> COUNTEREXAMPLE
+          <XCircle className="h-3.5 w-3.5" /> Verified failure found
         </span>
       );
     case 'no_failure_found':

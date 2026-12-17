@@ -1,6 +1,6 @@
 """Add external problem import tracking and actor-scoped integration connections.
 
-Revision ID: 0009_external_ecosystem_integrations
+Revision ID: 0009_external_integrations
 Revises: 0008_email_verification_outbox
 Create Date: 2026-12-17
 
@@ -17,7 +17,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0009_external_ecosystem_integrations"
+revision = "0009_external_integrations"
 down_revision = "0008_email_verification_outbox"
 branch_labels = None
 depends_on = None

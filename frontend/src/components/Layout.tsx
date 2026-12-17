@@ -123,8 +123,46 @@ export function Layout({ children }: { children: ReactNode }) {
   const headerTitle = HEADER_TITLES[location.pathname] || 'CODEDNA.SYS // LAB';
   const engineStatus = status?.validation_engine.status;
   const engineOnline = engineStatus === 'ok';
+  const enginePaused =
+    engineStatus === 'paused' || Boolean(status?.validation_engine.emergency_stop);
+  const engineHeaderLabel =
+    status?.validation_engine.mode === 'mock'
+      ? 'MOCK'
+      : enginePaused
+      ? 'PAUSED'
+      : engineOnline
+      ? 'READY'
+      : engineStatus === 'starting'
+      ? 'STARTING'
+      : 'OFF';
+
+  const aiDetails = status?.ai_service.details || {};
   const aiStatus = status?.ai_service.status;
-  const aiMode = status?.ai_service.provider_mode || aiStatus || 'OFF';
+  const aiExternalEnabled =
+    status?.ai_service.external_ai_enabled ??
+    (typeof aiDetails.external_ai_enabled === 'boolean' ? aiDetails.external_ai_enabled : undefined);
+  const aiCredsConfigured =
+    status?.ai_service.credentials_configured ??
+    (typeof aiDetails.credentials_configured === 'boolean' ? aiDetails.credentials_configured : undefined);
+  const aiIsFallback =
+    (aiStatus === 'ok' || aiStatus === 'disabled') &&
+    status?.ai_service.mode !== 'mock' &&
+    (aiStatus === 'disabled' ||
+      aiExternalEnabled === false ||
+      status?.ai_service.fallback_active === true ||
+      status?.ai_service.provider_mode === 'fallback' ||
+      status?.ai_service.provider_mode === 'deterministic_only');
+  const aiHeaderLabel =
+    status?.ai_service.mode === 'mock'
+      ? 'MOCK'
+      : aiIsFallback
+      ? 'FALLBACK'
+      : aiStatus === 'ok' && aiExternalEnabled && aiCredsConfigured
+      ? 'LIVE'
+      : aiStatus === 'starting'
+      ? 'STARTING'
+      : 'OFF';
+  const aiMode = aiHeaderLabel;
 
   return (
     <div className="flex min-h-screen bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background font-mono">
@@ -211,6 +249,35 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <span className="hidden items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2 py-1 font-mono text-[10px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-surface-container xl:inline-flex">
+              <span className="text-ink-muted">AI</span>
+              <span
+                className={
+                  aiHeaderLabel === 'LIVE'
+                    ? 'text-pass'
+                    : aiHeaderLabel === 'FALLBACK' || aiHeaderLabel === 'MOCK'
+                    ? 'text-warn'
+                    : 'text-fail'
+                }
+              >
+                {aiHeaderLabel}
+              </span>
+            </span>
+            <span className="hidden items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2 py-1 font-mono text-[10px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-surface-container xl:inline-flex">
+              <span className="text-ink-muted">ENGINE</span>
+              <span
+                className={
+                  engineHeaderLabel === 'READY'
+                    ? 'text-pass'
+                    : engineHeaderLabel === 'PAUSED' || engineHeaderLabel === 'MOCK'
+                    ? 'text-warn'
+                    : 'text-fail'
+                }
+              >
+                {engineHeaderLabel}
+              </span>
+            </span>
+
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
