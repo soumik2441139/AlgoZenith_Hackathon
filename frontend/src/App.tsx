@@ -19,6 +19,17 @@ const queryClient = new QueryClient({
   },
 });
 
+function RootRoute() {
+  const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  if (host === 'codedna.in') {
+    return <LandingPage />;
+  }
+  if (host === 'status.codedna.in') {
+    return <SettingsPage />;
+  }
+  return <OverviewPage />;
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -26,7 +37,7 @@ export function App() {
         <Layout>
           <Routes>
             <Route path="/landing" element={<LandingPage />} />
-            <Route path="/" element={<OverviewPage />} />
+            <Route path="/" element={<RootRoute />} />
             <Route path="/workspace" element={<ProgrammerWorkspacePage />} />
             <Route path="/validation" element={<ValidationInvestigationPage />} />
             <Route path="/problem-setter" element={<ProblemSetterPage />} />

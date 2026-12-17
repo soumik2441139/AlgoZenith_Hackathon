@@ -293,18 +293,36 @@ class DatabaseModalSpendGuard:
                     stmt = stmt.with_for_update()
                 row = db.execute(stmt).mappings().first()
                 if row is None:
-                    db.execute(
-                        self._ledger_tbl.insert().values(
-                            provider=self.provider,
-                            day_utc=day_utc,
-                            month_utc=month_utc,
-                            daily_usd=0.0,
-                            monthly_usd=0.0,
-                            daily_invocations=0,
-                            monthly_invocations=0,
-                            updated_at=now,
+                    if is_pg:
+                        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+                        db.execute(
+                            pg_insert(self._ledger_tbl)
+                            .values(
+                                provider=self.provider,
+                                day_utc=day_utc,
+                                month_utc=month_utc,
+                                daily_usd=0.0,
+                                monthly_usd=0.0,
+                                daily_invocations=0,
+                                monthly_invocations=0,
+                                updated_at=now,
+                            )
+                            .on_conflict_do_nothing(index_elements=["provider"])
                         )
-                    )
+                    else:
+                        db.execute(
+                            self._ledger_tbl.insert().values(
+                                provider=self.provider,
+                                day_utc=day_utc,
+                                month_utc=month_utc,
+                                daily_usd=0.0,
+                                monthly_usd=0.0,
+                                daily_invocations=0,
+                                monthly_invocations=0,
+                                updated_at=now,
+                            )
+                        )
                     db.flush()
                     row = db.execute(stmt).mappings().first()
                     assert row is not None

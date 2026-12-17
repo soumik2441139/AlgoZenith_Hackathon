@@ -316,7 +316,7 @@ class DaytonaExecutionProvider:
         if not allowed:
             raise ProviderUnavailableError(
                 f"Daytona spending cap reached ({reason}).",
-                category=ErrorCategory.QUOTA_EXCEEDED,
+                category=ErrorCategory.BUDGET_EXHAUSTED,
                 provider_id=self.provider_id,
                 retryable=False,
             )

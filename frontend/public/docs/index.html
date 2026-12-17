@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CodeDNA Documentation — Adversarial Code Intelligence</title>
+    <meta
+      name="description"
+      content="Official documentation for CodeDNA: Programmer Mode, Problem Setter Mutation Lab, Isolated C++17 Execution, Formal Input Schemas, and Public API v1."
+    />
+    <link rel="canonical" href="https://docs.codedna.in/" />
+    <style>
+      :root {
+        --bg: #0c0c0d;
+        --panel: #131316;
+        --border: #27272c;
+        --ink: #f4f4f5;
+        --muted: #a1a1aa;
+        --accent: #f97316;
+        --ok: #22c55e;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        line-height: 1.65;
+      }
+      header {
+        border-bottom: 1px solid var(--border);
+        padding: 18px 28px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .brand { font-weight: 700; letter-spacing: 0.08em; }
+      .brand span { color: var(--accent); }
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        margin-left: 18px;
+        font-size: 13px;
+      }
+      nav a:hover { color: var(--ink); }
+      main { max-width: 960px; margin: 0 auto; padding: 40px 24px 72px; }
+      h1 { font-size: 28px; margin: 0 0 12px; }
+      h2 { font-size: 18px; margin: 36px 0 12px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+      p { color: var(--muted); }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 20px; }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        padding: 18px;
+      }
+      .card h3 { margin: 0 0 8px; font-size: 15px; color: var(--ink); }
+      .card p { margin: 0; font-size: 13px; }
+      code, pre {
+        background: #18181c;
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+      code { padding: 2px 6px; }
+      pre { padding: 14px; overflow-x: auto; }
+      .pill {
+        display: inline-block;
+        font-size: 11px;
+        padding: 2px 8px;
+        border: 1px solid var(--ok);
+        color: var(--ok);
+        margin-bottom: 12px;
+      }
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">CODEDNA<span>.DOCS</span></div>
+      <nav>
+        <a href="https://codedna.in">Landing</a>
+        <a href="https://app.codedna.in">Launch App</a>
+        <a href="https://status.codedna.in">Service Status</a>
+        <a href="https://api.codedna.in">API Gateway</a>
+      </nav>
+    </header>
+    <main>
+      <div class="pill">PLATFORM V2 // ISOLATED C++17 EXECUTION</div>
+      <h1>CodeDNA Technical Documentation</h1>
+      <p>
+        CodeDNA is an adversarial code intelligence and validation platform that challenges C++17 solutions
+        using deterministic constraint-valid test generation, isolated sandbox execution, counterexample
+        discovery, mutation testing, AI-assisted explanations, and persistent mistake memory.
+      </p>
+
+      <h2>Service Endpoints</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Developer Application</h3>
+          <p><a href="https://app.codedna.in" style="color:#f97316;">https://app.codedna.in</a><br />Programmer Workspace, Mutation Lab, Mistake Graph, and History.</p>
+        </div>
+        <div class="card">
+          <h3>Public API Gateway</h3>
+          <p><a href="https://api.codedna.in" style="color:#f97316;">https://api.codedna.in/api/v1/*</a><br />Authenticated JSON endpoints routed through our private backend gateway.</p>
+        </div>
+        <div class="card">
+          <h3>Service Health Dashboard</h3>
+          <p><a href="https://status.codedna.in" style="color:#f97316;">https://status.codedna.in</a><br />Real-time backend, Daytona C++17 sandbox, Neon PostgreSQL, AI, and Resend status.</p>
+        </div>
+      </div>
+
+      <h2>Core Workflows</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>1. Programmer Workspace</h3>
+          <p>Submit a C++17 candidate solution against a curated problem. CodeDNA compiles reference and candidate in separate isolated sandboxes, runs adversarial test strategies, verifies counterexamples, and persists mistake memory.</p>
+        </div>
+        <div class="card">
+          <h3>2. Problem Setter Mutation Lab</h3>
+          <p>Evaluate test-suite strength against intentionally buggy mutants. Reports exact detection rates, surviving mutants, inconclusive runs, and a full test-to-mutant matrix.</p>
+        </div>
+        <div class="card">
+          <h3>3. Strict Verdict Integrity</h3>
+          <p>Reference failures, timeouts, budget limits, and infrastructure errors are classified separately from verified candidate failures — CodeDNA never fabricates passing or failing verdicts.</p>
+        </div>
+      </div>
+
+      <h2>Isolated Execution &amp; Security</h2>
+      <p>
+        Every untrusted C++17 submission compiles once into a root-owned read-only binary and executes each
+        testcase as unprivileged <code>nobody</code> (<code>uid=65534</code>, <code>--no-new-privs</code>)
+        inside an ephemeral network-blocked sandbox (<code>network_block_all=true</code>) with strict CPU,
+        memory, process, file-size, wall-clock, and in-flight output limits. Reference and candidate programs
+        never share a sandbox.
+      </p>
+
+      <h2>Public API v1 Quick Check</h2>
+      <pre>curl -s https://api.codedna.in/api/v1/health
+curl -s https://api.codedna.in/api/v1/services/status
+curl -s https://api.codedna.in/api/v1/problems</pre>
+    </main>
+    <footer>CodeDNA Platform V2 &mdash; AI hypothesizes. Engine verifies. You learn.</footer>
+  </body>
+</html>

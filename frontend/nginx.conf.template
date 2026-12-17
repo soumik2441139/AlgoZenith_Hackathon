@@ -3,8 +3,113 @@ map $http_x_forwarded_proto $client_scheme {
     '' $scheme;
 }
 
+# 1. Canonical WWW redirect: https://www.codedna.in -> https://codedna.in
 server {
     listen 80;
+    server_name www.codedna.in;
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+
+    location / {
+        return 301 https://codedna.in$request_uri;
+    }
+}
+
+# 2. Public Secure API Gateway: https://api.codedna.in
+# Keeps backend private; blocks all internal/worker/reconciler routes & OpenAPI docs.
+server {
+    listen 80;
+    server_name api.codedna.in;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+
+    location = / {
+        default_type application/json;
+        return 200 '{"service":"codedna-api-gateway","version":"v1","status":"ok","app":"https://app.codedna.in","docs":"https://docs.codedna.in","status_page":"https://status.codedna.in"}\n';
+    }
+
+    # Block internal worker/reconciler/admin endpoints on public API gateway
+    location ^~ /api/v1/internal/ {
+        default_type application/json;
+        return 403 '{"error":{"code":"FORBIDDEN","message":"Internal endpoints are not accessible through the public API gateway."}}\n';
+    }
+
+    location = /health {
+        proxy_pass ${BACKEND_UPSTREAM}/api/v1/health;
+        proxy_ssl_server_name on;
+        proxy_http_version 1.1;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Reconciler-Token "";
+        proxy_set_header X-Worker-Token "";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $client_scheme;
+    }
+
+    location /api/v1/ {
+        proxy_pass ${BACKEND_UPSTREAM}/api/v1/;
+        proxy_ssl_server_name on;
+        proxy_http_version 1.1;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Reconciler-Token "";
+        proxy_set_header X-Worker-Token "";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $client_scheme;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+
+    location / {
+        default_type application/json;
+        return 404 '{"error":{"code":"NOT_FOUND","message":"Use /api/v1/* endpoints. See https://docs.codedna.in for documentation."}}\n';
+    }
+}
+
+# 3. Documentation Portal: https://docs.codedna.in
+server {
+    listen 80;
+    server_name docs.codedna.in;
+
+    root /usr/share/nginx/html/docs;
+    index index.html;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# 4. Primary SPA & Same-Origin Gateway:
+#    - codedna.in       -> Public Landing Page
+#    - app.codedna.in   -> Canonical Authenticated Developer Application
+#    - status.codedna.in -> Live Service Health Dashboard
+#    - fallback Azure FQDN (temporary fallback + QStash webhook receiver)
+server {
+    listen 80 default_server;
     server_name _;
 
     root /usr/share/nginx/html;
@@ -22,12 +127,36 @@ server {
         add_header Content-Type text/plain;
     }
 
-    # Reverse-proxy API calls to the FastAPI backend service
+    # Allow cryptographically signed Upstash QStash push-dispatch webhook
+    location = /api/v1/internal/qstash/dispatch {
+        proxy_pass ${BACKEND_UPSTREAM}/api/v1/internal/qstash/dispatch;
+        proxy_ssl_server_name on;
+        proxy_http_version 1.1;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Reconciler-Token "";
+        proxy_set_header X-Worker-Token "";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $client_scheme;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
+    # Block all other internal worker/reconciler endpoints on public ingress
+    location ^~ /api/v1/internal/ {
+        default_type application/json;
+        return 403 '{"error":{"code":"FORBIDDEN","message":"Internal endpoints are private."}}\n';
+    }
+
+    # Reverse-proxy API calls to the private FastAPI backend service
     location /api/ {
         proxy_pass ${BACKEND_UPSTREAM}/api/;
         proxy_ssl_server_name on;
         proxy_http_version 1.1;
         proxy_set_header Host $proxy_host;
+        proxy_set_header X-Reconciler-Token "";
+        proxy_set_header X-Worker-Token "";
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
