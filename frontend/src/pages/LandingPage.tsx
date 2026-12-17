@@ -4,6 +4,31 @@ import { Link } from 'react-router-dom';
 /**
  * CodeDNA — Brutalist Adversarial Engineering Landing Page (pulled directly from Stitch screen 01).
  */
+function StudioLink({
+  to,
+  className,
+  children,
+}: {
+  to: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  if (host === 'codedna.in' || host === 'www.codedna.in') {
+    const path = to.startsWith('/') ? to : `/${to}`;
+    return (
+      <a href={`https://app.codedna.in${path}`} className={className}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <Link to={to} className={className}>
+      {children}
+    </Link>
+  );
+}
+
 export function LandingPage() {
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined'
@@ -36,55 +61,56 @@ export function LandingPage() {
           </Link>
 
           <nav className="hidden items-center gap-6 md:flex">
-            <Link to="/" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
+            <StudioLink to="/" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
               [01] ENGINE
-            </Link>
-            <Link to="/workspace" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
+            </StudioLink>
+            <StudioLink to="/workspace" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
               [02] WORKSPACE
-            </Link>
-            <Link to="/mistakes" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
+            </StudioLink>
+            <StudioLink to="/mistakes" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
               [03] GRAPH
-            </Link>
-            <Link to="/problem-setter" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
+            </StudioLink>
+            <StudioLink to="/problem-setter" className="text-xs uppercase tracking-wider text-ink-muted hover:text-signal-orange">
               [04] MUTATION
-            </Link>
+            </StudioLink>
           </nav>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={toggleTheme}
-              className="flex h-10 items-center gap-1.5 border-2 border-light-outline bg-light-surface px-3 text-xs font-semibold uppercase hover:bg-light-surface-container dark:border-dark-outline dark:bg-dark-surface dark:hover:bg-dark-surface-container"
+              className="flex h-9 sm:h-10 items-center gap-1.5 border-2 border-light-outline bg-light-surface px-2.5 sm:px-3 text-xs font-semibold uppercase hover:bg-light-surface-container dark:border-dark-outline dark:bg-dark-surface dark:hover:bg-dark-surface-container"
             >
               <span className="inline-block h-2 w-2 bg-signal-orange" />
               <span>{isDark ? 'DARK' : 'LIGHT'}</span>
             </button>
-            <Link
+            <StudioLink
               to="/"
-              className="split-cap-btn inline-flex items-stretch border-2 border-light-outline text-xs font-semibold uppercase tracking-wider dark:border-dark-outline"
+              className="split-cap-btn inline-flex h-9 sm:h-10 items-stretch border-2 border-light-outline text-xs font-semibold uppercase tracking-wider dark:border-dark-outline"
             >
-              <span className="flex w-9 items-center justify-center border-r-2 border-light-outline bg-signal-orange font-bold text-on-signal-orange dark:border-dark-outline">
+              <span className="flex w-8 sm:w-9 items-center justify-center border-r-2 border-light-outline bg-signal-orange font-bold text-on-signal-orange dark:border-dark-outline">
                 <span className="cap-arrow inline-block">→</span>
               </span>
-              <span className="flex items-center bg-light-primary px-3.5 py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-                Launch Studio
+              <span className="flex items-center bg-light-primary px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+                <span className="sm:hidden">Studio</span>
+                <span className="hidden sm:inline">Launch Studio</span>
               </span>
-            </Link>
+            </StudioLink>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-12 px-6 py-12">
+      <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:space-y-12 sm:px-6 sm:py-12">
         {/* 2. OPEN-CANVAS HERO SECTION */}
-        <section className="space-y-8 text-center">
+        <section className="space-y-6 sm:space-y-8 text-center">
           <div className="inline-flex items-center gap-2 border-2 border-light-outline bg-light-surface px-3 py-1 dark:border-dark-outline dark:bg-dark-surface">
             <span className="animate-blink inline-block h-2 w-2 bg-signal-orange" />
-            <span className="text-[11px] font-semibold uppercase tracking-widest">
+            <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-widest">
               ADVERSARIAL CODE INTELLIGENCE // V2.4
             </span>
           </div>
 
-          <h1 className="font-display text-4xl font-bold uppercase tracking-tight md:text-6xl">
+          <h1 className="font-display text-3xl font-bold uppercase tracking-tight sm:text-5xl md:text-6xl">
             CHALLENGE. VERIFY.
           </h1>
 
@@ -122,7 +148,7 @@ export function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-4">
-            <Link
+            <StudioLink
               to="/workspace"
               className="split-cap-btn inline-flex items-stretch border-2 border-light-outline text-xs font-bold uppercase tracking-wider dark:border-dark-outline"
             >
@@ -132,13 +158,13 @@ export function LandingPage() {
               <span className="flex items-center bg-light-primary px-5 py-3 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
                 Challenge a Solution
               </span>
-            </Link>
-            <Link
+            </StudioLink>
+            <StudioLink
               to="/"
               className="border-2 border-light-outline bg-light-surface px-5 py-3 text-xs font-bold uppercase tracking-wider hover:bg-light-surface-container dark:border-dark-outline dark:bg-dark-surface dark:hover:bg-dark-surface-container"
             >
               Open Command Center
-            </Link>
+            </StudioLink>
           </div>
         </section>
 

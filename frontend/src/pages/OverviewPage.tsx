@@ -69,52 +69,65 @@ export function OverviewPage() {
         </span>
       </div>
 
-      {/* 2x2 ZERO-GAP BRUTALIST TELEMETRY BENTO (EXACT STITCH 02_overview.html) */}
-      <div className="grid grid-cols-1 border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface md:grid-cols-2 lg:grid-cols-4">
-        <div className="border-b-2 border-light-outline p-4 dark:border-dark-outline md:border-r-2 lg:border-b-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+      {/* Mobile Quick CTA (Stitch 04_overview.html) */}
+      <Link
+        to="/workspace"
+        className="split-cap-btn inline-flex h-11 w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline lg:hidden"
+      >
+        <span className="flex w-11 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-base font-bold text-on-signal-orange dark:border-dark-outline">
+          +
+        </span>
+        <span className="flex flex-1 items-center justify-center bg-light-primary px-4 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+          New Adversarial Challenge
+        </span>
+      </Link>
+
+      {/* 2x2 ZERO-GAP BRUTALIST TELEMETRY BENTO (EXACT STITCH 04_overview.html mobile + desktop) */}
+      <div className="grid grid-cols-2 border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface lg:grid-cols-4">
+        <div className="border-b-2 border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0">
+          <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             Validation Sessions
           </div>
-          <div className="tabular-nums mt-1 font-display text-4xl font-bold text-ink">
+          <div className="tabular-nums mt-1 font-display text-2xl sm:text-4xl font-bold text-ink">
             {data.total_sessions}
           </div>
-          <div className="mt-1 text-[11px] font-semibold uppercase text-pass">
+          <div className="mt-1 text-[10px] sm:text-[11px] font-semibold uppercase text-pass">
             RECORDED RUNS
           </div>
         </div>
 
-        <div className="border-b-2 border-light-outline p-4 dark:border-dark-outline lg:border-b-0 lg:border-r-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            COUNTEREXAMPLES FOUND
+        <div className="border-b-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0 lg:border-r-2">
+          <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+            COUNTEREXAMPLES
           </div>
-          <div className="tabular-nums mt-1 font-display text-4xl font-bold text-signal-orange">
+          <div className="tabular-nums mt-1 font-display text-2xl sm:text-4xl font-bold text-signal-orange">
             {data.verified_failures_discovered}
           </div>
-          <div className="mt-1 text-[11px] font-semibold uppercase text-ink-muted">
-            INDEPENDENTLY VERIFIED
+          <div className="mt-1 text-[10px] sm:text-[11px] font-semibold uppercase text-ink-muted">
+            VERIFIED
           </div>
         </div>
 
-        <div className="border-b-2 border-light-outline p-4 dark:border-dark-outline md:border-b-0 md:border-r-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+        <div className="border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline">
+          <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             TESTS EXECUTED
           </div>
-          <div className="tabular-nums mt-1 font-display text-4xl font-bold text-ink">
+          <div className="tabular-nums mt-1 font-display text-2xl sm:text-4xl font-bold text-ink">
             {data.total_tests_executed}
           </div>
-          <div className="mt-1 text-[11px] font-semibold uppercase text-ink-muted">
+          <div className="mt-1 text-[10px] sm:text-[11px] font-semibold uppercase text-ink-muted">
             ISOLATED C++17 CASES
           </div>
         </div>
 
-        <div className="p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            ACTIVE MISTAKE CLUSTERS
+        <div className="p-3 sm:p-4">
+          <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+            MISTAKE CLUSTERS
           </div>
-          <div className="tabular-nums mt-1 font-display text-4xl font-bold text-ink">
+          <div className="tabular-nums mt-1 font-display text-2xl sm:text-4xl font-bold text-ink">
             {data.recurring_mistake_categories}
           </div>
-          <div className="mt-1 text-[11px] font-semibold uppercase text-fail">
+          <div className="mt-1 text-[10px] sm:text-[11px] font-semibold uppercase text-fail">
             {data.resolved_counterexamples} RESOLVED
           </div>
         </div>
@@ -225,7 +238,34 @@ export function OverviewPage() {
             </Link>
           </div>
         ) : (
-          <table className="w-full border-collapse text-left text-xs">
+          <>
+          {/* Mobile Stitch Card List (< md) */}
+          <div className="divide-y-2 divide-light-outline dark:divide-dark-outline md:hidden">
+            {data.recent_sessions.map((s) => (
+              <Link
+                key={s.session_id}
+                to={`/history?session=${encodeURIComponent(s.session_id)}`}
+                className="block space-y-2 p-4 hover:bg-elevated"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-mono text-xs font-bold text-signal-orange">
+                    {s.session_id}
+                  </span>
+                  <VerdictBadge verdict={s.verdict} />
+                </div>
+                <div className="text-xs font-semibold text-ink">{s.problem_title}</div>
+                <div className="flex items-center justify-between border-t border-border pt-2 font-mono text-[11px] text-ink-muted">
+                  <span className="uppercase">{s.mode.replace('_', ' ')}</span>
+                  <span className="tabular-nums">
+                    TESTS: {s.summary_metrics.tests_executed ?? '—'} · {s.is_simulated ? 'SIM' : 'REAL'}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+
+          {/* Desktop Table (md+) */}
+          <table className="hidden w-full border-collapse text-left text-xs md:table">
             <thead>
               <tr className="border-b-2 border-light-outline dark:border-dark-outline">
                 <th className="p-3 font-semibold uppercase">RUN ID</th>
@@ -264,6 +304,7 @@ export function OverviewPage() {
               ))}
             </tbody>
           </table>
+          </>
         )}
       </div>
 

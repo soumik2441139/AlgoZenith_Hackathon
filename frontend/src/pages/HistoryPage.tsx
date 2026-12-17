@@ -164,7 +164,44 @@ export function HistoryPage() {
         />
       ) : (
         <>
-          <Surface className="overflow-x-auto p-4">
+          <Surface className="p-3 sm:p-4">
+            {/* Mobile Stitch History Cards (< md) */}
+            <div className="space-y-3 md:hidden">
+              {filteredSessions.map((s) => {
+                const isSelected = selectedSessionId === s.session_id;
+                return (
+                  <button
+                    key={s.session_id}
+                    type="button"
+                    onClick={() => setSelectedSessionId(isSelected ? null : s.session_id)}
+                    className={`block w-full border-2 p-3 text-left transition-colors ${
+                      isSelected
+                        ? 'border-signal-orange bg-signal-orange/10'
+                        : 'border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-xs font-bold text-engine">
+                        {s.session_id}
+                      </span>
+                      <VerdictBadge verdict={s.verdict} />
+                    </div>
+                    <div className="mt-1 text-xs font-semibold text-ink">{s.problem_title}</div>
+                    <div className="mt-2 flex items-center justify-between border-t border-border pt-2 font-mono text-[11px] text-ink-muted">
+                      <span className="uppercase">
+                        {s.mode.replace('_', ' ')} · {s.workflow_status}
+                      </span>
+                      <span className="tabular-nums">
+                        {s.summary_metrics.tests_executed ?? '—'} tests
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table (md+) */}
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border text-[11px] uppercase tracking-wider text-ink-subtle">
                 <tr>
@@ -214,6 +251,7 @@ export function HistoryPage() {
                 })}
               </tbody>
             </table>
+            </div>
 
             <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs text-ink-muted">
               <span>

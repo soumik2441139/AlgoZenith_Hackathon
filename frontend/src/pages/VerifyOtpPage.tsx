@@ -163,11 +163,11 @@ function ParticleSphereReticle({ verified }: { verified: boolean }) {
   }, []);
 
   return (
-    <div className="relative flex h-40 w-40 items-center justify-center">
+    <div className="relative flex h-32 w-32 sm:h-40 sm:w-40 items-center justify-center">
       <div className="pointer-events-none absolute inset-0 rounded-full border border-dashed border-light-outline-variant dark:border-dark-outline-variant animate-spin-slow" />
       <div className="pointer-events-none absolute inset-2 rounded-full border border-light-outline-variant/60 dark:border-dark-outline-variant/60 animate-spin-reverse" />
-      <div className="relative flex h-32 w-32 items-center justify-center overflow-hidden rounded-full border-2 border-light-outline bg-light-surface-container-low dark:border-dark-outline dark:bg-dark-background">
-        <canvas ref={canvasRef} width={128} height={128} className="block h-32 w-32" />
+      <div className="relative flex h-28 w-28 sm:h-32 sm:w-32 items-center justify-center overflow-hidden rounded-full border-2 border-light-outline bg-light-surface-container-low dark:border-dark-outline dark:bg-dark-background">
+        <canvas ref={canvasRef} width={128} height={128} className="block h-28 w-28 sm:h-32 sm:w-32" />
         {verified && (
           <div className="absolute inset-0 flex items-center justify-center border-2 border-pass bg-pass/15 text-pass">
             <ShieldCheck className="h-10 w-10" aria-hidden="true" />
@@ -573,7 +573,7 @@ export function VerifyOtpPage() {
       </header>
 
       {/* CENTERED AUTH STAGE */}
-      <main className="flex flex-1 items-center justify-center p-6">
+      <main className="flex flex-1 items-center justify-center p-4 sm:p-6">
         <section className="relative w-full max-w-md border-2 border-light-outline bg-surface dark:border-dark-outline">
           {/* Card Header Strip */}
           <div className="flex items-center justify-between border-b-2 border-light-outline bg-light-surface-container-low px-4 py-2 dark:border-dark-outline dark:bg-dark-surface-container">
@@ -599,7 +599,7 @@ export function VerifyOtpPage() {
           </div>
 
           {/* Card Body */}
-          <div className="flex flex-col items-center gap-6 p-8">
+          <div className="flex flex-col items-center gap-5 p-5 sm:gap-6 sm:p-8">
             {/* 3D Particle Sphere Reticle */}
             <ParticleSphereReticle verified={verified} />
 

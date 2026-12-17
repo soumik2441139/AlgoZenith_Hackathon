@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { LogIn, LogOut, Menu, User, X } from 'lucide-react';
+import { LogIn, LogOut, User } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
 import { OtpCodeInput } from './auth/OtpCodeInput';
@@ -168,9 +168,11 @@ export function Layout({ children }: { children: ReactNode }) {
     }
   };
 
-  // Full-bleed Landing Page uses its own Stitch blueprint navbar
-  // Full-bleed standalone views (Landing & Credential Verification) render without workspace sidebar chrome
-  if (location.pathname === '/landing' || location.pathname === '/verify-email') {
+  // Full-bleed standalone views (Landing on /landing or codedna.in apex, & Credential Verification) render without workspace sidebar chrome
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const isApexLanding =
+    location.pathname === '/' && (currentHost === 'codedna.in' || currentHost === 'www.codedna.in');
+  if (location.pathname === '/landing' || location.pathname === '/verify-email' || isApexLanding) {
     return <>{children}</>;
   }
 
@@ -285,17 +287,112 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* MAIN CONTENT WITH DOT-MATRIX GRID */}
       <div className="dot-grid-bg flex min-w-0 flex-1 flex-col">
-        {/* 56px TOPBAR */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-light-surface px-4 dark:border-dark-outline dark:bg-dark-surface lg:px-6">
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="border-2 border-light-outline bg-light-surface p-1.5 dark:border-dark-outline dark:bg-dark-surface lg:hidden"
+        {/* STICKY TOPBAR (Desktop 56px + Stitch Mobile Topbar & Slide-Down Drawer) */}
+        <header className="sticky top-0 z-30 border-b-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface">
+          {/* Mobile Stitch Topbar (< lg) */}
+          <div className="flex h-14 items-center justify-between gap-2 px-4 lg:hidden">
+            <Link to="/landing" className="flex shrink-0 items-center gap-1.5">
+              <span className="inline-block h-3.5 w-3.5 border-2 border-light-outline bg-signal-orange dark:border-dark-outline" />
+              <span className="font-mono text-sm font-bold uppercase tracking-tight">
+                CODEDNA<span className="text-signal-orange">.SYS</span>
+              </span>
+            </Link>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Open command palette"
+                className="h-9 border-2 border-light-outline bg-light-surface-container-low px-2 font-mono text-[11px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-background"
+              >
+                CMD+K
+              </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="Toggle color theme"
+                className="flex h-9 items-center gap-1 border-2 border-light-outline bg-light-surface px-2 font-mono text-[11px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-surface"
+              >
+                <span className="inline-block h-2 w-2 bg-signal-orange" />
+                <span>{isDark ? 'DARK' : 'LIGHT'}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                aria-expanded={mobileMenuOpen}
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="h-9 border-2 border-light-outline bg-light-primary px-2.5 font-mono text-[11px] font-bold uppercase text-light-on-primary dark:border-dark-outline dark:bg-dark-primary dark:text-dark-on-primary"
+              >
+                {mobileMenuOpen ? 'CLOSE' : 'MENU'}
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Stitch Slide-Down Console Drawer (< lg) */}
+          {mobileMenuOpen && (
+            <nav
+              aria-label="Mobile navigation"
+              className="divide-y divide-light-outline-variant border-t-2 border-light-outline bg-light-surface dark:divide-dark-outline-variant dark:border-dark-outline dark:bg-dark-surface lg:hidden"
             >
-              <Menu className="h-4 w-4" />
-            </button>
+              {NAV_ITEMS.map(({ to, label, ariaLabel }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  aria-label={ariaLabel}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `block px-4 py-3 font-mono text-xs font-semibold uppercase tracking-wider ${
+                      isActive
+                        ? 'bg-signal-orange text-on-signal-orange'
+                        : 'text-light-on-surface hover:bg-light-surface-container dark:text-dark-on-surface dark:hover:bg-dark-surface-container'
+                    }`
+                  }
+                >
+                  {({ isActive }) => `${label}${isActive ? ' // ACTIVE' : ''}`}
+                </NavLink>
+              ))}
+              <div className="flex items-center justify-between gap-2 bg-light-surface-container-low px-4 py-3 dark:bg-dark-surface-container">
+                <div className="flex items-center gap-2 text-[11px] uppercase">
+                  <span
+                    className={`inline-block h-2 w-2 ${
+                      engineOnline ? 'bg-pass' : enginePaused ? 'bg-warn' : 'bg-fail'
+                    }`}
+                  />
+                  <span>ENGINE: {engineHeaderLabel}</span>
+                </div>
+                {authUser?.authenticated ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleLogout();
+                    }}
+                    className="border-2 border-light-outline bg-light-surface px-2.5 py-1 text-[11px] font-semibold uppercase text-fail dark:border-dark-outline dark:bg-dark-surface"
+                  >
+                    SIGN OUT
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setAuthError(null);
+                      setAuthNotice(null);
+                      setAuthMode('login');
+                      setAuthModalOpen(true);
+                    }}
+                    className="border-2 border-light-outline bg-signal-orange px-3 py-1 text-[11px] font-bold uppercase text-on-signal-orange dark:border-dark-outline"
+                  >
+                    SIGN IN
+                  </button>
+                )}
+              </div>
+            </nav>
+          )}
+
+          {/* Desktop 56px Topbar (lg+) */}
+          <div className="hidden h-14 items-center justify-between gap-3 px-6 lg:flex">
+          <div className="flex items-center gap-2.5">
             <span className="inline-block h-2 w-2 bg-signal-orange" />
             <h1 className="truncate font-mono text-xs font-semibold uppercase tracking-wider">
               {headerTitle}
@@ -392,55 +489,8 @@ export function Layout({ children }: { children: ReactNode }) {
               </button>
             )}
           </div>
-        </header>
-
-        {/* Mobile Drawer */}
-        {mobileMenuOpen && (
-          <div
-            className="fixed inset-0 z-40 flex bg-black/75 lg:hidden"
-            role="dialog"
-            aria-modal="true"
-            onClick={() => setMobileMenuOpen(false)}
-          >
-            <aside
-              className="flex h-full w-64 flex-col border-r-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex h-14 items-center justify-between border-b-2 border-light-outline px-4 dark:border-dark-outline">
-                <span className="font-mono text-sm font-bold uppercase">
-                  CODEDNA<span className="text-signal-orange">.SYS</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="border border-border-strong p-1"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <nav className="flex-1 space-y-1 p-3">
-                {NAV_ITEMS.map(({ to, label, ariaLabel }) => (
-                  <NavLink
-                    key={to}
-                    to={to}
-                    end={to === '/'}
-                    aria-label={ariaLabel}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center justify-between px-3 py-2 font-mono text-xs uppercase ${
-                        isActive
-                          ? 'border-2 border-light-outline bg-light-primary text-light-on-primary dark:border-dark-outline dark:bg-dark-primary dark:text-dark-on-primary'
-                          : 'text-ink-muted hover:text-ink'
-                      }`
-                    }
-                  >
-                    <span>{label}</span>
-                  </NavLink>
-                ))}
-              </nav>
-            </aside>
           </div>
-        )}
+        </header>
 
         <div className="relative z-20 border-b border-border bg-surface-subtle/90 px-4 py-1 text-[11px] text-ink-muted backdrop-blur-[1px] lg:px-6">
           {authUser?.authenticated

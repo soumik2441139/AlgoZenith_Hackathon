@@ -22,7 +22,7 @@ const queryClient = new QueryClient({
 
 function RootRoute() {
   const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
-  if (host === 'codedna.in') {
+  if (host === 'codedna.in' || host === 'www.codedna.in') {
     return <LandingPage />;
   }
   if (host === 'status.codedna.in') {

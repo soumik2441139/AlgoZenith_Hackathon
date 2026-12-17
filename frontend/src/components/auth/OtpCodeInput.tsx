@@ -87,7 +87,7 @@ export function OtpCodeInput({
           className="absolute inset-0 h-full w-full cursor-text opacity-0"
         />
 
-        <div className="flex items-center justify-center gap-2" aria-hidden="true">
+        <div className="flex items-center justify-center gap-1.5 sm:gap-2" aria-hidden="true">
           {Array.from({ length: 6 }).map((_, idx) => {
             const ch = sanitized[idx] ?? '';
             const isActive = !verified && !disabled && focused && idx === activeIndex;
@@ -104,7 +104,7 @@ export function OtpCodeInput({
             return (
               <div
                 key={idx}
-                className={`relative flex h-14 w-11 items-center justify-center border-2 font-mono text-2xl font-bold tabular-nums select-none transition-colors duration-150 ${slotStyle} ${
+                className={`relative flex h-12 w-10 sm:h-14 sm:w-11 items-center justify-center border-2 font-mono text-lg sm:text-2xl font-bold tabular-nums select-none transition-colors duration-150 ${slotStyle} ${
                   disabled && !verified ? 'opacity-60' : ''
                 }`}
               >
