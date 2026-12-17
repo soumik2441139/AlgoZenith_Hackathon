@@ -1,15 +1,28 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, History, RefreshCw, X, XCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Code2, History, RefreshCw, Search, X, XCircle } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { EmptyState, SimulatedBadge, Surface, VerdictBadge } from '../components/Badges';
 
 const PAGE_SIZE = 20;
 
 export function HistoryPage() {
+  const [searchParams] = useSearchParams();
   const [modeFilter, setModeFilter] = useState<string>('');
+  const [verdictFilter, setVerdictFilter] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [page, setPage] = useState<number>(0);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
+    () => searchParams.get('session')
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('session');
+    if (param) {
+      setSelectedSessionId(param);
+    }
+  }, [searchParams]);
 
   const { data: sessions = [], isLoading, error, refetch } = useQuery({
     queryKey: ['history', modeFilter, page],
@@ -36,6 +49,19 @@ export function HistoryPage() {
     setSelectedSessionId(null);
   };
 
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sessions.filter((s) => {
+      if (verdictFilter && s.verdict !== verdictFilter) return false;
+      if (!q) return true;
+      return (
+        s.session_id.toLowerCase().includes(q) ||
+        s.problem_title.toLowerCase().includes(q) ||
+        s.problem_id.toLowerCase().includes(q)
+      );
+    });
+  }, [sessions, verdictFilter, searchQuery]);
+
   const firstFailure = selectedSession?.results?.find((r) => r.verdict === 'fail');
 
   return (
@@ -47,7 +73,29 @@ export function HistoryPage() {
             Persistent audit trail of your Programmer Mode and Problem Setter Mode sessions. Select any row to inspect counterexamples and explanations.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-subtle" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search session or problem..."
+              className="w-48 rounded-md border border-border-strong bg-elevated py-1.5 pl-8 pr-2.5 text-xs text-ink placeholder:text-ink-subtle"
+            />
+          </div>
+          <select
+            aria-label="Filter sessions by verdict"
+            value={verdictFilter}
+            onChange={(e) => setVerdictFilter(e.target.value)}
+            className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-xs text-ink"
+          >
+            <option value="">All verdicts</option>
+            <option value="verified_failure_found">Verified failure</option>
+            <option value="no_failure_found">No failure found</option>
+            <option value="inconclusive">Inconclusive</option>
+            <option value="compilation_error">Compilation error</option>
+          </select>
           <select
             aria-label="Filter sessions by mode"
             value={modeFilter}
@@ -88,12 +136,12 @@ export function HistoryPage() {
         />
       ) : sessions.length === 0 ? (
         <EmptyState
-          icon={<History className="h-8 w-8" />}
-          title={page > 0 ? 'No more sessions on this page' : 'No validation sessions found'}
+          icon={<History className="h-8 w-8 text-engine" />}
+          title={page > 0 ? 'No more sessions on this page' : 'Your investigation history will appear here.'}
           description={
             page > 0
               ? 'Return to the previous page to view earlier validation sessions.'
-              : 'Run a validation or mutation evaluation to record sessions here.'
+              : 'Run a validation or mutation evaluation to build your persistent audit trail.'
           }
           action={
             page > 0 ? (
@@ -104,7 +152,14 @@ export function HistoryPage() {
               >
                 <ChevronLeft className="h-3.5 w-3.5" /> Previous Page
               </button>
-            ) : undefined
+            ) : (
+              <Link
+                to="/workspace"
+                className="ui-btn inline-flex items-center gap-1.5 rounded-md border border-engine/50 bg-engine/15 px-3.5 py-1.5 text-xs font-medium text-engine hover:bg-engine/25"
+              >
+                <Code2 className="h-3.5 w-3.5" /> Start a Validation Session
+              </Link>
+            )
           }
         />
       ) : (
@@ -119,11 +174,12 @@ export function HistoryPage() {
                   <th className="py-2 pr-4">Status</th>
                   <th className="py-2 pr-4">Verdict</th>
                   <th className="py-2 pr-4">Tests</th>
+                  <th className="py-2 pr-4">Inconclusive</th>
                   <th className="py-2">Data Source</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {sessions.map((s) => {
+                {filteredSessions.map((s) => {
                   const isSelected = selectedSessionId === s.session_id;
                   return (
                     <tr
@@ -142,6 +198,9 @@ export function HistoryPage() {
                       </td>
                       <td className="tabular-nums py-2.5 pr-4 font-mono text-ink-muted">
                         {s.summary_metrics.tests_executed ?? '—'}
+                      </td>
+                      <td className="tabular-nums py-2.5 pr-4 font-mono text-warn">
+                        {s.summary_metrics.tests_inconclusive ?? 0}
                       </td>
                       <td className="py-2.5">
                         {s.is_simulated ? (

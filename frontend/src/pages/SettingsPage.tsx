@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -10,10 +11,12 @@ import {
 } from 'lucide-react';
 import { api, formatErrorForDisplay, getResolvedApiEndpoint } from '../services/api';
 import { Surface } from '../components/Badges';
+import { IntegrationsPanel } from '../components/integrations/IntegrationsPanel';
+import { AsciiWaterCanvas } from '../components/branding/AsciiWaterCanvas';
 
 interface ServiceRow {
   name: string;
-  kind: 'backend' | 'ai' | 'validation' | 'database';
+  kind: 'backend' | 'ai' | 'validation' | 'database' | 'email';
   status: string;
   badge: string;
   url: string;
@@ -22,10 +25,10 @@ interface ServiceRow {
 }
 
 function statusBadgeStyle(status: string, isMock: boolean): string {
-  if (status === 'ok') {
+  if (status === 'ok' || status === 'configured') {
     return isMock
-      ? 'border-warn/40 bg-warn/10 text-warn'
-      : 'border-pass/40 bg-pass/10 text-pass';
+      ? 'border-warn bg-warn/15 text-warn'
+      : 'border-pass bg-pass/15 text-pass';
   }
   if (
     status === 'degraded' ||
@@ -34,12 +37,17 @@ function statusBadgeStyle(status: string, isMock: boolean): string {
     status === 'disabled' ||
     status === 'starting'
   ) {
-    return 'border-warn/40 bg-warn/10 text-warn';
+    return 'border-warn bg-warn/15 text-warn';
   }
-  return 'border-fail/40 bg-fail/10 text-fail';
+  return 'border-fail bg-fail/15 text-fail';
 }
 
 export function SettingsPage() {
+  const [rippleEnabled, setRippleEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+
   const { data, isFetching, error, refetch } = useQuery({
     queryKey: ['services-status'],
     queryFn: api.getServicesStatus,
@@ -49,9 +57,11 @@ export function SettingsPage() {
   const dbEngine = data?.database.engine || 'unknown';
   const isPostgres = dbEngine === 'postgresql';
   const dbLabel = data?.database.label || (isPostgres ? 'PostgreSQL Database' : 'SQLite Database');
-  const dbLocation = data?.database.location || (isPostgres ? 'Managed PostgreSQL (TLS)' : 'database/codedna.db');
+  const dbLocation =
+    data?.database.location || (isPostgres ? 'Managed PostgreSQL (TLS)' : 'database/codedna.db');
 
-  const execProvider = data?.validation_engine.execution_provider || data?.config.execution_provider || 'docker';
+  const execProvider =
+    data?.validation_engine.execution_provider || data?.config.execution_provider || 'docker';
   const isModal = execProvider === 'modal';
 
   const aiDetails = data?.ai_service.details || {};
@@ -65,7 +75,9 @@ export function SettingsPage() {
     (typeof aiDetails.external_ai_enabled === 'boolean' ? aiDetails.external_ai_enabled : undefined);
   const aiCredsConfigured =
     data?.ai_service.credentials_configured ??
-    (typeof aiDetails.credentials_configured === 'boolean' ? aiDetails.credentials_configured : undefined);
+    (typeof aiDetails.credentials_configured === 'boolean'
+      ? aiDetails.credentials_configured
+      : undefined);
   const aiIsFallback =
     (data?.ai_service.status === 'ok' || data?.ai_service.status === 'disabled') &&
     data.ai_service.mode !== 'mock' &&
@@ -175,90 +187,197 @@ export function SettingsPage() {
       detail: 'Stores accounts, sessions, validation reports, spend ledgers, and deduplicated mistake memory.',
       notice: data?.database.error,
     },
+    {
+      name: 'Email Delivery Provider (Resend)',
+      kind: 'email',
+      status: data?.email_delivery?.status || 'not_configured',
+      badge:
+        data?.email_delivery?.status === 'configured'
+          ? 'CONFIGURED'
+          : data?.email_delivery?.status === 'degraded'
+          ? 'DEGRADED'
+          : data?.email_delivery?.status === 'unavailable'
+          ? 'UNAVAILABLE'
+          : 'NOT CONFIGURED',
+      url: data?.email_delivery?.configured ? 'resend://transactional-outbox' : 'Not configured',
+      detail: data?.email_delivery?.verification_required
+        ? 'Transactional email verification required for new accounts (independent PostgreSQL outbox).'
+        : 'Optional transactional email verification (EMAIL_VERIFICATION_REQUIRED=false).',
+    },
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-ink">Service Connectivity & Runtime Status</h2>
-          <p className="mt-1 text-xs text-ink-muted">
-            Live status reported directly by the active backend, database health probe, AI service, and execution provider.
-          </p>
+    <div className="relative">
+      {/* Interactive Stitch ASCII Water Ripple Canvas */}
+      <AsciiWaterCanvas enabled={rippleEnabled} />
+
+      <div className="relative z-10 space-y-6 pb-24">
+        {/* Top Action Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-light-outline bg-light-surface/80 p-4 backdrop-blur-[1px] dark:border-dark-outline dark:bg-dark-surface/80">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+              <span className="animate-blink inline-block h-2 w-2 bg-signal-orange" />
+              <span>// SETTINGS // SYSTEM STATUS</span>
+            </div>
+            <p className="mt-1 text-xs text-ink-muted">
+              Click or move across the canvas to trigger ASCII wave ripples. Live telemetry reported directly by active services.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRippleEnabled((v) => !v)}
+              className="ui-btn flex items-center gap-1.5 border-2 border-light-outline bg-light-surface px-3 py-1.5 text-xs font-semibold uppercase hover:border-signal-orange dark:border-dark-outline dark:bg-dark-surface"
+            >
+              <span
+                className={`inline-block h-2 w-2 ${
+                  rippleEnabled ? 'bg-signal-orange' : 'bg-border'
+                }`}
+              />
+              <span>{rippleEnabled ? 'RIPPLE: ON' : 'RIPPLE: PAUSED'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="ui-btn inline-flex items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-3 py-1.5 text-xs font-semibold uppercase hover:border-signal-orange dark:border-dark-outline dark:bg-dark-surface-container"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin text-signal-orange' : ''}`} />
+              <span>REFRESH STATUS</span>
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => refetch()}
-          className="ui-btn inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-3 py-1.5 text-xs text-ink hover:bg-border"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-          Refresh Status
-        </button>
-      </div>
 
-      <div className="grid gap-3 md:grid-cols-2">
-        {rows.map((r) => {
-          const isOk = r.status === 'ok';
-          const isWarn =
-            r.status === 'degraded' ||
-            r.status === 'not_configured' ||
-            r.status === 'paused' ||
-            r.status === 'disabled' ||
-            r.status === 'starting';
-          const isMock = r.badge === 'mock';
-          return (
-            <Surface key={r.kind} className="p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  {r.kind === 'database' ? (
-                    <Database className={`h-4 w-4 ${isOk ? 'text-engine' : 'text-fail'}`} />
-                  ) : isOk ? (
-                    <Server className="h-4 w-4 text-pass" />
-                  ) : isWarn ? (
-                    <AlertTriangle className="h-4 w-4 text-warn" />
-                  ) : (
-                    <ServerOff className="h-4 w-4 text-fail" />
-                  )}
-                  <h3 className="text-sm font-semibold text-ink">{r.name}</h3>
+        {/* Exact Stitch 4-Column Zero-Gap Service Status Bento */}
+        <section className="grid grid-cols-1 border-2 border-light-outline bg-light-surface/80 backdrop-blur-[1px] dark:border-dark-outline dark:bg-dark-surface/80 md:grid-cols-2 lg:grid-cols-4">
+          <div className="space-y-1 border-b-2 border-light-outline p-4 transition-colors hover:bg-elevated dark:border-dark-outline md:border-r-2 lg:border-b-0">
+            <div className="text-[11px] font-semibold uppercase text-ink-muted">MAIN BACKEND</div>
+            <div
+              className={`font-mono text-lg font-bold uppercase ${
+                data?.backend.status === 'ok' ? 'text-pass' : 'text-fail'
+              }`}
+            >
+              {data ? (data.backend.status === 'ok' ? 'HEALTHY' : data.backend.status) : 'OFFLINE'}
+            </div>
+          </div>
+
+          <div className="space-y-1 border-b-2 border-light-outline p-4 transition-colors hover:bg-elevated dark:border-dark-outline lg:border-b-0 lg:border-r-2">
+            <div className="text-[11px] font-semibold uppercase text-ink-muted">ADVERSARIAL AI</div>
+            <div
+              className={`font-mono text-lg font-bold uppercase ${
+                aiIsExternalLive
+                  ? 'text-signal-orange'
+                  : aiIsFallback
+                  ? 'text-warn'
+                  : 'text-fail'
+              }`}
+            >
+              {aiIsExternalLive ? 'ACTIVE' : aiIsFallback ? 'FALLBACK' : (data?.ai_service.status || 'OFFLINE')}
+            </div>
+          </div>
+
+          <div className="space-y-1 border-b-2 border-light-outline p-4 transition-colors hover:bg-elevated dark:border-dark-outline md:border-b-0 md:border-r-2">
+            <div className="text-[11px] font-semibold uppercase text-ink-muted">
+              C++17 SANDBOX ({execProvider.toUpperCase()})
+            </div>
+            <div
+              className={`font-mono text-lg font-bold uppercase ${
+                data?.validation_engine.status === 'ok'
+                  ? 'text-pass'
+                  : data?.validation_engine.status === 'paused'
+                  ? 'text-warn'
+                  : 'text-fail'
+              }`}
+            >
+              {data?.validation_engine.status === 'ok'
+                ? 'READY'
+                : data?.validation_engine.status || 'OFFLINE'}
+            </div>
+          </div>
+
+          <div className="space-y-1 p-4 transition-colors hover:bg-elevated">
+            <div className="text-[11px] font-semibold uppercase text-ink-muted">
+              {isPostgres ? 'POSTGRES DNA GRAPH' : 'SQLITE DNA GRAPH'}
+            </div>
+            <div
+              className={`font-mono text-lg font-bold uppercase ${
+                data?.database.status === 'ok' ? 'text-pass' : 'text-fail'
+              }`}
+            >
+              {data?.database.status === 'ok' ? 'CONNECTED' : data?.database.status || 'OFFLINE'}
+            </div>
+          </div>
+        </section>
+
+        {/* Detailed Service Telemetry Cards */}
+        <div className="grid gap-4 md:grid-cols-2">
+          {rows.map((r) => {
+            const isOk = r.status === 'ok';
+            const isWarn =
+              r.status === 'degraded' ||
+              r.status === 'not_configured' ||
+              r.status === 'paused' ||
+              r.status === 'disabled' ||
+              r.status === 'starting';
+            const isMock = r.badge === 'mock';
+            return (
+              <Surface
+                key={r.kind}
+                className="bg-light-surface/80 p-4 backdrop-blur-[1px] transition-transform duration-150 hover:-translate-y-0.5 dark:bg-dark-surface/80"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    {r.kind === 'database' ? (
+                      <Database className={`h-4 w-4 ${isOk ? 'text-signal-orange' : 'text-fail'}`} />
+                    ) : isOk ? (
+                      <Server className="h-4 w-4 text-pass" />
+                    ) : isWarn ? (
+                      <AlertTriangle className="h-4 w-4 text-warn" />
+                    ) : (
+                      <ServerOff className="h-4 w-4 text-fail" />
+                    )}
+                    <h3 className="text-xs font-bold uppercase text-ink">{r.name}</h3>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 border-2 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${statusBadgeStyle(
+                      r.status,
+                      isMock
+                    )}`}
+                  >
+                    {isMock ? (
+                      <FlaskConical className="h-3 w-3" />
+                    ) : isWarn ? (
+                      <AlertTriangle className="h-3 w-3" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3" />
+                    )}
+                    {r.badge}
+                  </span>
                 </div>
-                <span
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] uppercase ${statusBadgeStyle(
-                    r.status,
-                    isMock
-                  )}`}
-                >
-                  {isMock ? (
-                    <FlaskConical className="h-3 w-3" />
-                  ) : isWarn ? (
-                    <AlertTriangle className="h-3 w-3" />
-                  ) : (
-                    <CheckCircle2 className="h-3 w-3" />
-                  )}
-                  {r.badge}
-                </span>
-              </div>
-              <p className="mt-2 text-xs text-ink-muted">{r.detail}</p>
-              {r.notice && (
-                <p className={`mt-2 text-xs ${isWarn ? 'text-warn' : 'text-fail'}`}>{r.notice}</p>
-              )}
-              <div className="mt-3 break-all rounded border border-border bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-ink-subtle">
-                {r.url}
-              </div>
-            </Surface>
-          );
-        })}
-      </div>
+                <p className="mt-2 text-xs text-ink-muted">{r.detail}</p>
+                {r.notice && (
+                  <p className={`mt-2 text-xs ${isWarn ? 'text-warn' : 'text-fail'}`}>{r.notice}</p>
+                )}
+                <div className="mt-3 break-all border border-border bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-ink-subtle">
+                  {r.url}
+                </div>
+              </Surface>
+            );
+          })}
+        </div>
 
-      <Surface className="p-4 text-xs text-ink-muted">
-        <h3 className="text-sm font-semibold text-ink">Honest Execution & Simulation Policy</h3>
-        <p className="mt-1.5 leading-relaxed">
-          When <code className="font-mono text-ink">USE_MOCK_AI=true</code> or{' '}
-          <code className="font-mono text-ink">USE_MOCK_VALIDATION=true</code>, CodeDNA uses contract-compliant
-          mock adapters for independent local development. All simulated results are explicitly labeled with a{' '}
-          <span className="text-warn">Simulated Mock Data</span> badge and are never presented as real C++17 sandbox execution.
-          If real validation mode is enabled and the execution provider is unavailable or paused, CodeDNA fails closed with a structured error.
-        </p>
-      </Surface>
+        {/* Honest Execution & Simulation Policy */}
+        <Surface className="bg-light-surface/80 p-4 backdrop-blur-[1px] dark:bg-dark-surface/80">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+            Honest Execution &amp; Simulation Policy
+          </h3>
+          <p className="mt-1.5 text-xs text-ink-muted">
+            CodeDNA never fabricates C++17 execution verdicts or silently replaces real isolated sandbox runs with mock data. Reference and infrastructure errors are classified separately from verified candidate failures.
+          </p>
+        </Surface>
+
+        {/* External Ecosystem Integrations & Problem Import */}
+        <IntegrationsPanel />
+      </div>
     </div>
   );
 }

@@ -1,14 +1,59 @@
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Brain, CheckCircle2, RefreshCw, RotateCcw, XCircle } from 'lucide-react';
+import { Brain, CheckCircle2, RefreshCw, RotateCcw, Search, XCircle } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { EmptyState, formatCategory, SimulatedBadge, Surface } from '../components/Badges';
+import { MistakeKnowledgeGraph } from '../components/intelligence/MistakeKnowledgeGraph';
 
 export function MistakeMemoryPage() {
   const queryClient = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [sortBy, setSortBy] = useState<'latest' | 'frequency'>('latest');
+
   const { data: mistakes = [], isLoading, error, refetch } = useQuery({
     queryKey: ['mistakes'],
     queryFn: api.getMistakes,
   });
+
+  const categories = useMemo(
+    () => Array.from(new Set(mistakes.map((m) => m.category))).sort(),
+    [mistakes]
+  );
+
+  const mostFrequentCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of mistakes) {
+      counts.set(m.category, (counts.get(m.category) || 0) + m.recurrence_count);
+    }
+    let best = '';
+    let bestCount = 0;
+    for (const [cat, c] of counts.entries()) {
+      if (c > bestCount) {
+        best = cat;
+        bestCount = c;
+      }
+    }
+    return best ? formatCategory(best) : '—';
+  }, [mistakes]);
+
+  const filteredMistakes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = mistakes.filter((m) => {
+      if (categoryFilter && m.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        m.problem_id.toLowerCase().includes(q) ||
+        formatCategory(m.category).toLowerCase().includes(q) ||
+        (m.verified_behavior || '').toLowerCase().includes(q) ||
+        (m.inferred_explanation || '').toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'frequency') return b.recurrence_count - a.recurrence_count;
+      return (b.last_observed_at || '').localeCompare(a.last_observed_at || '');
+    });
+  }, [mistakes, search, categoryFilter, sortBy]);
 
   const updateMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
@@ -45,11 +90,80 @@ export function MistakeMemoryPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-sm font-semibold text-ink">Evidence-Linked Mistake Memory</h2>
+        <h2 className="text-base font-semibold tracking-tight text-ink">
+          Evidence-Linked Mistake Memory
+        </h2>
         <p className="mt-1 text-xs text-ink-muted">
-          Deduplicated failure fingerprints observed across validation runs. Only verified (or explicitly simulated) failures are persisted here.
+          CodeDNA remembers the failure patterns behind your previous mistakes so you can avoid repeating them. Only verified (or explicitly simulated) failures are persisted here.
         </p>
       </div>
+
+      {/* Zero-gap Brutalist Telemetry Bento (Stitch 06_mistakes.html) */}
+      <div className="grid grid-cols-2 border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface lg:grid-cols-4">
+        <div className="border-b-2 border-r-2 border-light-outline p-4 dark:border-dark-outline lg:border-b-0">
+          <div className="text-[11px] font-semibold uppercase text-ink-muted">TOTAL MISTAKES</div>
+          <div className="tabular-nums mt-1 font-display text-3xl font-bold text-ink">{mistakes.length}</div>
+        </div>
+        <div className="border-b-2 border-light-outline p-4 dark:border-dark-outline lg:border-b-0 lg:border-r-2">
+          <div className="text-[11px] font-semibold uppercase text-ink-muted">ACTIVE CLUSTERS</div>
+          <div className="tabular-nums mt-1 font-display text-3xl font-bold text-signal-orange">{categories.length}</div>
+        </div>
+        <div className="border-r-2 border-light-outline p-4 dark:border-dark-outline">
+          <div className="text-[11px] font-semibold uppercase text-ink-muted">TOP PATTERN</div>
+          <div className="mt-2 truncate text-xs font-bold uppercase text-ink">{mostFrequentCategory}</div>
+        </div>
+        <div className="p-4">
+          <div className="text-[11px] font-semibold uppercase text-ink-muted">RESOLVED</div>
+          <div className="tabular-nums mt-1 font-display text-3xl font-bold text-pass">
+            {mistakes.filter((m) => m.correction_status === 'resolved').length}
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Knowledge Graph (strictly from actual MistakeRecord data) */}
+      <MistakeKnowledgeGraph
+        mistakes={mistakes}
+        selectedCategory={categoryFilter}
+        onSelectCategory={setCategoryFilter}
+      />
+
+      {/* Search & filter controls */}
+      {mistakes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-subtle" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by problem, category, or failure behavior..."
+              className="w-full rounded-md border border-border-strong bg-elevated py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-ink-subtle"
+            />
+          </div>
+          <select
+            aria-label="Filter by mistake category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-xs text-ink"
+          >
+            <option value="">All categories</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {formatCategory(c)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Sort mistakes"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'latest' | 'frequency')}
+            className="rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-xs text-ink"
+          >
+            <option value="latest">Sort: Latest</option>
+            <option value="frequency">Sort: Frequency</option>
+          </select>
+        </div>
+      )}
 
       {updateMutation.isError && (
         <div className="rounded-md border border-fail/40 bg-fail/10 p-3 text-xs text-fail">
@@ -63,9 +177,15 @@ export function MistakeMemoryPage() {
           title="No mistake records yet"
           description="Challenge a flawed solution in the Programmer Workspace to start building persistent mistake memory."
         />
+      ) : filteredMistakes.length === 0 ? (
+        <EmptyState
+          icon={<Brain className="h-7 w-7" />}
+          title="No matching mistake records"
+          description="Try clearing your search or category filter."
+        />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
-          {mistakes.map((m) => (
+          {filteredMistakes.map((m) => (
             <Surface key={m.mistake_id} className="flex flex-col justify-between p-4">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">

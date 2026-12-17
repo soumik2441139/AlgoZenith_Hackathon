@@ -2,6 +2,9 @@ import type {
   AsyncJobStatus,
   AuthUser,
   DashboardSummary,
+  GitHubConnectionResponse,
+  ImportedProblemRecord,
+  IntegrationsStatusResponse,
   MistakeRecord,
   MutantInput,
   ProblemSpec,
@@ -297,6 +300,23 @@ export const api = {
   getAsyncJob: (jobId: string) => request<AsyncJobStatus>(`/jobs/${jobId}`),
   cancelAsyncJob: (jobId: string) =>
     request<AsyncJobStatus>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+  getIntegrationsStatus: () => request<IntegrationsStatusResponse>('/integrations/status'),
+  listImportedProblems: () =>
+    request<{ imports: ImportedProblemRecord[] }>('/integrations/problems/imports'),
+  importExternalProblem: (payload: {
+    platform?: string;
+    url?: string;
+    payload?: Record<string, unknown>;
+  }) =>
+    request<{ status: string; import: ImportedProblemRecord & { action: string } }>(
+      '/integrations/problems/import',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getGitHubStatus: () => request<GitHubConnectionResponse>('/integrations/github/status'),
+  disconnectGitHub: () =>
+    request<{ provider: string; status: string }>('/integrations/github/disconnect', {
+      method: 'POST',
+    }),
 };
 
 export async function pollAsyncJobUntilDone(
