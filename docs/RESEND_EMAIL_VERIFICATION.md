@@ -21,5 +21,7 @@ Migration `0008_email_verification_outbox` (`revises = "0007_hybrid_hardening"`)
 4. `POST /api/v1/auth/login`: rejects unverified accounts with `403 EMAIL_NOT_VERIFIED` when `EMAIL_VERIFICATION_REQUIRED=true`.
 5. `POST /api/v1/webhooks/resend`: strictly verifies Svix HMAC-SHA256 signatures (`svix-id`, `svix-timestamp`, `svix-signature`, 5-minute replay tolerance) and idempotently records `delivered`, `bounced`, `complained`, and `failed` events.
 
-## 4. Sender Domain & Deferred Live Verification
-`RESEND_FROM_EMAIL` MUST use a DNS-verified domain in Resend (SPF + DKIM configured). Live email delivery and webhook signature verification are deferred until verified Resend credentials and domain DNS records are configured in staging/production.
+## 4. Sender Domain & OTP Verification Mode
+`RESEND_FROM_EMAIL` MUST use a DNS-verified domain in Resend (SPF + DKIM configured; production uses `CodeDNA <verify@mail.codedna.in>`).
+
+CodeDNA now also supports **6-digit Email OTP Verification (P0)** and **Email OTP Password Recovery (P1)** with HMAC-SHA256 challenge storage and AES-256-GCM encrypted outbox payloads. See [EMAIL_OTP_VERIFICATION.md](./EMAIL_OTP_VERIFICATION.md) for full architecture, schema (`0010_email_otp_encrypted_outbox`), API contracts, and rollout instructions.

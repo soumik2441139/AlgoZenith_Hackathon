@@ -423,11 +423,18 @@ class EmailVerificationToken(Base):
 
 
 class EmailDeliveryOutbox(Base):
-    """Durable transactional email outbox (independent of C++ sandbox execution workers)."""
+    """Durable transactional email outbox (independent of C++ sandbox execution workers).
+
+    Sensitive authentication emails (OTPs, verification links, password resets) encrypt
+    their rendered payloads with AES-256-GCM before persistence (`encrypted_payload`) and
+    store empty placeholders in `html_body`/`text_body`. Sensitive payloads are purged
+    once Resend accepts the message or the associated challenge expires/is invalidated.
+    """
 
     __tablename__ = "email_delivery_outbox"
     __table_args__ = (
         Index("ix_email_outbox_status_retry", "status", "next_retry_at"),
+        Index("ix_email_outbox_claim", "status", "claim_expires_at"),
     )
 
     delivery_id = Column(String(64), primary_key=True)
@@ -436,9 +443,16 @@ class EmailDeliveryOutbox(Base):
     recipient_email = Column(String(255), nullable=False)
     template_name = Column(String(64), nullable=False)
     subject = Column(String(255), nullable=False)
-    html_body = Column(Text, nullable=False)
-    text_body = Column(Text, nullable=False)
-    status = Column(String(32), nullable=False, default="pending")  # pending|sent|delivered|bounced|complained|failed
+    html_body = Column(Text, nullable=False, default="")
+    text_body = Column(Text, nullable=False, default="")
+    is_sensitive = Column(Boolean, nullable=False, default=False)
+    encrypted_payload = Column(Text, nullable=True)
+    encryption_key_version = Column(String(16), nullable=True)
+    payload_purged_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    claimed_by = Column(String(128), nullable=True)
+    claim_expires_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(32), nullable=False, default="pending")  # pending|sent|delivered|bounced|complained|failed|expired
     provider = Column(String(32), nullable=False, default="resend")
     provider_message_id = Column(String(128), nullable=True, index=True)
     attempts = Column(Integer, nullable=False, default=0)
@@ -448,6 +462,46 @@ class EmailDeliveryOutbox(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     delivered_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class EmailOTPChallenge(Base):
+    """Purpose-bound, single-use, HMAC-SHA256-protected 6-digit email OTP challenges."""
+
+    __tablename__ = "email_otp_challenges"
+    __table_args__ = (
+        Index("ix_email_otp_user_purpose_created", "user_id", "purpose", "created_at"),
+        Index("ix_email_otp_expires_at", "expires_at"),
+        Index("ix_email_otp_delivery_id", "delivery_id"),
+    )
+
+    challenge_id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("user_accounts.user_id"), nullable=False, index=True)
+    purpose = Column(String(32), nullable=False, index=True)  # signup_verification | password_reset
+    otp_hash = Column(String(128), nullable=False)
+    key_version = Column(String(16), nullable=False, default="v1")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    invalidated_at = Column(DateTime(timezone=True), nullable=True)
+    invalidation_reason = Column(String(64), nullable=True)
+    delivery_id = Column(String(64), ForeignKey("email_delivery_outbox.delivery_id"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PasswordResetAuthorization(Base):
+    """Short-lived, single-use authorization issued only after verified password_reset OTP."""
+
+    __tablename__ = "password_reset_authorizations"
+
+    reset_token_id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("user_accounts.user_id"), nullable=False, index=True)
+    challenge_id = Column(String(64), ForeignKey("email_otp_challenges.challenge_id"), nullable=False, unique=True)
+    token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class ExternalProblemImport(Base):

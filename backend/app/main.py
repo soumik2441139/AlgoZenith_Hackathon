@@ -280,6 +280,20 @@ async def auth_register(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"code": "INVALID_PASSWORD", "message": str(exc)}) from exc
 
+    if settings.email_verification_required and settings.email_verification_method == "otp":
+        from backend.app.email.crypto import OutboxCryptoConfigError, validate_otp_production_secrets
+
+        try:
+            validate_otp_production_secrets(settings)
+        except OutboxCryptoConfigError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "EMAIL_OTP_NOT_CONFIGURED",
+                    "message": "Email OTP verification is temporarily unavailable.",
+                },
+            ) from exc
+
     user_id = f"usr_{uuid.uuid4().hex[:12]}"
     profile_id = user_id
     ensure_profile(db, profile_id, req.display_name.strip())
@@ -294,9 +308,51 @@ async def auth_register(
         email_verified_at=(datetime.now(timezone.utc) if not settings.email_verification_required else None),
     )
     db.add(account)
-    db.commit()
+    db.flush()
 
     if settings.email_verification_required:
+        if settings.email_verification_method == "otp":
+            from backend.app.email.otp_service import (
+                OTP_PURPOSE_SIGNUP,
+                OTPIssueError,
+                issue_otp_challenge,
+                mask_email,
+            )
+
+            try:
+                issued = issue_otp_challenge(
+                    db,
+                    user=account,
+                    purpose=OTP_PURPOSE_SIGNUP,
+                    cfg=settings,
+                    is_resend=False,
+                )
+            except OTPIssueError as exc:
+                db.rollback()
+                headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail={"code": exc.code, "message": exc.message},
+                    headers=headers,
+                ) from exc
+            return {
+                "authenticated": False,
+                "is_anonymous": False,
+                "verification_required": True,
+                "verification_method": "email_otp",
+                "email_verified": False,
+                "challenge_id": issued.challenge.challenge_id,
+                "email_masked": mask_email(account.email),
+                "expires_in": issued.expires_in,
+                "resend_available_in": issued.resend_available_in,
+                "email_delivery_status": issued.delivery.status,
+                "email_dispatched": issued.dispatched_now,
+                "user_id": account.user_id,
+                "email": account.email,
+                "display_name": account.display_name,
+                "message": "Verification email requested. Enter the 6-digit code sent to your email.",
+            }
+
         from backend.app.email.resend_service import enqueue_and_try_send_verification
 
         _, delivery, sent_now = enqueue_and_try_send_verification(db, user=account, cfg=settings)
@@ -304,6 +360,7 @@ async def auth_register(
             "authenticated": False,
             "is_anonymous": False,
             "verification_required": True,
+            "verification_method": "email_link",
             "email_verified": False,
             "email_delivery_status": delivery.status,
             "email_dispatched": sent_now,
@@ -396,6 +453,361 @@ async def auth_resend_verification(
     }
 
 
+@app.post("/api/v1/auth/verify-otp")
+async def auth_verify_otp(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.crypto import OutboxCryptoConfigError
+    from backend.app.email.otp_service import (
+        OTP_PURPOSE_SIGNUP,
+        send_signup_verified_confirmation,
+        verify_otp_challenge,
+    )
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="verify_otp", limit=20, window_seconds=300)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    challenge_id = str(body.get("challenge_id") or "").strip()
+    otp = str(body.get("otp") or "").strip()
+    if not challenge_id or len(otp) != 6 or not otp.isdigit():
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_OTP_FORMAT", "message": "Enter a valid 6-digit numeric verification code."},
+        )
+
+    try:
+        res = verify_otp_challenge(
+            db,
+            challenge_id=challenge_id,
+            otp=otp,
+            expected_purpose=OTP_PURPOSE_SIGNUP,
+            cfg=settings,
+        )
+    except OutboxCryptoConfigError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "EMAIL_OTP_NOT_CONFIGURED", "message": "Email OTP verification is temporarily unavailable."},
+        ) from exc
+
+    if not res.ok or res.user is None:
+        status_map = {
+            "invalid_code": 400,
+            "not_found": 400,
+            "expired": 410,
+            "already_used": 410,
+            "invalidated": 410,
+            "max_attempts": 429,
+            "cumulative_limit": 429,
+        }
+        msg_map = {
+            "invalid_code": "Incorrect verification code. Please check your email and try again.",
+            "not_found": "Verification challenge is invalid or unavailable.",
+            "expired": "Verification code has expired. Request a new code to continue.",
+            "already_used": "This verification code has already been used.",
+            "invalidated": "This verification code is no longer valid. Use the latest code sent to your email.",
+            "max_attempts": "Maximum verification attempts reached. Request a new verification code.",
+            "cumulative_limit": "Too many failed verification attempts. Please wait before trying again.",
+        }
+        detail: dict[str, Any] = {
+            "code": f"OTP_{res.reason.upper()}",
+            "message": msg_map.get(res.reason, "Verification failed."),
+        }
+        if res.remaining_attempts is not None:
+            detail["remaining_attempts"] = res.remaining_attempts
+        raise HTTPException(status_code=status_map.get(res.reason, 400), detail=detail)
+
+    # Rotate any pre-authentication anonymous session before issuing authenticated session
+    clear_session_cookie(response, ANON_COOKIE_NAME)
+    _, raw_token = create_server_session(
+        db,
+        profile_id=res.user.profile_id,
+        user_id=res.user.user_id,
+        is_anonymous=False,
+        ttl_hours=settings.session_ttl_hours,
+    )
+    set_session_cookie(
+        response,
+        name=AUTH_COOKIE_NAME,
+        raw_token=raw_token,
+        max_age_seconds=settings.session_ttl_hours * 3600,
+    )
+    send_signup_verified_confirmation(db, user=res.user, cfg=settings)
+    return {
+        "verified": True,
+        "authenticated": True,
+        "is_anonymous": False,
+        "email_verified": True,
+        "user_id": res.user.user_id,
+        "email": res.user.email,
+        "display_name": res.user.display_name,
+        "message": "Email successfully verified.",
+    }
+
+
+@app.post("/api/v1/auth/resend-otp")
+async def auth_resend_otp(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.crypto import OutboxCryptoConfigError
+    from backend.app.email.otp_service import (
+        OTP_PURPOSE_SIGNUP,
+        OTPIssueError,
+        issue_otp_challenge,
+        mask_email,
+    )
+    from database.models import EmailOTPChallenge
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="resend_otp", limit=10, window_seconds=900)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    challenge_id = str(body.get("challenge_id") or "").strip()
+    if not challenge_id:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "MISSING_CHALLENGE_ID", "message": "A valid challenge_id is required."},
+        )
+
+    existing = db.get(EmailOTPChallenge, challenge_id)
+    # Restrict resend-otp strictly to active/expired signup challenges so password-reset
+    # synthetic challenge IDs cannot be probed as an account-enumeration or masked-email oracle.
+    if (
+        existing is None
+        or existing.purpose != OTP_PURPOSE_SIGNUP
+        or existing.used_at is not None
+        or (existing.invalidated_at is not None and existing.invalidation_reason not in {"expired", "max_attempts"})
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "OTP_CHALLENGE_NOT_FOUND", "message": "Verification challenge is invalid or unavailable."},
+        )
+    account = db.get(UserAccount, existing.user_id)
+    if account is None or not account.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "OTP_CHALLENGE_NOT_FOUND", "message": "Verification challenge is invalid or unavailable."},
+        )
+    if existing.purpose == OTP_PURPOSE_SIGNUP and account.email_verified:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EMAIL_ALREADY_VERIFIED", "message": "This account is already verified. Please sign in."},
+        )
+
+    try:
+        issued = issue_otp_challenge(
+            db,
+            user=account,
+            purpose=existing.purpose,
+            cfg=settings,
+            is_resend=True,
+        )
+    except OutboxCryptoConfigError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "EMAIL_OTP_NOT_CONFIGURED", "message": "Email OTP verification is temporarily unavailable."},
+        ) from exc
+    except OTPIssueError as exc:
+        headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "code": exc.code,
+                "message": exc.message,
+                **({"retry_after_seconds": exc.retry_after_seconds} if exc.retry_after_seconds else {}),
+            },
+            headers=headers,
+        ) from exc
+
+    return {
+        "accepted": True,
+        "challenge_id": issued.challenge.challenge_id,
+        "email_masked": mask_email(account.email),
+        "expires_in": issued.expires_in,
+        "resend_available_in": issued.resend_available_in,
+        "email_delivery_status": issued.delivery.status,
+        "email_dispatched": issued.dispatched_now,
+        "message": "A new verification code has been requested.",
+    }
+
+
+@app.post("/api/v1/auth/forgot-password")
+async def auth_forgot_password(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.crypto import OutboxCryptoConfigError, validate_otp_production_secrets
+    from backend.app.email.otp_service import OTP_PURPOSE_PASSWORD_RESET, OTPIssueError, issue_otp_challenge
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="forgot_password", limit=5, window_seconds=900)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    email = str(body.get("email") or "").strip().lower()
+    if not email or not EMAIL_RE.match(email):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_EMAIL", "message": "Enter a valid email address."},
+        )
+
+    try:
+        validate_otp_production_secrets(settings)
+    except OutboxCryptoConfigError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "EMAIL_OTP_NOT_CONFIGURED", "message": "Password recovery is temporarily unavailable."},
+        ) from exc
+
+    # Opaque fallback challenge ID prevents account enumeration while preserving identical response shape
+    challenge_id = f"otp_{uuid.uuid4().hex[:16]}"
+    expires_in = max(60, int(settings.email_otp_ttl_seconds))
+    resend_in = max(30, int(settings.email_otp_resend_cooldown_seconds))
+
+    account = db.query(UserAccount).filter(UserAccount.email == email, UserAccount.is_active.is_(True)).first()
+    if account is not None:
+        try:
+            issued = issue_otp_challenge(
+                db,
+                user=account,
+                purpose=OTP_PURPOSE_PASSWORD_RESET,
+                cfg=settings,
+                is_resend=False,
+            )
+            challenge_id = issued.challenge.challenge_id
+            expires_in = issued.expires_in
+            resend_in = issued.resend_available_in
+        except OTPIssueError:
+            # Never disclose account-specific rate limit or existence on forgot-password
+            pass
+
+    return {
+        "accepted": True,
+        "challenge_id": challenge_id,
+        "expires_in": expires_in,
+        "resend_available_in": resend_in,
+        "message": "If an account exists for that email, a 6-digit password reset code has been requested.",
+    }
+
+
+@app.post("/api/v1/auth/verify-reset-otp")
+async def auth_verify_reset_otp(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.crypto import OutboxCryptoConfigError
+    from backend.app.email.otp_service import OTP_PURPOSE_PASSWORD_RESET, verify_otp_challenge
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="verify_reset_otp", limit=20, window_seconds=300)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    challenge_id = str(body.get("challenge_id") or "").strip()
+    otp = str(body.get("otp") or "").strip()
+    if not challenge_id or len(otp) != 6 or not otp.isdigit():
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_OTP_FORMAT", "message": "Enter a valid 6-digit numeric reset code."},
+        )
+
+    try:
+        res = verify_otp_challenge(
+            db,
+            challenge_id=challenge_id,
+            otp=otp,
+            expected_purpose=OTP_PURPOSE_PASSWORD_RESET,
+            cfg=settings,
+        )
+    except OutboxCryptoConfigError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "EMAIL_OTP_NOT_CONFIGURED", "message": "Password recovery is temporarily unavailable."},
+        ) from exc
+
+    if not res.ok or not res.reset_token:
+        # Uniform error shape (no remaining_attempts or not_found distinction) prevents account enumeration
+        status_code = 429 if res.reason in {"max_attempts", "cumulative_limit"} else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={
+                "code": "RESET_OTP_RATE_LIMITED" if status_code == 429 else "RESET_OTP_INVALID_OR_EXPIRED",
+                "message": (
+                    "Too many failed password reset attempts. Please wait before trying again."
+                    if status_code == 429
+                    else "Invalid or expired password reset code."
+                ),
+            },
+        )
+
+    return {
+        "verified": True,
+        "reset_token": res.reset_token,
+        "expires_in": res.reset_expires_in,
+        "message": "Reset code verified. You may now set a new password.",
+    }
+
+
+@app.post("/api/v1/auth/reset-password")
+async def auth_reset_password(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.otp_service import consume_password_reset_authorization
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="reset_password", limit=10, window_seconds=300)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    reset_token = str(body.get("reset_token") or "").strip()
+    new_password = str(body.get("new_password") or "")
+    if len(new_password) < 8:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_PASSWORD", "message": "Password must be at least 8 characters."},
+        )
+    try:
+        pw_hash = hash_password(new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_PASSWORD", "message": str(exc)}) from exc
+
+    user, reason = consume_password_reset_authorization(
+        db,
+        raw_reset_token=reset_token,
+        new_password_hash=pw_hash,
+        cfg=settings,
+    )
+    if reason != "reset" or user is None:
+        status_code = 410 if reason in {"expired", "already_used"} else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": f"PASSWORD_RESET_{reason.upper()}", "message": "Password reset authorization is invalid or expired."},
+        )
+
+    clear_session_cookie(response, AUTH_COOKIE_NAME)
+    clear_session_cookie(response, ANON_COOKIE_NAME)
+    return {
+        "reset": True,
+        "message": "Password updated and all prior sessions revoked. Please sign in with your new password.",
+    }
+
+
 @app.post("/api/v1/webhooks/resend")
 async def resend_webhook(request: Request, db: Session = Depends(get_db)):
     from backend.app.email.resend_service import process_resend_webhook_event, verify_resend_webhook_signature
@@ -440,7 +852,7 @@ async def auth_login(
             status_code=403,
             detail={
                 "code": "EMAIL_NOT_VERIFIED",
-                "message": "Verify your email address before signing in. You can request a fresh verification link.",
+                "message": "Verify your email address before signing in. You can request a fresh verification code or link.",
             },
         )
 
@@ -1714,6 +2126,16 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
     if settings.qstash_enabled:
         outbox_flush = _get_qstash_dispatcher().flush_pending_outbox(db, controller=ctrl)
 
+    email_outbox_flush = None
+    if settings.resend_api_key.strip() and settings.resend_from_email.strip():
+        from backend.app.email.resend_service import flush_email_outbox
+
+        try:
+            email_outbox_flush = flush_email_outbox(db, limit=20, cfg=settings)
+        except Exception as exc:
+            db.rollback()
+            email_outbox_flush = {"error": type(exc).__name__}
+
     modal_retriggered = False
     if requires_consumer_dispatch(settings.execution_provider):
         queued_modal = db.query(AsyncValidationJob).filter(AsyncValidationJob.status == "queued").first()
@@ -1729,6 +2151,7 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
         "recovered_jobs": recovered,
         "finalizations_recovered": finalizations_recovered,
         "outbox_flush": outbox_flush,
+        "email_outbox_flush": email_outbox_flush,
         "modal_retriggered": modal_retriggered,
         **reconcile_result,
     }

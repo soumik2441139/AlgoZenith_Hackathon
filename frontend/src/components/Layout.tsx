@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LogIn, LogOut, Menu, User, X } from 'lucide-react';
-import { api } from '../services/api';
+import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
+import { OtpCodeInput } from './auth/OtpCodeInput';
+import { saveOtpChallengeMeta } from '../pages/VerifyOtpPage';
 
 const NAV_ITEMS = [
   { to: '/', label: '01. OVERVIEW', ariaLabel: 'Overview' },
@@ -23,10 +25,12 @@ const HEADER_TITLES: Record<string, string> = {
   '/mistakes': 'MISTAKE MEMORY // KNOWLEDGE GRAPH',
   '/history': 'VALIDATION HISTORY // AUDIT LOG',
   '/settings': 'SETTINGS // SERVICE TELEMETRY',
+  '/verify-email': 'AUTH // EMAIL OTP VERIFICATION',
 };
 
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const { data: status } = useQuery({
@@ -47,10 +51,14 @@ export function Layout({ children }: { children: ReactNode }) {
       : true
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset_otp' | 'reset_pw'>('login');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [resetChallengeId, setResetChallengeId] = useState('');
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -82,18 +90,63 @@ export function Layout({ children }: { children: ReactNode }) {
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setAuthNotice(null);
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
-        await api.authRegister({ email, display_name: displayName, password });
-      } else {
+        const res = await api.authRegister({ email, display_name: displayName, password });
+        if (res.verification_required && res.verification_method === 'email_otp' && res.challenge_id) {
+          const now = Date.now();
+          const challengeState = {
+            challengeId: res.challenge_id,
+            emailMasked: res.email_masked || email,
+            expiresAtMs: now + (res.expires_in || 300) * 1000,
+            resendAvailableAtMs: now + (res.resend_available_in || 60) * 1000,
+            deliveryStatus: res.email_delivery_status,
+          };
+          saveOtpChallengeMeta(challengeState);
+          setAuthModalOpen(false);
+          setPassword('');
+          navigate('/verify-email', { state: challengeState });
+          return;
+        }
+        if (res.verification_required && res.verification_method === 'email_link') {
+          setPassword('');
+          setAuthNotice(res.message || 'Account created. Check your email for your single-use verification link.');
+          setAuthMode('login');
+          return;
+        }
+      } else if (authMode === 'login') {
         await api.authLogin({ email, password });
+        setAuthNotice(null);
+      } else if (authMode === 'forgot') {
+        const res = await api.authForgotPassword({ email });
+        setResetChallengeId(res.challenge_id);
+        setResetOtp('');
+        setAuthNotice(res.message);
+        setAuthMode('reset_otp');
+        return;
+      } else if (authMode === 'reset_otp') {
+        const res = await api.authVerifyResetOtp({ challenge_id: resetChallengeId, otp: resetOtp });
+        setResetToken(res.reset_token);
+        setPassword('');
+        setAuthNotice(res.message);
+        setAuthMode('reset_pw');
+        return;
+      } else if (authMode === 'reset_pw') {
+        const res = await api.authResetPassword({ reset_token: resetToken, new_password: password });
+        setResetToken('');
+        setResetOtp('');
+        setPassword('');
+        setAuthNotice(res.message);
+        setAuthMode('login');
+        return;
       }
       setAuthModalOpen(false);
       setPassword('');
       queryClient.invalidateQueries();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+      setAuthError(formatErrorForDisplay(err));
     } finally {
       setAuthBusy(false);
     }
@@ -404,11 +457,23 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="w-full max-w-sm border-2 border-light-outline bg-light-surface p-5 dark:border-dark-outline dark:bg-dark-surface">
             <div className="flex items-center justify-between border-b-2 border-light-outline pb-3 dark:border-dark-outline">
               <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
-                {authMode === 'login' ? '// SIGN IN TO CODEDNA' : '// CREATE CODEDNA ACCOUNT'}
+                {authMode === 'login'
+                  ? '// SIGN IN TO CODEDNA'
+                  : authMode === 'register'
+                  ? '// CREATE CODEDNA ACCOUNT'
+                  : authMode === 'forgot'
+                  ? '// RECOVER PASSWORD'
+                  : authMode === 'reset_otp'
+                  ? '// VERIFY RESET CODE'
+                  : '// SET NEW PASSWORD'}
               </h2>
               <button
                 type="button"
-                onClick={() => setAuthModalOpen(false)}
+                onClick={() => {
+                  setAuthModalOpen(false);
+                  setAuthError(null);
+                  setAuthNotice(null);
+                }}
                 className="font-mono text-xs uppercase text-ink-muted hover:text-signal-orange"
               >
                 ESC
@@ -428,31 +493,45 @@ export function Layout({ children }: { children: ReactNode }) {
                   />
                 </label>
               )}
-              <label className="block text-[11px] uppercase text-ink-muted">
-                Email
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+              {(authMode === 'login' || authMode === 'register' || authMode === 'forgot') && (
+                <label className="block text-[11px] uppercase text-ink-muted">
+                  Email
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  />
+                </label>
+              )}
+              {authMode === 'reset_otp' && (
+                <OtpCodeInput
+                  value={resetOtp}
+                  onChange={setResetOtp}
+                  disabled={authBusy}
+                  hasError={Boolean(authError)}
+                  label="6-digit password reset code"
                 />
-              </label>
-              <label className="block text-[11px] uppercase text-ink-muted">
-                Password {authMode === 'register' ? '(min 8 chars)' : ''}
-                <input
-                  type="password"
-                  required
-                  minLength={authMode === 'register' ? 8 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
-                />
-              </label>
+              )}
+              {(authMode === 'login' || authMode === 'register' || authMode === 'reset_pw') && (
+                <label className="block text-[11px] uppercase text-ink-muted">
+                  {authMode === 'reset_pw' ? 'New Password (min 8 chars)' : `Password ${authMode === 'register' ? '(min 8 chars)' : ''}`}
+                  <input
+                    type="password"
+                    required
+                    minLength={authMode === 'register' || authMode === 'reset_pw' ? 8 : 1}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  />
+                </label>
+              )}
+              {authNotice && <p className="text-xs text-pass">{authNotice}</p>}
               {authError && <p className="text-xs text-fail">{authError}</p>}
               <button
                 type="submit"
-                disabled={authBusy}
+                disabled={authBusy || (authMode === 'reset_otp' && resetOtp.length !== 6)}
                 className="split-cap-btn flex w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline disabled:opacity-50"
               >
                 <span
@@ -462,23 +541,54 @@ export function Layout({ children }: { children: ReactNode }) {
                   →
                 </span>
                 <span className="flex flex-1 items-center justify-center bg-light-primary py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-                  {authBusy ? 'Processing...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                  {authBusy
+                    ? 'Processing...'
+                    : authMode === 'login'
+                    ? 'Sign In'
+                    : authMode === 'register'
+                    ? 'Create Account'
+                    : authMode === 'forgot'
+                    ? 'Send Reset Code'
+                    : authMode === 'reset_otp'
+                    ? 'Verify Reset Code'
+                    : 'Update Password'}
                 </span>
               </button>
             </form>
-            <div className="mt-3 text-center text-[11px] text-ink-muted">
+            <div className="mt-3 flex flex-col items-center gap-1.5 text-center text-[11px] text-ink-muted">
               {authMode === 'login' ? (
-                <button
-                  type="button"
-                  onClick={() => setAuthMode('register')}
-                  className="uppercase text-signal-orange hover:underline"
-                >
-                  Need an account? Register
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError(null);
+                      setAuthNotice(null);
+                      setAuthMode('register');
+                    }}
+                    className="uppercase text-signal-orange hover:underline"
+                  >
+                    Need an account? Register
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError(null);
+                      setAuthNotice(null);
+                      setAuthMode('forgot');
+                    }}
+                    className="uppercase text-ink-muted hover:text-ink hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setAuthMode('login')}
+                  onClick={() => {
+                    setAuthError(null);
+                    setAuthNotice(null);
+                    setAuthMode('login');
+                  }}
                   className="uppercase text-signal-orange hover:underline"
                 >
                   Already have an account? Sign in

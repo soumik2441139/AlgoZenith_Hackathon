@@ -26,13 +26,21 @@ import httpx
 from sqlalchemy.orm import Session
 
 from backend.app.config.settings import Settings, settings as default_settings
+from backend.app.email.crypto import (
+    OutboxCryptoConfigError,
+    OutboxDecryptionError,
+    build_outbox_aad,
+    decrypt_outbox_payload,
+    encrypt_outbox_payload,
+    get_outbox_encryption_key,
+)
 from backend.app.email.templates import (
     RenderedEmail,
     render_account_verification_email,
     render_verification_confirmed_email,
     render_verification_reminder_email,
 )
-from database.models import EmailDeliveryOutbox, EmailVerificationToken, UserAccount
+from database.models import EmailDeliveryOutbox, EmailOTPChallenge, EmailVerificationToken, UserAccount
 
 _LOG = logging.getLogger("codedna.email")
 RESEND_SEND_URL = "https://api.resend.com/emails"
@@ -112,7 +120,7 @@ def verify_email_token(db: Session, *, raw_token: str) -> tuple[UserAccount | No
     row.used_at = now
     user.email_verified = True
     user.email_verified_at = now
-    # Invalidate any other outstanding tokens for this user.
+    # Invalidate any other outstanding link tokens AND OTP challenges for this user.
     (
         db.query(EmailVerificationToken)
         .filter(
@@ -122,6 +130,23 @@ def verify_email_token(db: Session, *, raw_token: str) -> tuple[UserAccount | No
             EmailVerificationToken.invalidated_at.is_(None),
         )
         .update({EmailVerificationToken.invalidated_at: now}, synchronize_session=False)
+    )
+    (
+        db.query(EmailOTPChallenge)
+        .filter(
+            EmailOTPChallenge.user_id == user.user_id,
+            EmailOTPChallenge.purpose == "signup_verification",
+            EmailOTPChallenge.used_at.is_(None),
+            EmailOTPChallenge.invalidated_at.is_(None),
+        )
+        .update(
+            {
+                EmailOTPChallenge.invalidated_at: now,
+                EmailOTPChallenge.invalidation_reason: "verified_via_link",
+                EmailOTPChallenge.updated_at: now,
+            },
+            synchronize_session=False,
+        )
     )
     db.flush()
     return user, "verified"
@@ -133,6 +158,16 @@ def build_verification_url(raw_token: str, *, cfg: Settings | None = None) -> st
     return f"{base}/verify-email?token={raw_token}"
 
 
+def purge_outbox_payload(delivery: EmailDeliveryOutbox, *, now: datetime | None = None) -> None:
+    """Erase sensitive email payload content from an outbox row while retaining audit metadata."""
+    ts = now or _utcnow()
+    delivery.html_body = ""
+    delivery.text_body = ""
+    delivery.encrypted_payload = None
+    delivery.payload_purged_at = ts
+    delivery.updated_at = ts
+
+
 def enqueue_email_delivery(
     db: Session,
     *,
@@ -140,8 +175,16 @@ def enqueue_email_delivery(
     recipient_email: str,
     rendered: RenderedEmail,
     idempotency_key: str,
+    is_sensitive: bool = False,
+    expires_at: datetime | None = None,
+    cfg: Settings | None = None,
 ) -> tuple[EmailDeliveryOutbox, bool]:
-    """Persist email delivery intent atomically in `email_delivery_outbox` (idempotent)."""
+    """Persist email delivery intent atomically in `email_delivery_outbox` (idempotent).
+
+    When `is_sensitive=True`, rendered HTML and plain-text bodies are encrypted with
+    AES-256-GCM using `EMAIL_OUTBOX_ENCRYPTION_KEY` before persistence and NEVER stored
+    in plaintext columns.
+    """
     existing = (
         db.query(EmailDeliveryOutbox)
         .filter(EmailDeliveryOutbox.idempotency_key == idempotency_key)
@@ -149,16 +192,48 @@ def enqueue_email_delivery(
     )
     if existing is not None:
         return existing, False
+    c = cfg or default_settings
     now = _utcnow()
+    delivery_id = f"eml_{uuid.uuid4().hex[:12]}"
+    norm_recipient = recipient_email.strip().lower()
+
+    encrypted_blob: str | None = None
+    key_version: str | None = None
+    stored_html = rendered.html_body
+    stored_text = rendered.text_body
+
+    if is_sensitive:
+        enc_key = get_outbox_encryption_key(c)
+        aad = build_outbox_aad(
+            delivery_id=delivery_id,
+            idempotency_key=idempotency_key,
+            template_name=rendered.template_name,
+            recipient_email=norm_recipient,
+        )
+        key_version = c.email_outbox_encryption_key_version
+        encrypted_blob = encrypt_outbox_payload(
+            html_body=rendered.html_body,
+            text_body=rendered.text_body,
+            aad=aad,
+            key=enc_key,
+            key_version=key_version,
+        )
+        stored_html = ""
+        stored_text = ""
+
     row = EmailDeliveryOutbox(
-        delivery_id=f"eml_{uuid.uuid4().hex[:12]}",
+        delivery_id=delivery_id,
         idempotency_key=idempotency_key,
         user_id=user_id,
-        recipient_email=recipient_email.strip().lower(),
+        recipient_email=norm_recipient,
         template_name=rendered.template_name,
         subject=rendered.subject,
-        html_body=rendered.html_body,
-        text_body=rendered.text_body,
+        html_body=stored_html,
+        text_body=stored_text,
+        is_sensitive=is_sensitive,
+        encrypted_payload=encrypted_blob,
+        encryption_key_version=key_version,
+        expires_at=expires_at,
         status="pending",
         provider="resend",
         attempts=0,
@@ -172,6 +247,22 @@ def enqueue_email_delivery(
     return row, True
 
 
+def _resolve_outbox_bodies(delivery: EmailDeliveryOutbox, *, cfg: Settings) -> tuple[str, str]:
+    """Decrypt sensitive outbox bodies in memory immediately before Resend dispatch."""
+    if not delivery.is_sensitive:
+        return delivery.html_body, delivery.text_body
+    if not delivery.encrypted_payload:
+        raise OutboxDecryptionError("Sensitive outbox payload has already been purged or is missing.")
+    enc_key = get_outbox_encryption_key(cfg)
+    aad = build_outbox_aad(
+        delivery_id=delivery.delivery_id,
+        idempotency_key=delivery.idempotency_key,
+        template_name=delivery.template_name,
+        recipient_email=delivery.recipient_email,
+    )
+    return decrypt_outbox_payload(envelope=delivery.encrypted_payload, aad=aad, key=enc_key)
+
+
 def dispatch_single_email(
     db: Session,
     delivery: EmailDeliveryOutbox,
@@ -179,13 +270,46 @@ def dispatch_single_email(
     cfg: Settings | None = None,
     http_client: httpx.Client | None = None,
 ) -> bool:
-    """Attempt to deliver one outbox row via the Resend REST API with `Idempotency-Key`."""
+    """Attempt to deliver one outbox row via the Resend REST API with `Idempotency-Key`.
+
+    - Refuses to dispatch expired OTP/sensitive emails; marks them `expired` and purges payload.
+    - Decrypts sensitive payloads strictly in memory and purges `encrypted_payload` upon HTTP 2xx.
+    """
     c = cfg or default_settings
     now = _utcnow()
     if delivery.status in {"sent", "delivered"}:
         return True
+    if delivery.status in {"expired", "failed"}:
+        return False
+    if delivery.expires_at is not None and _as_utc(delivery.expires_at) <= now:
+        delivery.status = "expired"
+        delivery.next_retry_at = None
+        delivery.claimed_by = None
+        delivery.claim_expires_at = None
+        delivery.last_error = "Delivery expired prior to dispatch."
+        if delivery.is_sensitive:
+            purge_outbox_payload(delivery, now=now)
+        else:
+            delivery.updated_at = now
+        db.flush()
+        return False
+
     if not c.resend_api_key.strip() or not c.resend_from_email.strip():
         delivery.last_error = "Resend provider is not configured (missing RESEND_API_KEY or RESEND_FROM_EMAIL)."
+        delivery.claimed_by = None
+        delivery.claim_expires_at = None
+        delivery.updated_at = now
+        db.flush()
+        return False
+
+    try:
+        html_body, text_body = _resolve_outbox_bodies(delivery, cfg=c)
+    except (OutboxDecryptionError, OutboxCryptoConfigError) as exc:
+        delivery.status = "failed"
+        delivery.next_retry_at = None
+        delivery.claimed_by = None
+        delivery.claim_expires_at = None
+        delivery.last_error = f"Outbox payload decryption error: {type(exc).__name__}"
         delivery.updated_at = now
         db.flush()
         return False
@@ -201,8 +325,8 @@ def dispatch_single_email(
         "from": c.resend_from_email.strip(),
         "to": [delivery.recipient_email],
         "subject": delivery.subject,
-        "html": delivery.html_body,
-        "text": delivery.text_body,
+        "html": html_body,
+        "text": text_body,
     }
     try:
         if http_client is not None:
@@ -217,15 +341,24 @@ def dispatch_single_email(
             delivery.provider_message_id = str(body.get("id") or "") or None
             delivery.last_error = None
             delivery.next_retry_at = None
-            delivery.updated_at = _utcnow()
+            delivery.claimed_by = None
+            delivery.claim_expires_at = None
+            if delivery.is_sensitive:
+                purge_outbox_payload(delivery, now=_utcnow())
+            else:
+                delivery.updated_at = _utcnow()
             db.flush()
             return True
 
         err_msg = f"Resend HTTP {resp.status_code}"
         delivery.last_error = err_msg
+        delivery.claimed_by = None
+        delivery.claim_expires_at = None
         if delivery.attempts >= delivery.max_attempts or (400 <= resp.status_code < 500 and resp.status_code != 429):
             delivery.status = "failed"
             delivery.next_retry_at = None
+            if delivery.is_sensitive:
+                purge_outbox_payload(delivery, now=_utcnow())
         else:
             backoff_s = min(900, 30 * (2 ** (delivery.attempts - 1)))
             delivery.next_retry_at = _utcnow() + timedelta(seconds=backoff_s)
@@ -234,9 +367,13 @@ def dispatch_single_email(
         return False
     except Exception as exc:
         delivery.last_error = f"Resend transport error: {type(exc).__name__}"
+        delivery.claimed_by = None
+        delivery.claim_expires_at = None
         if delivery.attempts >= delivery.max_attempts:
             delivery.status = "failed"
             delivery.next_retry_at = None
+            if delivery.is_sensitive:
+                purge_outbox_payload(delivery, now=_utcnow())
         else:
             backoff_s = min(900, 30 * (2 ** (delivery.attempts - 1)))
             delivery.next_retry_at = _utcnow() + timedelta(seconds=backoff_s)
@@ -245,34 +382,70 @@ def dispatch_single_email(
         return False
 
 
+def claim_pending_email_deliveries(
+    db: Session,
+    *,
+    worker_id: str,
+    limit: int = 20,
+    lease_seconds: int = 45,
+) -> list[str]:
+    """Atomically claim due pending outbox rows using `FOR UPDATE SKIP LOCKED` on PostgreSQL.
+
+    Commits the claim lease before external Resend HTTP calls so DB locks are never held
+    across network I/O and concurrent replicas cannot double-claim the same email.
+    """
+    now = _utcnow()
+    lease_until = now + timedelta(seconds=max(10, int(lease_seconds)))
+    q = (
+        db.query(EmailDeliveryOutbox)
+        .filter(
+            EmailDeliveryOutbox.status == "pending",
+            (EmailDeliveryOutbox.next_retry_at.is_(None) | (EmailDeliveryOutbox.next_retry_at <= now)),
+            (EmailDeliveryOutbox.claim_expires_at.is_(None) | (EmailDeliveryOutbox.claim_expires_at <= now)),
+        )
+        .order_by(EmailDeliveryOutbox.created_at.asc())
+        .limit(max(1, int(limit)))
+    )
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        q = q.with_for_update(skip_locked=True)
+    rows = q.all()
+    claimed_ids: list[str] = []
+    for row in rows:
+        row.claimed_by = worker_id[:128]
+        row.claim_expires_at = lease_until
+        row.updated_at = now
+        claimed_ids.append(row.delivery_id)
+    db.commit()
+    return claimed_ids
+
+
 def flush_email_outbox(
     db: Session,
     *,
     limit: int = 20,
     cfg: Settings | None = None,
     http_client: httpx.Client | None = None,
+    worker_id: str | None = None,
 ) -> dict[str, int]:
-    """Retry due pending email deliveries from `email_delivery_outbox`."""
-    now = _utcnow()
-    rows = (
-        db.query(EmailDeliveryOutbox)
-        .filter(
-            EmailDeliveryOutbox.status == "pending",
-            (EmailDeliveryOutbox.next_retry_at.is_(None) | (EmailDeliveryOutbox.next_retry_at <= now)),
-        )
-        .order_by(EmailDeliveryOutbox.created_at.asc())
-        .limit(max(1, int(limit)))
-        .all()
-    )
+    """Claim and dispatch due pending email deliveries from `email_delivery_outbox`."""
+    claimer = worker_id or f"outbox-{uuid.uuid4().hex[:8]}"
+    claimed_ids = claim_pending_email_deliveries(db, worker_id=claimer, limit=limit)
     sent = 0
     failed = 0
-    for row in rows:
-        if dispatch_single_email(db, row, cfg=cfg, http_client=http_client):
+    expired = 0
+    for delivery_id in claimed_ids:
+        row = db.get(EmailDeliveryOutbox, delivery_id)
+        if row is None:
+            continue
+        ok = dispatch_single_email(db, row, cfg=cfg, http_client=http_client)
+        db.commit()
+        if ok:
             sent += 1
+        elif row.status == "expired":
+            expired += 1
         else:
             failed += 1
-    db.commit()
-    return {"checked": len(rows), "sent": sent, "failed": failed}
+    return {"checked": len(claimed_ids), "sent": sent, "failed": failed, "expired": expired}
 
 
 def verify_resend_webhook_signature(
@@ -343,8 +516,9 @@ def process_resend_webhook_event(db: Session, payload: dict[str, Any]) -> dict[s
         return {"processed": False, "reason": "ignored_event_type", "event_type": event_type}
 
     now = _utcnow()
-    # Idempotent: do not regress a delivered record on out-of-order delayed event.
-    if row.status == "delivered" and next_status == "pending":
+    # Idempotent: never regress already-sent/delivered or purged outbox rows back to pending
+    # (otherwise reconciler would re-claim a purged sensitive row and mark it failed).
+    if next_status == "pending" and (row.status in {"sent", "delivered"} or row.payload_purged_at is not None):
         return {"processed": True, "idempotent_noop": True, "status": row.status}
 
     row.status = next_status
@@ -436,6 +610,9 @@ def enqueue_and_try_send_verification(
         recipient_email=user.email,
         rendered=rendered,
         idempotency_key=f"verify:{token_row.token_id}",
+        is_sensitive=bool(c.email_outbox_encryption_key.strip()),
+        expires_at=token_row.expires_at,
+        cfg=c,
     )
     db.commit()
     sent_now = dispatch_single_email(db, delivery, cfg=c, http_client=http_client)
