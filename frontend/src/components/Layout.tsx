@@ -1,98 +1,34 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Activity,
-  Brain,
-  Code2,
-  Cpu,
-  Dna,
-  History,
-  LayoutDashboard,
-  LogIn,
-  LogOut,
-  Settings,
-  ShieldAlert,
-  User,
-} from 'lucide-react';
+import { LogIn, LogOut, Menu, User, X } from 'lucide-react';
 import { api } from '../services/api';
+import { CommandPalette } from './layout/CommandPalette';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard },
-  { to: '/workspace', label: 'Programmer Workspace', icon: Code2 },
-  { to: '/problem-setter', label: 'Problem Setter', icon: ShieldAlert },
-  { to: '/mistakes', label: 'Mistake Memory', icon: Brain },
-  { to: '/history', label: 'Validation History', icon: History },
-  { to: '/settings', label: 'Settings & Status', icon: Settings },
+  { to: '/', label: '01. OVERVIEW', ariaLabel: 'Overview' },
+  { to: '/workspace', label: '02. WORKSPACE', ariaLabel: 'Programmer Workspace' },
+  { to: '/validation', label: '03. VALIDATION', ariaLabel: 'Validation Investigation' },
+  { to: '/problem-setter', label: '04. MUTATION LAB', ariaLabel: 'Problem Setter' },
+  { to: '/mistakes', label: '05. MISTAKE GRAPH', ariaLabel: 'Mistake Memory' },
+  { to: '/history', label: '06. HISTORY', ariaLabel: 'Validation History' },
+  { to: '/settings', label: '07. SETTINGS', ariaLabel: 'Settings & Status' },
 ];
 
-const TITLES: Record<string, string> = {
-  '/': 'Overview',
-  '/workspace': 'Programmer Workspace',
-  '/problem-setter': 'Problem Setter Workspace',
-  '/mistakes': 'Persistent Mistake Memory',
-  '/history': 'Validation History',
-  '/settings': 'Settings & Service Status',
+const HEADER_TITLES: Record<string, string> = {
+  '/': 'COMMAND CENTER // TELEMETRY',
+  '/workspace': 'PROGRAMMER WORKSPACE // C++17',
+  '/validation': 'VALIDATION // INVESTIGATION',
+  '/problem-setter': 'MUTATION LAB // ADVERSARIAL SUITE',
+  '/mistakes': 'MISTAKE MEMORY // KNOWLEDGE GRAPH',
+  '/history': 'VALIDATION HISTORY // AUDIT LOG',
+  '/settings': 'SETTINGS // SERVICE TELEMETRY',
 };
-
-function StatusDot({
-  status,
-  mode,
-  label,
-  badgeOverride,
-  toneOverride,
-}: {
-  status?: string;
-  mode?: string;
-  label: string;
-  badgeOverride?: string;
-  toneOverride?: 'pass' | 'warn' | 'fail';
-}) {
-  const isOk = status === 'ok';
-  const isWarn =
-    status === 'degraded' ||
-    status === 'not_configured' ||
-    status === 'paused' ||
-    status === 'disabled' ||
-    status === 'starting';
-  const tone =
-    toneOverride ||
-    (isOk ? (mode === 'mock' ? 'warn' : 'pass') : isWarn ? 'warn' : 'fail');
-  const dotColor = tone === 'pass' ? 'bg-pass' : tone === 'warn' ? 'bg-warn' : 'bg-fail';
-  const badgeText =
-    badgeOverride ||
-    (isOk
-      ? mode === 'mock'
-        ? 'MOCK'
-        : 'LIVE'
-      : status === 'paused'
-      ? 'PAUSED'
-      : status === 'disabled'
-      ? 'FALLBACK'
-      : status === 'starting'
-      ? 'STARTING'
-      : status === 'degraded'
-      ? 'DEGRADED'
-      : status === 'not_configured'
-      ? 'UNSET'
-      : 'OFF');
-  return (
-    <div
-      className="flex items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs"
-      title={`${label}: ${status || 'checking'} (${badgeText})`}
-    >
-      <span className={`h-2 w-2 rounded-full ${dotColor}`} />
-      <span className="text-ink-muted">{label}</span>
-      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-        {badgeText}
-      </span>
-    </div>
-  );
-}
 
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const queryClient = useQueryClient();
+
   const { data: status } = useQuery({
     queryKey: ['services-status'],
     queryFn: api.getServicesStatus,
@@ -105,6 +41,11 @@ export function Layout({ children }: { children: ReactNode }) {
     retry: false,
   });
 
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    typeof document !== 'undefined'
+      ? document.documentElement.classList.contains('dark')
+      : true
+  );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -112,6 +53,31 @@ export function Layout({ children }: { children: ReactNode }) {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const toggleTheme = () => {
+    const nextDark = !document.documentElement.classList.contains('dark');
+    if (nextDark) document.documentElement.classList.add('dark');
+    else document.documentElement.classList.remove('dark');
+    try {
+      localStorage.setItem('codedna-theme', nextDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+    setIsDark(nextDark);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -149,97 +115,205 @@ export function Layout({ children }: { children: ReactNode }) {
     }
   };
 
-  const title = TITLES[location.pathname] || 'CodeDNA';
+  // Full-bleed Landing Page uses its own Stitch blueprint navbar
+  if (location.pathname === '/landing') {
+    return <>{children}</>;
+  }
+
+  const headerTitle = HEADER_TITLES[location.pathname] || 'CODEDNA.SYS // LAB';
+  const engineStatus = status?.validation_engine.status;
+  const engineOnline = engineStatus === 'ok';
+  const enginePaused =
+    engineStatus === 'paused' || Boolean(status?.validation_engine.emergency_stop);
+  const engineHeaderLabel =
+    status?.validation_engine.mode === 'mock'
+      ? 'MOCK'
+      : enginePaused
+      ? 'PAUSED'
+      : engineOnline
+      ? 'READY'
+      : engineStatus === 'starting'
+      ? 'STARTING'
+      : 'OFF';
+
+  const aiDetails = status?.ai_service.details || {};
+  const aiStatus = status?.ai_service.status;
+  const aiExternalEnabled =
+    status?.ai_service.external_ai_enabled ??
+    (typeof aiDetails.external_ai_enabled === 'boolean' ? aiDetails.external_ai_enabled : undefined);
+  const aiCredsConfigured =
+    status?.ai_service.credentials_configured ??
+    (typeof aiDetails.credentials_configured === 'boolean' ? aiDetails.credentials_configured : undefined);
+  const aiIsFallback =
+    (aiStatus === 'ok' || aiStatus === 'disabled') &&
+    status?.ai_service.mode !== 'mock' &&
+    (aiStatus === 'disabled' ||
+      aiExternalEnabled === false ||
+      status?.ai_service.fallback_active === true ||
+      status?.ai_service.provider_mode === 'fallback' ||
+      status?.ai_service.provider_mode === 'deterministic_only');
+  const aiHeaderLabel =
+    status?.ai_service.mode === 'mock'
+      ? 'MOCK'
+      : aiIsFallback
+      ? 'FALLBACK'
+      : aiStatus === 'ok' && aiExternalEnabled && aiCredsConfigured
+      ? 'LIVE'
+      : aiStatus === 'starting'
+      ? 'STARTING'
+      : 'OFF';
+  const aiMode = aiHeaderLabel;
 
   return (
-    <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-surface lg:flex">
-        <div className="flex h-14 items-center gap-2.5 border-b border-border px-4">
-          <div className="flex h-8 w-8 items-center justify-center rounded-md border border-engine/40 bg-engine/10 text-engine">
-            <Dna className="h-4 w-4" />
+    <div className="flex min-h-screen bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background font-mono">
+      {/* 256px BRUTALIST SIDEBAR */}
+      <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col justify-between border-r-2 border-light-outline bg-light-surface/90 backdrop-blur-[1px] dark:border-dark-outline dark:bg-dark-surface/90 lg:flex">
+        <div>
+          <div className="flex h-14 items-center gap-2 border-b-2 border-light-outline px-4 dark:border-dark-outline">
+            <span className="inline-block h-3.5 w-3.5 border-2 border-light-outline bg-signal-orange dark:border-dark-outline" />
+            <Link
+              to="/landing"
+              className="font-mono text-[15px] font-bold uppercase tracking-tight text-light-on-surface hover:text-signal-orange dark:text-dark-on-surface"
+            >
+              CODEDNA<span className="text-signal-orange">.SYS</span>
+            </Link>
           </div>
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-ink">CodeDNA</div>
-            <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-              Adversarial Lab
-            </div>
-          </div>
+
+          <nav className="space-y-1 p-3" aria-label="Main navigation">
+            {NAV_ITEMS.map(({ to, label, ariaLabel }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={to === '/'}
+                aria-label={ariaLabel}
+                className={({ isActive }) =>
+                  `ui-btn flex items-center justify-between px-3 py-2 font-mono text-xs uppercase tracking-wider ${
+                    isActive
+                      ? 'border-2 border-light-outline bg-light-primary text-light-on-primary font-semibold dark:border-dark-outline dark:bg-dark-primary dark:text-dark-on-primary'
+                      : 'border-2 border-transparent text-light-on-surface-variant hover:border-light-outline hover:text-light-on-surface dark:text-dark-on-surface-variant dark:hover:border-dark-outline dark:hover:text-dark-on-surface'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <span>{label}</span>
+                    {isActive && <span className="inline-block h-2 w-2 bg-signal-orange" />}
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </nav>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3" aria-label="Main navigation">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              className={({ isActive }) =>
-                `ui-btn flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium ${
-                  isActive
-                    ? 'border border-border-strong bg-elevated text-ink'
-                    : 'border border-transparent text-ink-muted hover:bg-elevated/60 hover:text-ink'
-                }`
-              }
+        {/* Bottom Sandbox Engine Telemetry Box */}
+        <div className="space-y-1.5 border-t-2 border-light-outline bg-light-surface-container-low p-3 dark:border-dark-outline dark:bg-dark-surface-container">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold uppercase tracking-wider">SANDBOX ENGINE</span>
+            <span
+              className={`font-bold uppercase ${
+                engineOnline ? 'text-pass' : engineStatus === 'paused' ? 'text-warn' : 'text-fail'
+              }`}
             >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span>{label}</span>
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="border-t border-border p-3 text-[11px] text-ink-subtle">
-          <div className="flex items-center gap-1.5 font-medium text-ink-muted">
-            <Cpu className="h-3.5 w-3.5 text-engine" />
-            <span>AI hypothesizes.</span>
+              {engineOnline ? 'ONLINE' : (engineStatus || 'OFFLINE').toUpperCase()}
+            </span>
           </div>
-          <div className="mt-0.5 pl-5">Engine verifies. You learn.</div>
+          <div className="flex items-center justify-between text-[11px] text-ink-muted">
+            <span>AI SERVICE</span>
+            <span className="uppercase">
+              {status?.ai_service.mode === 'mock' ? 'MOCK' : aiMode}
+            </span>
+          </div>
+          <div className="border-t border-border pt-1 text-[11px] text-ink-muted">
+            g++ 13.2 // C++17
+          </div>
         </div>
       </aside>
 
-      {/* Main area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-border bg-surface/95 px-4 backdrop-blur-sm lg:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-engine/40 bg-engine/10 text-engine lg:hidden">
-              <Dna className="h-3.5 w-3.5" />
-            </div>
-            <h1 className="text-sm font-semibold tracking-tight text-ink">{title}</h1>
+      {/* MAIN CONTENT WITH DOT-MATRIX GRID */}
+      <div className="dot-grid-bg flex min-w-0 flex-1 flex-col">
+        {/* 56px TOPBAR */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-light-surface px-4 dark:border-dark-outline dark:bg-dark-surface lg:px-6">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileMenuOpen(true)}
+              className="border-2 border-light-outline bg-light-surface p-1.5 dark:border-dark-outline dark:bg-dark-surface lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <span className="inline-block h-2 w-2 bg-signal-orange" />
+            <h1 className="truncate font-mono text-xs font-semibold uppercase tracking-wider">
+              {headerTitle}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto">
-            {(() => {
-              const ai = status?.ai_service;
-              const aiFallback =
-                (ai?.status === 'ok' || ai?.status === 'disabled') &&
-                ai.mode !== 'mock' &&
-                (ai.status === 'disabled' ||
-                  ai.external_ai_enabled === false ||
-                  ai.fallback_active === true ||
-                  ai.provider_mode === 'fallback' ||
-                  ai.provider_mode === 'deterministic_only');
-              return (
-                <StatusDot
-                  label="AI"
-                  status={ai?.status}
-                  mode={ai?.mode}
-                  badgeOverride={aiFallback ? 'FALLBACK' : undefined}
-                  toneOverride={aiFallback ? 'warn' : undefined}
-                />
-              );
-            })()}
-            <StatusDot
-              label="Engine"
-              status={status?.validation_engine.status}
-              mode={status?.validation_engine.mode}
-            />
-            <div className="hidden items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs text-ink-muted sm:flex">
-              <Activity className="h-3.5 w-3.5 text-pass" />
-              <span className="font-mono text-[10px]">C++17</span>
-            </div>
+          <div className="flex items-center gap-2">
+            <span className="hidden items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2 py-1 font-mono text-[10px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-surface-container xl:inline-flex">
+              <span className="text-ink-muted">AI</span>
+              <span
+                className={
+                  aiHeaderLabel === 'LIVE'
+                    ? 'text-pass'
+                    : aiHeaderLabel === 'FALLBACK' || aiHeaderLabel === 'MOCK'
+                    ? 'text-warn'
+                    : 'text-fail'
+                }
+              >
+                {aiHeaderLabel}
+              </span>
+            </span>
+            <span className="hidden items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2 py-1 font-mono text-[10px] font-semibold uppercase dark:border-dark-outline dark:bg-dark-surface-container xl:inline-flex">
+              <span className="text-ink-muted">ENGINE</span>
+              <span
+                className={
+                  engineHeaderLabel === 'READY'
+                    ? 'text-pass'
+                    : engineHeaderLabel === 'PAUSED' || engineHeaderLabel === 'MOCK'
+                    ? 'text-warn'
+                    : 'text-fail'
+                }
+              >
+                {engineHeaderLabel}
+              </span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden border-2 border-light-outline bg-light-surface-container-low px-2.5 py-1 font-mono text-[11px] font-semibold uppercase hover:border-signal-orange dark:border-dark-outline dark:bg-dark-surface-container md:inline-block"
+            >
+              CMD + K
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle Light and Dark Mode"
+              className="flex items-center gap-1.5 border-2 border-light-outline bg-light-surface px-2.5 py-1 font-mono text-[11px] font-semibold uppercase hover:bg-light-surface-container dark:border-dark-outline dark:bg-dark-surface dark:hover:bg-dark-surface-container"
+            >
+              <span className="inline-block h-2 w-2 bg-signal-orange" />
+              <span>{isDark ? 'DARK' : 'LIGHT'}</span>
+            </button>
+
+            <Link
+              to="/workspace"
+              className="split-cap-btn hidden items-stretch border-2 border-light-outline font-mono text-[11px] font-semibold uppercase dark:border-dark-outline sm:inline-flex"
+            >
+              <span className="flex w-7 items-center justify-center border-r-2 border-light-outline bg-signal-orange font-bold text-on-signal-orange dark:border-dark-outline">
+                <span className="cap-arrow inline-block">→</span>
+              </span>
+              <span className="flex items-center bg-light-primary px-2.5 py-1 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+                NEW CHALLENGE
+              </span>
+            </Link>
+
             {authUser?.authenticated ? (
-              <div className="flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs text-ink">
-                <User className="h-3.5 w-3.5 text-engine" />
-                <span className="max-w-[110px] truncate text-[11px]">{authUser.display_name || authUser.email}</span>
+              <div className="flex items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2.5 py-1 text-[11px] dark:border-dark-outline dark:bg-dark-surface-container">
+                <User className="h-3.5 w-3.5 text-signal-orange" />
+                <span className="hidden max-w-[96px] truncate sm:inline">
+                  {authUser.display_name || authUser.email}
+                </span>
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -257,60 +331,92 @@ export function Layout({ children }: { children: ReactNode }) {
                   setAuthMode('login');
                   setAuthModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-border"
+                className="inline-flex items-center gap-1.5 border-2 border-light-outline bg-light-surface-container-low px-2.5 py-1 text-[11px] font-semibold uppercase hover:border-signal-orange dark:border-dark-outline dark:bg-dark-surface-container"
               >
-                <LogIn className="h-3.5 w-3.5 text-engine" />
-                <span>Sign In</span>
+                <LogIn className="h-3.5 w-3.5 text-signal-orange" />
+                <span>SIGN IN</span>
               </button>
             )}
           </div>
         </header>
 
-        {/* Mobile quick nav */}
-        <nav className="flex gap-1 overflow-x-auto border-b border-border bg-surface px-3 py-2 lg:hidden">
-          {NAV_ITEMS.map(({ to, label }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              className={({ isActive }) =>
-                `shrink-0 rounded-md px-2.5 py-1 text-xs font-medium ${
-                  isActive ? 'bg-elevated text-ink' : 'text-ink-muted'
-                }`
-              }
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 z-40 flex bg-black/75 lg:hidden"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <aside
+              className="flex h-full w-64 flex-col border-r-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface"
+              onClick={(e) => e.stopPropagation()}
             >
-              {label}
-            </NavLink>
-          ))}
-        </nav>
+              <div className="flex h-14 items-center justify-between border-b-2 border-light-outline px-4 dark:border-dark-outline">
+                <span className="font-mono text-sm font-bold uppercase">
+                  CODEDNA<span className="text-signal-orange">.SYS</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="border border-border-strong p-1"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <nav className="flex-1 space-y-1 p-3">
+                {NAV_ITEMS.map(({ to, label, ariaLabel }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    end={to === '/'}
+                    aria-label={ariaLabel}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center justify-between px-3 py-2 font-mono text-xs uppercase ${
+                        isActive
+                          ? 'border-2 border-light-outline bg-light-primary text-light-on-primary dark:border-dark-outline dark:bg-dark-primary dark:text-dark-on-primary'
+                          : 'text-ink-muted hover:text-ink'
+                      }`
+                    }
+                  >
+                    <span>{label}</span>
+                  </NavLink>
+                ))}
+              </nav>
+            </aside>
+          </div>
+        )}
 
-        <div className="border-b border-border/60 bg-surface/60 px-4 py-1.5 text-[11px] text-ink-subtle lg:px-6">
+        <div className="relative z-20 border-b border-border bg-surface-subtle/90 px-4 py-1 text-[11px] text-ink-muted backdrop-blur-[1px] lg:px-6">
           {authUser?.authenticated
-            ? `Signed in as ${authUser.email} — submissions, history, and Mistake Memory are scoped to your account.`
-            : 'Anonymous demo session (server-isolated cookie). Sign in to keep your own persistent account history; avoid pasting private code in anonymous mode.'}
+            ? `Signed in as ${authUser.email} — account-scoped history & mistake memory`
+            : 'Anonymous demo session (cookie-isolated) — sign in for persistent account history'}
         </div>
 
         <main className="flex-1 p-4 lg:p-6">{children}</main>
       </div>
 
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-lg border border-border-strong bg-surface p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-ink">
-                {authMode === 'login' ? 'Sign in to CodeDNA' : 'Create CodeDNA Account'}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-sm border-2 border-light-outline bg-light-surface p-5 dark:border-dark-outline dark:bg-dark-surface">
+            <div className="flex items-center justify-between border-b-2 border-light-outline pb-3 dark:border-dark-outline">
+              <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
+                {authMode === 'login' ? '// SIGN IN TO CODEDNA' : '// CREATE CODEDNA ACCOUNT'}
               </h2>
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(false)}
-                className="text-xs text-ink-muted hover:text-ink"
+                className="font-mono text-xs uppercase text-ink-muted hover:text-signal-orange"
               >
-                Close
+                ESC
               </button>
             </div>
             <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
               {authMode === 'register' && (
-                <label className="block text-xs text-ink-muted">
+                <label className="block text-[11px] uppercase text-ink-muted">
                   Display Name
                   <input
                     type="text"
@@ -318,21 +424,21 @@ export function Layout({ children }: { children: ReactNode }) {
                     minLength={2}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
                   />
                 </label>
               )}
-              <label className="block text-xs text-ink-muted">
+              <label className="block text-[11px] uppercase text-ink-muted">
                 Email
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
                 />
               </label>
-              <label className="block text-xs text-ink-muted">
+              <label className="block text-[11px] uppercase text-ink-muted">
                 Password {authMode === 'register' ? '(min 8 chars)' : ''}
                 <input
                   type="password"
@@ -340,25 +446,41 @@ export function Layout({ children }: { children: ReactNode }) {
                   minLength={authMode === 'register' ? 8 : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="mt-1 w-full rounded border border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
                 />
               </label>
               {authError && <p className="text-xs text-fail">{authError}</p>}
               <button
                 type="submit"
                 disabled={authBusy}
-                className="w-full rounded-md bg-engine px-3 py-2 text-xs font-semibold text-canvas hover:bg-engine/90 disabled:opacity-50"
+                className="split-cap-btn flex w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline disabled:opacity-50"
               >
-                {authBusy ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                <span
+                  aria-hidden="true"
+                  className="flex w-9 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-on-signal-orange dark:border-dark-outline"
+                >
+                  →
+                </span>
+                <span className="flex flex-1 items-center justify-center bg-light-primary py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+                  {authBusy ? 'Processing...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                </span>
               </button>
             </form>
-            <div className="mt-3 text-center text-xs text-ink-muted">
+            <div className="mt-3 text-center text-[11px] text-ink-muted">
               {authMode === 'login' ? (
-                <button type="button" onClick={() => setAuthMode('register')} className="text-engine hover:underline">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('register')}
+                  className="uppercase text-signal-orange hover:underline"
+                >
                   Need an account? Register
                 </button>
               ) : (
-                <button type="button" onClick={() => setAuthMode('login')} className="text-engine hover:underline">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('login')}
+                  className="uppercase text-signal-orange hover:underline"
+                >
                   Already have an account? Sign in
                 </button>
               )}

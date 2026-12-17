@@ -124,6 +124,7 @@ export interface Explanation {
   inferred_assumption?: string | null;
   suggested_category?: string | null;
   verification_status: string;
+  evidence_diagnosis?: Record<string, unknown> | null;
   data_source: string;
   is_simulated: boolean;
 }
@@ -207,6 +208,11 @@ export interface ValidationSession {
     tests_passed?: number;
     tests_failed?: number;
     tests_inconclusive?: number;
+    tests_reference_failed?: number;
+    tests_infrastructure_failed?: number;
+    tests_budget_exhausted?: number;
+    tests_unexecuted?: number;
+    counterexample_verified?: boolean;
     duration_ms?: number | null;
     strategies_used?: string[];
     seed?: number | null;
@@ -308,6 +314,20 @@ export interface ServicesStatus {
     location?: string;
     error?: string;
   };
+  email_delivery?: {
+    status: 'configured' | 'not_configured' | 'degraded' | 'unavailable' | string;
+    provider: string;
+    verification_required: boolean;
+    configured: boolean;
+    details?: Record<string, unknown>;
+  };
+  observability?: {
+    provider: string;
+    status: 'configured' | 'not_configured' | string;
+    environment?: string;
+    release?: string;
+    note?: string;
+  };
   config: {
     use_mock_ai: boolean;
     use_mock_validation: boolean;
@@ -359,4 +379,64 @@ export interface AsyncJobStatus {
   started_at?: string | null;
   completed_at?: string | null;
   updated_at?: string | null;
+}
+
+export interface IntegrationStatusItem {
+  integration_id: string;
+  display_name: string;
+  category: string;
+  readiness: 'ready' | 'configured_awaiting_credentials' | 'foundation_only' | 'disabled' | string;
+  enabled: boolean;
+  summary: string;
+  capabilities: string[];
+  missing_configuration: string[];
+}
+
+export interface PlatformCapabilityItem {
+  platform_id: string;
+  display_name: string;
+  supports_problem_search: boolean;
+  supports_direct_api_metadata: boolean;
+  supports_direct_statement_fetch: boolean;
+  supports_direct_sample_fetch: boolean;
+  supports_competitive_companion_import: boolean;
+  supports_manual_structured_import: boolean;
+  requires_authentication: boolean;
+  rate_limit_note: string;
+  data_restrictions: string[];
+  known_limitations: string[];
+}
+
+export interface IntegrationsStatusResponse {
+  integrations: IntegrationStatusItem[];
+  platforms: PlatformCapabilityItem[];
+}
+
+export interface ImportedProblemRecord {
+  import_id: string;
+  problem_id: string;
+  platform: string;
+  external_problem_id: string;
+  title: string;
+  original_url?: string | null;
+  source_attribution: string;
+  tags: string[];
+  difficulty?: string | null;
+  sample_count: number;
+  user_modified: boolean;
+  imported_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface GitHubConnectionResponse {
+  integration: IntegrationStatusItem;
+  connection: {
+    provider: string;
+    status: 'connected' | 'disconnected' | 'revoked' | 'expired' | string;
+    external_username?: string | null;
+    scopes: string[];
+    last_synced_at?: string | null;
+    revoked_at?: string | null;
+    has_token_stored: boolean;
+  };
 }

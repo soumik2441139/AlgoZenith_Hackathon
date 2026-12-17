@@ -1,14 +1,18 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import re
 from time import monotonic
 from typing import Protocol
 
+from .batch_protocol import BatchCaseInput, BatchExecutionOutcome
 from .inputs import TestCase, complexity, generate_tests, make_case, parse_input, reductions
 from .models import (
     CaseEvidence, Counterexample, ExecutionResult, GeneratedTests, GenerateRequest, Limits,
     MutantResult, MutationReport, MutationRequest, Replay, StructuredError, Submission,
     ValidationReport, ValidationRequest, WorkRequest,
 )
+from .telemetry import WorkflowTelemetry
+from .test_generation import generate_v2
 
 OUTPUT_WHITESPACE = re.compile(r"[^ \t\n\r\v\f]+", re.ASCII)
 VERIFIED = {"wrong_answer", "runtime_error", "timeout", "memory_limit", "output_limit"}
@@ -102,6 +106,28 @@ class _Work:
                                        workflow_deadline=self.deadline)
         return self.runner.compile(submission.source, self.limits.compile_seconds)
 
+    def supports_compile_and_run_batch(self) -> bool:
+        return callable(getattr(self.runner, "compile_and_run_batch", None))
+
+    def compile_and_run_batch(
+        self,
+        submission: Submission,
+        cases: list[TestCase],
+    ) -> BatchExecutionOutcome | None:
+        if self.deadline - monotonic() < self.limits.run_seconds:
+            return None
+        batch_inputs = [
+            BatchCaseInput(case_id=c.id, stdin=c.stdin, timeout_seconds=float(self.limits.run_seconds))
+            for c in cases
+        ]
+        return self.runner.compile_and_run_batch(
+            submission.source,
+            batch_inputs,
+            self.limits.compile_seconds,
+            self.limits.run_seconds,
+            workflow_deadline=self.deadline,
+        )
+
     def run(self, artifact: bytes, case: TestCase, deadline: float | None = None) -> ExecutionResult | None:
         stop = self.deadline if deadline is None else min(self.deadline, deadline)
         if stop - monotonic() < self.limits.run_seconds:
@@ -133,40 +159,138 @@ class Engine:
         return report
 
     def _validate(self, work: _Work, request: ValidationRequest, stdin: str | None) -> ValidationReport:
-        suite = generate(request) if stdin is None else GeneratedTests(
-            seed=request.seed, warnings=[],
-            cases=[make_case(request.problem, parse_input(request.problem, stdin), "provided")],
+        t_gen = monotonic()
+        if stdin is None:
+            suite, gen_meta = generate_v2(
+                request,
+                profile=request.validation_profile,
+                historical_mistake_categories=request.historical_mistake_categories,
+            )
+        else:
+            suite = GeneratedTests(
+                seed=request.seed, warnings=[],
+                cases=[make_case(request.problem, parse_input(request.problem, stdin), "provided")],
+            )
+            gen_meta = {
+                "profile": request.validation_profile,
+                "seed": int(request.seed),
+                "requested_count": 1,
+                "effective_count": 1,
+                "generated_count": 1,
+                "unique_count": 1,
+                "deduplicated_count": 0,
+                "category_coverage": {"provided": 1},
+                "strategies_used": ["provided"],
+                "exhaustive": False,
+            }
+        gen_s = monotonic() - t_gen
+
+        telemetry = WorkflowTelemetry(
+            mode="programmer",
+            provider=getattr(self.runner, "provider_name", self.runner.identity()),
+            protocol_version="2.0" if work.supports_compile_and_run_batch() else "1.0",
+            validation_profile=request.validation_profile,
+            test_generation_s=gen_s,
+            tests_generated=int(gen_meta.get("generated_count", len(suite.cases))),
+            tests_unique=int(gen_meta.get("unique_count", len(suite.cases))),
+            tests_deduplicated=int(gen_meta.get("deduplicated_count", 0)),
         )
+
         report = ValidationReport(
             problem=request.problem, candidate_id=request.candidate.id, verdict="inconclusive",
             planned_cases=len(suite.cases), complete=False, warnings=suite.warnings,
+            validation_profile=request.validation_profile,
+            generation_metadata=gen_meta,
             replay=self._replay(request, [request.candidate], suite.cases),
         )
         if not suite.cases:
             report.error = StructuredError(code="no_valid_tests", message="No valid inputs were generated.")
-            return report
-
-        reference, report.reference_compile = work.compile(request.reference)
-        if reference is None:
-            report.error = self._compile_error(report.reference_compile, reference=True)
-            return report
-        candidate, report.candidate_compile = work.compile(request.candidate)
-        if candidate is None:
-            report.error = self._compile_error(report.candidate_compile)
+            telemetry.total_s = round(monotonic() - work.started, 4)
+            report.metrics = telemetry.to_dict()
             return report
 
         comparator = COMPARATORS[request.problem.comparator]
-        for case in suite.cases:
-            evidence = self._compare(work, case, reference, candidate, comparator)
-            if evidence is None:
-                report.error = _budget_error()
-                break
-            report.cases.append(evidence)
-            if report.first_failure_ms is None and evidence.outcome in VERIFIED:
-                report.first_failure_ms = work.elapsed_ms()
-            if evidence.outcome == "infrastructure_error":
-                report.error = _sandbox_error()
-                break
+        reference: bytes | None = None
+        candidate: bytes | None = None
+
+        if work.supports_compile_and_run_batch():
+            # Performance V2: Exactly TWO isolated sandboxes (Sandbox A = Reference, Sandbox B = Candidate)
+            # executing concurrently; each compiles ONCE and runs every testcase in a fresh child process.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ref_fut = pool.submit(work.compile_and_run_batch, request.reference, suite.cases)
+                cand_fut = pool.submit(work.compile_and_run_batch, request.candidate, suite.cases)
+                ref_batch = ref_fut.result()
+                cand_batch = cand_fut.result()
+
+            telemetry.sandbox_invocations += 2
+            telemetry.compilation_count += 2
+            if ref_batch is not None:
+                telemetry.add_sandbox_timings(ref_batch.timings)
+            if cand_batch is not None:
+                telemetry.add_sandbox_timings(cand_batch.timings)
+
+            report.reference_compile = ref_batch.compile_result if ref_batch is not None else None
+            report.candidate_compile = cand_batch.compile_result if cand_batch is not None else None
+
+            if report.reference_compile is None or report.reference_compile.status != "ok":
+                report.candidate_compile = None
+                report.error = self._compile_error(report.reference_compile, reference=True)
+                telemetry.total_s = round(monotonic() - work.started, 4)
+                telemetry.cleanup_failures = int(getattr(self.runner, "cleanup_failures", 0))
+                report.metrics = telemetry.to_dict()
+                return report
+            if report.candidate_compile is None or report.candidate_compile.status != "ok":
+                report.error = self._compile_error(report.candidate_compile)
+                telemetry.total_s = round(monotonic() - work.started, 4)
+                telemetry.cleanup_failures = int(getattr(self.runner, "cleanup_failures", 0))
+                report.metrics = telemetry.to_dict()
+                return report
+
+            t_cmp = monotonic()
+            for case, expected, observed in zip(suite.cases, ref_batch.case_results, cand_batch.case_results):
+                evidence = _evidence(
+                    case,
+                    expected,
+                    observed if expected.status == "ok" else None,
+                    comparator,
+                )
+                report.cases.append(evidence)
+                if report.first_failure_ms is None and evidence.outcome in VERIFIED:
+                    report.first_failure_ms = work.elapsed_ms()
+                if evidence.outcome == "infrastructure_error":
+                    report.error = _sandbox_error()
+                    break
+            telemetry.comparison_s = round(monotonic() - t_cmp, 4)
+        else:
+            reference, report.reference_compile = work.compile(request.reference)
+            telemetry.sandbox_invocations += 1
+            telemetry.compilation_count += 1
+            if reference is None:
+                report.error = self._compile_error(report.reference_compile, reference=True)
+                telemetry.total_s = round(monotonic() - work.started, 4)
+                report.metrics = telemetry.to_dict()
+                return report
+            candidate, report.candidate_compile = work.compile(request.candidate)
+            telemetry.sandbox_invocations += 1
+            telemetry.compilation_count += 1
+            if candidate is None:
+                report.error = self._compile_error(report.candidate_compile)
+                telemetry.total_s = round(monotonic() - work.started, 4)
+                report.metrics = telemetry.to_dict()
+                return report
+
+            for case in suite.cases:
+                evidence = self._compare(work, case, reference, candidate, comparator)
+                if evidence is None:
+                    report.error = _budget_error()
+                    break
+                telemetry.sandbox_invocations += 1 + (1 if evidence.candidate is not None else 0)
+                report.cases.append(evidence)
+                if report.first_failure_ms is None and evidence.outcome in VERIFIED:
+                    report.first_failure_ms = work.elapsed_ms()
+                if evidence.outcome == "infrastructure_error":
+                    report.error = _sandbox_error()
+                    break
 
         failed = next((case for case in report.cases if case.outcome in VERIFIED), None)
         if any(case.outcome == "reference_failure" for case in report.cases) and report.error is None:
@@ -174,10 +298,78 @@ class Engine:
         report.complete = len(report.cases) == report.planned_cases and report.error is None
         if failed:
             report.verdict = "verified_failure"
-            if report.error is None or report.error.code == "reference_failure":
-                report.counterexample = self._reduce(work, request.problem, failed, reference, candidate, comparator)
+            if request.async_minimization:
+                # Phase 4: Return verified failure immediately with durable original counterexample;
+                # background worker handles minimization asynchronously without blocking initial verdict.
+                rows = parse_input(request.problem, failed.case.stdin)
+                initial = list(complexity(rows))
+                report.counterexample = Counterexample(
+                    original=failed,
+                    reduced=failed,
+                    original_complexity=initial,
+                    reduced_complexity=initial,
+                    attempts=0,
+                    duration_ms=0,
+                    completed=False,
+                    stop_reason="time_limit",
+                )
+                report.minimization_status = "pending"
+            elif report.error is None or report.error.code == "reference_failure":
+                if work.limits.reduction_attempts <= 0:
+                    rows = parse_input(request.problem, failed.case.stdin)
+                    initial = list(complexity(rows))
+                    report.counterexample = Counterexample(
+                        original=failed,
+                        reduced=failed,
+                        original_complexity=initial,
+                        reduced_complexity=initial,
+                        attempts=0,
+                        duration_ms=0,
+                        completed=False,
+                        stop_reason="attempt_limit",
+                    )
+                    report.minimization_status = "skipped"
+                else:
+                    t_min = monotonic()
+                    if reference is None or candidate is None:
+                        reference, _ = work.compile(request.reference)
+                        candidate, _ = work.compile(request.candidate)
+                        telemetry.sandbox_invocations += 2
+                        telemetry.compilation_count += 2
+                    if reference is not None and candidate is not None:
+                        report.counterexample = self._reduce(work, request.problem, failed, reference, candidate, comparator)
+                        report.minimization_status = (
+                            "completed"
+                            if report.counterexample.stop_reason in ("search_exhausted", "attempt_limit")
+                            else ("timed_out" if report.counterexample.stop_reason == "time_limit" else "failed")
+                        )
+                    else:
+                        rows = parse_input(request.problem, failed.case.stdin)
+                        initial = list(complexity(rows))
+                        report.counterexample = Counterexample(
+                            original=failed,
+                            reduced=failed,
+                            original_complexity=initial,
+                            reduced_complexity=initial,
+                            attempts=0,
+                            duration_ms=0,
+                            completed=False,
+                            stop_reason="time_limit",
+                        )
+                        report.minimization_status = "timed_out"
+                    telemetry.minimization_s = round(monotonic() - t_min, 4)
         elif report.complete:
             report.verdict = "no_failure_found"
+            report.minimization_status = "skipped"
+
+        telemetry.tests_executed = len(report.cases)
+        telemetry.inconclusive_count = sum(
+            1 for c in report.cases if c.outcome in ("reference_failure", "infrastructure_error")
+        )
+        telemetry.cleanup_failures = int(getattr(self.runner, "cleanup_failures", 0))
+        telemetry.total_s = round(monotonic() - work.started, 4)
+        telemetry.log_summary()
+        report.metrics = telemetry.to_dict()
         return report
 
     @staticmethod
@@ -258,20 +450,99 @@ class Engine:
 
     def mutation(self, request: MutationRequest) -> MutationReport:
         work = _Work(self.runner, request.limits)
-        suite = generate(request)
+        t_gen = monotonic()
+        suite, gen_meta = generate_v2(
+            request,
+            profile=request.validation_profile,
+            historical_mistake_categories=request.historical_mistake_categories,
+        )
+        gen_s = monotonic() - t_gen
         replay = self._replay(request, request.mutants, suite.cases)
-        reference, result = work.compile(request.reference)
-        reference_cases, error = self._reference_cases(work, reference, result, suite.cases)
         comparator = COMPARATORS[request.problem.comparator]
-        if len(reference_cases) == len(suite.cases) and suite.cases and (
-            error is None or error.code == "reference_failure"
-        ):
-            mutants = [
-                self._mutant(work, mutant, suite.cases, reference_cases, comparator)
-                for mutant in request.mutants
-            ]
+        telemetry = WorkflowTelemetry(
+            mode="problem_setter",
+            provider=getattr(self.runner, "provider_name", self.runner.identity()),
+            protocol_version="2.0" if work.supports_compile_and_run_batch() else "1.0",
+            validation_profile=request.validation_profile,
+            test_generation_s=gen_s,
+            tests_generated=int(gen_meta.get("generated_count", len(suite.cases))),
+            tests_unique=int(gen_meta.get("unique_count", len(suite.cases))),
+            tests_deduplicated=int(gen_meta.get("deduplicated_count", 0)),
+        )
+
+        if work.supports_compile_and_run_batch() and suite.cases:
+            ref_batch = work.compile_and_run_batch(request.reference, suite.cases)
+            telemetry.sandbox_invocations += 1
+            telemetry.compilation_count += 1
+            if ref_batch is not None:
+                telemetry.add_sandbox_timings(ref_batch.timings)
+            result = ref_batch.compile_result if ref_batch is not None else None
+            reference_cases: dict[str, ExecutionResult] = {}
+            error = None
+            if result is None or result.status != "ok":
+                error = self._compile_error(result, reference=True)
+            else:
+                for case, res in zip(suite.cases, ref_batch.case_results):
+                    reference_cases[case.id] = res
+                    if res.status == "infrastructure_error":
+                        error = _sandbox_error()
+                        break
+                    if res.status != "ok":
+                        error = _reference_error()
+
+            if len(reference_cases) == len(suite.cases) and suite.cases and (
+                error is None or error.code == "reference_failure"
+            ):
+                def _eval_mutant_batch(mutant: Submission) -> MutantResult:
+                    mb = work.compile_and_run_batch(mutant, suite.cases)
+                    if mb is None:
+                        return MutantResult(id=mutant.id, status="inconclusive", compile=None)
+                    telemetry.add_sandbox_timings(mb.timings)
+                    c_res = mb.compile_result
+                    if c_res.status != "ok":
+                        st = "compile_invalid" if c_res.status == "compile_error" else "inconclusive"
+                        return MutantResult(id=mutant.id, status=st, compile=c_res)
+                    comparisons = []
+                    hits = []
+                    for case, cand_res in zip(suite.cases, mb.case_results):
+                        ref_res = reference_cases[case.id]
+                        ev = _evidence(case, ref_res, cand_res if ref_res.status == "ok" else None, comparator)
+                        comparisons.append(ev)
+                        if ev.outcome == "infrastructure_error":
+                            break
+                        if ev.outcome in VERIFIED:
+                            hits.append(case.id)
+                    st = "inconclusive"
+                    if hits:
+                        st = "detected"
+                    elif len(comparisons) == len(suite.cases) and all(c.outcome == "match" for c in comparisons):
+                        st = "survived"
+                    return MutantResult(id=mutant.id, status=st, compile=c_res, cases=comparisons, detected_by=hits)
+
+                with ThreadPoolExecutor(max_workers=min(2, len(request.mutants))) as pool:
+                    mutants = list(pool.map(_eval_mutant_batch, request.mutants))
+                telemetry.sandbox_invocations += len(request.mutants)
+                telemetry.compilation_count += len(request.mutants)
+            else:
+                mutants = [MutantResult(id=mutant.id, status="inconclusive") for mutant in request.mutants]
         else:
-            mutants = [MutantResult(id=mutant.id, status="inconclusive") for mutant in request.mutants]
+            reference, result = work.compile(request.reference)
+            telemetry.sandbox_invocations += 1
+            telemetry.compilation_count += 1
+            reference_cases, error = self._reference_cases(work, reference, result, suite.cases)
+            telemetry.sandbox_invocations += len(reference_cases)
+            if len(reference_cases) == len(suite.cases) and suite.cases and (
+                error is None or error.code == "reference_failure"
+            ):
+                mutants = [
+                    self._mutant(work, mutant, suite.cases, reference_cases, comparator)
+                    for mutant in request.mutants
+                ]
+                telemetry.compilation_count += len(mutants)
+                telemetry.sandbox_invocations += len(mutants) + sum(len(m.cases) for m in mutants)
+            else:
+                mutants = [MutantResult(id=mutant.id, status="inconclusive") for mutant in request.mutants]
+
         detected = sum(mutant.status == "detected" for mutant in mutants)
         surviving = sum(mutant.status == "survived" for mutant in mutants)
         invalid = sum(mutant.status == "compile_invalid" for mutant in mutants)
@@ -290,6 +561,12 @@ class Engine:
             for mutant in mutants
         ):
             error = _budget_error()
+
+        telemetry.tests_executed = len(reference_cases)
+        telemetry.inconclusive_count = inconclusive
+        telemetry.cleanup_failures = int(getattr(self.runner, "cleanup_failures", 0))
+        telemetry.total_s = round(monotonic() - work.started, 4)
+        telemetry.log_summary()
         return MutationReport(
             problem=request.problem, reference_compile=result, cases=suite.cases,
             reference_cases=reference_cases, replay=replay,
@@ -299,6 +576,9 @@ class Engine:
             compile_invalid=invalid, inconclusive=inconclusive,
             detection_rate=detected / (detected + surviving) if detected + surviving else None,
             test_effectiveness=len(hits) / len(suite.cases) if executable and suite.cases else None,
+            validation_profile=request.validation_profile,
+            generation_metadata=gen_meta,
+            metrics=telemetry.to_dict(),
             warnings=suite.warnings, error=error,
         )
 

@@ -117,7 +117,18 @@ async def explain(
     pipeline: IntelligencePipeline = Depends(get_pipeline),
 ) -> ExplainResponse:
     """Generate evidence-grounded failure explanations, counterexample interpretation, and progressive hints."""
-    return await pipeline.explain(req)
+    from app.explanations.evidence_diagnosis import build_evidence_diagnosis, enforce_verdict_immutability
+
+    resp = await pipeline.explain(req)
+    diagnosis = build_evidence_diagnosis(
+        problem=req.problem,
+        candidate=req.candidate,
+        report=req.validation_report,
+        previous_assumptions=req.previous_assumptions,
+        ai_mode=req.ai_mode,
+    )
+    resp.evidence_diagnosis = enforce_verdict_immutability(req.validation_report.verdict.value, diagnosis)
+    return resp
 
 
 @router.post("/v1/hints", response_model=HintsResponse, tags=["intelligence"])

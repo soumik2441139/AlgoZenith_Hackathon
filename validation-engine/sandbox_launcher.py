@@ -94,6 +94,10 @@ def run_binary() -> int:
     size = struct.unpack('!I', read_exact(4))[0]
     if not 0 < size <= MAX_ARTIFACT:
         raise ValueError('invalid artifact size')
+    try:
+        BINARY.unlink()
+    except FileNotFoundError:
+        pass
     BINARY.write_bytes(read_exact(size))
     BINARY.chmod(0o500)
     # A launcher deadline is a cleanup backstop if the host loses contact with Docker.

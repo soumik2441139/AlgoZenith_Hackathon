@@ -161,6 +161,7 @@ class ExplainRequest(VersionedEnvelope):
     validation_report: ValidationReport
     previous_assumptions: list[Assumption] = Field(default_factory=list, max_length=32)
     allow_external_ai: bool = True
+    ai_mode: Literal["fast", "deep"] = "fast"
     actor_id: str | None = Field(default=None, max_length=128)
 
 
@@ -172,6 +173,7 @@ class ExplainResponse(VersionedEnvelope):
     provider: str
     model: str
     explanations: list[Explanation] = Field(default_factory=list)
+    evidence_diagnosis: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     timing_ms: float | None = None

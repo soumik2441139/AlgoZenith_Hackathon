@@ -3,17 +3,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Editor from '@monaco-editor/react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronRight,
   Copy,
   Lightbulb,
   Loader2,
-  Play,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Upload,
-  XCircle,
+  WrapText,
 } from 'lucide-react';
 import { api, ASYNC_JOBS_ENABLED, formatErrorForDisplay, pollAsyncJobUntilDone } from '../services/api';
 import type { ProblemSpec, ValidationSession } from '../types/contracts';
@@ -24,6 +24,11 @@ import {
   Surface,
   VerdictBadge,
 } from '../components/Badges';
+import { VerdictIntegrityBanner } from '../components/validation/VerdictIntegrityBanner';
+import { ExecutionTimingBar } from '../components/validation/ExecutionTimingBar';
+import { CounterexampleReductionCard } from '../components/validation/CounterexampleReductionCard';
+import { OutputDiffView } from '../components/validation/OutputDiffView';
+import { ComputationalPipeline } from '../components/validation/ComputationalPipeline';
 
 export function ProgrammerWorkspacePage() {
   const queryClient = useQueryClient();
@@ -44,12 +49,22 @@ export function ProgrammerWorkspacePage() {
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
   const [mistakePrio, setMistakePrio] = useState<boolean>(true);
   const [minimizationEnabled, setMinimizationEnabled] = useState<boolean>(true);
+  const [validationProfile, setValidationProfile] = useState<'fast' | 'thorough'>('thorough');
   const [activeSession, setActiveSession] = useState<ValidationSession | null>(null);
   const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
   const [revealedHintLevel, setRevealedHintLevel] = useState<number>(0);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [asyncStatus, setAsyncStatus] = useState<string | null>(null);
+  const [editorMinimap, setEditorMinimap] = useState<boolean>(false);
+  const [editorWordWrap, setEditorWordWrap] = useState<boolean>(false);
+  const [editorFontSize, setEditorFontSize] = useState<number>(13);
+  const [editorFullscreen, setEditorFullscreen] = useState<boolean>(false);
+  const [testFilter, setTestFilter] = useState<'all' | 'pass' | 'fail' | 'inconclusive'>('all');
+  const [testSearch, setTestSearch] = useState<string>('');
+  const [rightTab, setRightTab] = useState<'config' | 'strategies' | 'ai'>('config');
+  const [showLeftPane, setShowLeftPane] = useState<boolean>(true);
+  const [showRightPane, setShowRightPane] = useState<boolean>(true);
 
   const problem: ProblemSpec | undefined = problems.find((p) => p.problem_id === selectedProblemId);
 
@@ -84,6 +99,7 @@ export function ProgrammerWorkspacePage() {
         ai_analysis_enabled: aiEnabled,
         mistake_prioritization_enabled: mistakePrio,
         minimization_enabled: minimizationEnabled,
+        validation_profile: validationProfile,
       };
       if (ASYNC_JOBS_ENABLED) {
         setAsyncStatus('Queuing validation job...');
@@ -178,110 +194,183 @@ export function ProgrammerWorkspacePage() {
 
   return (
     <div className="space-y-4">
-      {/* Top workspace split: Problem Spec + Code Editor */}
-      <div className="grid gap-4 xl:grid-cols-12">
-        {/* Panel A: Problem Specification */}
-        <Surface className="flex flex-col p-4 xl:col-span-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="problem-select" className="text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
-              Benchmark Problem
-            </label>
-            {problem && (
-              <span className="rounded border border-border-strong bg-elevated px-2 py-0.5 font-mono text-[10px] text-ink-muted">
-                {problem.difficulty} · {formatCategory(problem.category)}
-              </span>
-            )}
-          </div>
-
-          <select
-            id="problem-select"
-            value={selectedProblemId}
-            disabled={isBusy}
-            onChange={(e) => handleSelectProblem(e.target.value)}
-            className="mb-3 w-full rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs font-medium text-ink focus:border-engine focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {problems.map((p) => (
-              <option key={p.problem_id} value={p.problem_id}>
-                {p.title} ({p.problem_id})
-              </option>
-            ))}
-          </select>
-
-          {problem && (
-            <div className="space-y-4 text-xs">
-              <div>
-                <h3 className="text-sm font-semibold text-ink">{problem.title}</h3>
-                <p className="mt-1.5 leading-relaxed text-ink-muted">{problem.statement}</p>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="rounded-md border border-border bg-elevated/50 p-2.5">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
-                    Input Format
-                  </div>
-                  <p className="mt-1 text-[11px] text-ink-muted">{problem.input_format}</p>
-                </div>
-                <div className="rounded-md border border-border bg-elevated/50 p-2.5">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
-                    Output Format
-                  </div>
-                  <p className="mt-1 text-[11px] text-ink-muted">{problem.output_format}</p>
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
-                  Constraints
-                </div>
-                <ul className="space-y-1 font-mono text-[11px] text-ink-muted">
-                  {problem.constraints.map((c) => (
-                    <li key={c} className="flex items-center gap-2">
-                      <span className="h-1 w-1 rounded-full bg-engine" /> {c}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
-                  Ordinary Sample Cases
-                </div>
-                <div className="space-y-2">
-                  {problem.sample_cases.map((s, idx) => (
-                    <div key={idx} className="rounded-md border border-border bg-canvas p-2.5">
-                      <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                        <div>
-                          <div className="text-[10px] text-ink-subtle">Input #{idx + 1}</div>
-                          <pre className="mt-0.5 whitespace-pre-wrap text-ink">{s.input}</pre>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-ink-subtle">Output #{idx + 1}</div>
-                          <pre className="mt-0.5 whitespace-pre-wrap text-pass">{s.output}</pre>
-                        </div>
-                      </div>
-                      {s.explanation && (
-                        <p className="mt-1.5 border-t border-border/60 pt-1.5 text-[11px] text-ink-subtle">
-                          {s.explanation}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
+      {/* Cursor-inspired 3-pane IDE layout: Left Problem Spec | Center Monaco Editor | Right Tabbed Intelligence */}
+      <div className="grid gap-3 xl:grid-cols-12">
+        {/* LEFT PANE: Problem Specification */}
+        {showLeftPane && (
+          <Surface className="flex max-h-[540px] flex-col overflow-y-auto p-3.5 xl:col-span-3">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <label htmlFor="problem-select" className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
+                Problem Spec
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowLeftPane(false)}
+                className="font-mono text-[10px] text-ink-subtle hover:text-ink"
+                title="Collapse problem panel"
+              >
+                Hide
+              </button>
             </div>
-          )}
-        </Surface>
 
-        {/* Panel B + C + D: Editor & Validation Controls */}
-        <Surface className="flex flex-col overflow-hidden xl:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/60 px-4 py-2.5">
+            <select
+              id="problem-select"
+              value={selectedProblemId}
+              disabled={isBusy}
+              onChange={(e) => handleSelectProblem(e.target.value)}
+              className="mb-3 w-full rounded-md border border-border-strong bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink focus:border-engine focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {problems.map((p) => (
+                <option key={p.problem_id} value={p.problem_id}>
+                  {p.title} ({p.problem_id})
+                </option>
+              ))}
+            </select>
+
+            {problem && (
+              <div className="space-y-3 text-xs">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <h3 className="text-sm font-semibold text-ink">{problem.title}</h3>
+                    <span className="rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                      {problem.difficulty}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 leading-relaxed text-ink-muted">{problem.statement}</p>
+                </div>
+
+                <details open className="rounded-md border border-border-subtle bg-canvas/70 p-2.5">
+                  <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
+                    Input / Output & Constraints
+                  </summary>
+                  <div className="mt-2 space-y-2 text-[11px] text-ink-muted">
+                    <div>
+                      <span className="font-semibold text-ink">Input:</span> {problem.input_format}
+                    </div>
+                    <div>
+                      <span className="font-semibold text-ink">Output:</span> {problem.output_format}
+                    </div>
+                    <ul className="space-y-1 border-t border-border-subtle pt-1.5 font-mono text-[11px]">
+                      {problem.constraints.map((c) => (
+                        <li key={c} className="flex items-center gap-1.5">
+                          <span className="h-1 w-1 rounded-full bg-engine" /> {c}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </details>
+
+                <details open className="rounded-md border border-border-subtle bg-canvas/70 p-2.5">
+                  <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
+                    Official Samples ({problem.sample_cases.length})
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    {problem.sample_cases.map((s, idx) => (
+                      <div key={idx} className="rounded border border-border bg-surface-subtle p-2">
+                        <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                          <div>
+                            <div className="text-[10px] text-ink-subtle">In #{idx + 1}</div>
+                            <pre className="mt-0.5 whitespace-pre-wrap text-ink">{s.input}</pre>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-ink-subtle">Out #{idx + 1}</div>
+                            <pre className="mt-0.5 whitespace-pre-wrap text-pass">{s.output}</pre>
+                          </div>
+                        </div>
+                        {s.explanation && (
+                          <p className="mt-1.5 border-t border-border-subtle pt-1 text-[10px] text-ink-subtle">
+                            {s.explanation}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              </div>
+            )}
+          </Surface>
+        )}
+
+        {/* CENTER PANE: Monaco Code Editor */}
+        <Surface
+          className={`flex flex-col overflow-hidden ${
+            editorFullscreen
+              ? 'fixed inset-4 z-40 shadow-2xl'
+              : showLeftPane && showRightPane
+              ? 'xl:col-span-6'
+              : showLeftPane || showRightPane
+              ? 'xl:col-span-9'
+              : 'xl:col-span-12'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-2">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-medium text-ink">solution.cpp</span>
-              <span className="rounded border border-border-strong bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle">
+              {!showLeftPane && (
+                <button
+                  type="button"
+                  onClick={() => setShowLeftPane(true)}
+                  className="rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted hover:text-ink"
+                >
+                  + Spec
+                </button>
+              )}
+              <span className="border-b-2 border-engine pb-0.5 font-mono text-xs font-medium text-ink">
+                solution.cpp
+              </span>
+              <span className="rounded border border-engine/30 bg-engine/10 px-1.5 py-0.5 font-mono text-[10px] text-engine">
                 C++17
               </span>
+              {!showRightPane && (
+                <button
+                  type="button"
+                  onClick={() => setShowRightPane(true)}
+                  className="rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted hover:text-ink"
+                >
+                  + Intelligence
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                title="Decrease font size"
+                onClick={() => setEditorFontSize((s) => Math.max(11, s - 1))}
+                className="ui-btn rounded border border-border-strong bg-surface px-1.5 py-1 font-mono text-[10px] text-ink-muted hover:text-ink"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                title="Increase font size"
+                onClick={() => setEditorFontSize((s) => Math.min(20, s + 1))}
+                className="ui-btn rounded border border-border-strong bg-surface px-1.5 py-1 font-mono text-[10px] text-ink-muted hover:text-ink"
+              >
+                A+
+              </button>
+              <button
+                type="button"
+                title="Toggle word wrap"
+                onClick={() => setEditorWordWrap((w) => !w)}
+                className={`ui-btn inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                  editorWordWrap
+                    ? 'border-engine/50 bg-engine/10 text-engine'
+                    : 'border-border-strong bg-surface text-ink-muted hover:text-ink'
+                }`}
+              >
+                <WrapText className="h-3 w-3" /> Wrap
+              </button>
+              <button
+                type="button"
+                title="Toggle minimap"
+                onClick={() => setEditorMinimap((m) => !m)}
+                className={`ui-btn rounded border px-2 py-1 text-[11px] ${
+                  editorMinimap
+                    ? 'border-engine/50 bg-engine/10 text-engine'
+                    : 'border-border-strong bg-surface text-ink-muted hover:text-ink'
+                }`}
+              >
+                Map
+              </button>
               <label className="ui-btn inline-flex cursor-pointer items-center gap-1 rounded border border-border-strong bg-surface px-2 py-1 text-[11px] text-ink-muted hover:text-ink">
                 <Upload className="h-3 w-3" /> Upload
                 <input type="file" accept=".cpp,.cc,.cxx,.h" onChange={handleUpload} className="hidden" />
@@ -295,137 +384,289 @@ export function ProgrammerWorkspacePage() {
               </button>
               <button
                 type="button"
-                onClick={() => problem && setSourceCode(problem.flawed_candidate || '')}
+                onClick={() => {
+                  if (problem && window.confirm('Reset editor to the problem sample candidate?')) {
+                    setSourceCode(problem.flawed_candidate || '');
+                  }
+                }}
                 className="ui-btn inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-2 py-1 text-[11px] text-ink-muted hover:text-ink"
               >
-                <RotateCcw className="h-3 w-3" /> Reset Sample
+                <RotateCcw className="h-3 w-3" /> Reset
+              </button>
+              <button
+                type="button"
+                title={editorFullscreen ? 'Exit fullscreen' : 'Fullscreen editor'}
+                onClick={() => setEditorFullscreen((f) => !f)}
+                className="ui-btn inline-flex items-center rounded border border-border-strong bg-surface p-1 text-ink-muted hover:text-ink"
+              >
+                {editorFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>
 
-          <div className="h-[340px] w-full bg-canvas">
+          <div className={`${editorFullscreen ? 'flex-1 min-h-[420px]' : 'h-[468px]'} w-full bg-canvas`}>
             <Editor
-              height="340px"
+              height={editorFullscreen ? '100%' : '468px'}
               defaultLanguage="cpp"
               theme="vs-dark"
               value={sourceCode}
               onChange={(v) => setSourceCode(v ?? '')}
               options={{
-                minimap: { enabled: false },
-                fontSize: 13,
+                minimap: { enabled: editorMinimap },
+                wordWrap: editorWordWrap ? 'on' : 'off',
+                fontSize: editorFontSize,
                 fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
                 scrollBeyondLastLine: false,
                 automaticLayout: true,
+                renderLineHighlight: 'all',
+                bracketPairColorization: { enabled: true },
                 padding: { top: 12, bottom: 12 },
               }}
             />
           </div>
 
-          {/* Config + Action bar */}
-          <div className="border-t border-border bg-elevated/40 p-4">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <label className="text-[11px] text-ink-muted">
-                Test Count
-                <input
-                  type="number"
-                  min={5}
-                  max={32}
-                  value={testCount}
-                  onChange={(e) => setTestCount(Number(e.target.value) || 30)}
-                  className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
-                />
-              </label>
-              <label className="text-[11px] text-ink-muted">
-                Random Seed
-                <input
-                  type="number"
-                  min={0}
-                  value={seed}
-                  onChange={(e) => setSeed(Number(e.target.value) || 0)}
-                  className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 pt-4 text-[11px] text-ink-muted">
-                <input
-                  type="checkbox"
-                  checked={aiEnabled}
-                  onChange={(e) => setAiEnabled(e.target.checked)}
-                  className="rounded border-border-strong accent-ai"
-                />
-                AI Analysis
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 pt-4 text-[11px] text-ink-muted">
-                <input
-                  type="checkbox"
-                  checked={minimizationEnabled}
-                  onChange={(e) => setMinimizationEnabled(e.target.checked)}
-                  className="rounded border-border-strong accent-engine"
-                />
-                Shrink Counterexample
-              </label>
+          {/* Cursor-style IDE Status Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-canvas px-3 py-1 font-mono text-[10px] text-ink-subtle">
+            <div className="flex items-center gap-2">
+              <span className="text-engine">CodeDNA</span>
+              <span>›</span>
+              <span>{problem?.problem_id || 'workspace'}</span>
+              <span>›</span>
+              <span className="text-ink-muted">solution.cpp</span>
+            </div>
+            <div className="tabular-nums flex items-center gap-3">
+              <span>{sourceCode.split('\n').length} lines</span>
+              <span>UTF-8</span>
+              <span className="text-engine">C++17</span>
+            </div>
+          </div>
+        </Surface>
+
+        {/* RIGHT PANE: Tabbed AI Intelligence, Test Strategies & Execution Config */}
+        {showRightPane && !editorFullscreen && (
+          <Surface className="flex max-h-[540px] flex-col overflow-hidden xl:col-span-3">
+            <div className="flex items-center justify-between border-b border-border bg-surface-subtle px-2 py-1.5">
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'config', label: 'Config' },
+                    { id: 'strategies', label: 'Strategies' },
+                    { id: 'ai', label: 'AI Analysis' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setRightTab(t.id)}
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                      rightTab === t.id
+                        ? 'bg-elevated text-ink border border-border-strong'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRightPane(false)}
+                className="px-1 font-mono text-[10px] text-ink-subtle hover:text-ink"
+                title="Collapse intelligence panel"
+              >
+                Hide
+              </button>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted">
-                <input
-                  type="checkbox"
-                  checked={mistakePrio}
-                  onChange={(e) => setMistakePrio(e.target.checked)}
-                  className="rounded border-border-strong accent-ai"
-                />
-                Prioritize strategies from Mistake Memory
-              </label>
+            <div className="flex-1 overflow-y-auto p-3.5 text-xs">
+              {rightTab === 'config' && (
+                <div className="space-y-3">
+                  <label className="block text-[11px] text-ink-muted">
+                    Validation Profile
+                    <select
+                      aria-label="Validation Profile"
+                      value={validationProfile}
+                      onChange={(e) => setValidationProfile(e.target.value as 'fast' | 'thorough')}
+                      className="mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-[11px] text-ink"
+                    >
+                      <option value="fast">FAST (High-Signal)</option>
+                      <option value="thorough">THOROUGH (Full Suite)</option>
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="text-[11px] text-ink-muted">
+                      Test Budget
+                      <input
+                        type="number"
+                        min={5}
+                        max={32}
+                        value={testCount}
+                        onChange={(e) => setTestCount(Number(e.target.value) || 30)}
+                        className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
+                      />
+                    </label>
+                    <label className="text-[11px] text-ink-muted">
+                      Random Seed
+                      <input
+                        type="number"
+                        min={0}
+                        value={seed}
+                        onChange={(e) => setSeed(Number(e.target.value) || 0)}
+                        className="tabular-nums mt-1 w-full rounded border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs text-ink"
+                      />
+                    </label>
+                  </div>
+                  <div className="space-y-2 border-t border-border-subtle pt-2.5">
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={aiEnabled}
+                        onChange={(e) => setAiEnabled(e.target.checked)}
+                        className="rounded border-border-strong accent-ai"
+                      />
+                      AI Analysis & Explanations
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={minimizationEnabled}
+                        onChange={(e) => setMinimizationEnabled(e.target.checked)}
+                        className="rounded border-border-strong accent-engine"
+                      />
+                      Shrink Counterexample
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={mistakePrio}
+                        onChange={(e) => setMistakePrio(e.target.checked)}
+                        className="rounded border-border-strong accent-ai"
+                      />
+                      Prioritize Mistake Memory
+                    </label>
+                  </div>
+                </div>
+              )}
 
-              <div className="flex items-center gap-2">
-                {activeSession && activeSession.problem_id === selectedProblemId && (
-                  <button
-                    type="button"
-                    disabled={isBusy || !sourceCode.trim()}
-                    onClick={() => revalidateMutation.mutate(activeSession.session_id)}
-                    className="ui-btn inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface px-3.5 py-2 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${revalidateMutation.isPending ? 'animate-spin' : ''}`} />
-                    Revalidate Revision
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={isBusy || !selectedProblemId || !sourceCode.trim()}
-                  onClick={() => challengeMutation.mutate()}
-                  className="ui-btn inline-flex items-center gap-2 rounded-md border border-engine/60 bg-engine px-4 py-2 text-xs font-semibold text-canvas hover:bg-engine/90 disabled:opacity-50"
+              {rightTab === 'strategies' && (
+                <div className="space-y-2">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                    Registered Problem Strategies
+                  </div>
+                  {(activeSession?.ai_analysis?.recommended_strategies?.length
+                    ? activeSession.ai_analysis.recommended_strategies
+                    : problem?.default_strategies || []
+                  ).map((st) => (
+                    <div
+                      key={st.strategy_id}
+                      className="rounded-md border border-border bg-canvas/80 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-mono text-[11px] font-medium text-engine">
+                          {st.strategy_id}
+                        </span>
+                        <span className="rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[9px] text-ink-subtle">
+                          P{st.priority}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-ink-muted">{st.description}</p>
+                    </div>
+                  ))}
+                  {!problem?.default_strategies?.length && (
+                    <p className="text-[11px] text-ink-subtle">
+                      Select a problem to view its adversarial test strategies.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {rightTab === 'ai' && (
+                <div className="space-y-2.5">
+                  {activeSession?.ai_analysis ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <HypothesisBadge />
+                        <span className="rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                          {activeSession.ai_analysis.provider || 'deterministic'}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed text-ink-muted">
+                        {activeSession.ai_analysis.summary}
+                      </p>
+                      {activeSession.ai_analysis.suspected_weaknesses.map((w, idx) => (
+                        <div key={idx} className="rounded-md border border-ai/30 bg-ai/5 p-2.5">
+                          <div className="font-semibold text-ink">{formatCategory(w.category)}</div>
+                          <p className="mt-1 text-[11px] text-ink-muted">{w.description}</p>
+                        </div>
+                      ))}
+                    </>
+                  ) : (
+                    <div className="rounded-md border border-border-subtle bg-canvas/70 p-3 text-[11px] text-ink-muted">
+                      Run <strong className="text-ink">Challenge Solution</strong> to generate evidence-grounded AI hypotheses. AI observations are always labeled separately from verified execution results.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Primary Execution Action Footer */}
+            <div className="space-y-2 border-t border-border bg-surface-subtle p-3">
+              <button
+                type="button"
+                disabled={isBusy || !selectedProblemId || !sourceCode.trim()}
+                onClick={() => challengeMutation.mutate()}
+                className="split-cap-btn flex w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline disabled:opacity-50"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex w-9 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-on-signal-orange dark:border-dark-outline"
                 >
                   {isBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span className="cap-arrow inline-block">→</span>
                   )}
+                </span>
+                <span className="flex flex-1 items-center justify-center gap-2 bg-light-primary px-3 py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
                   Challenge Solution
+                </span>
+              </button>
+
+              {activeSession && activeSession.problem_id === selectedProblemId && (
+                <button
+                  type="button"
+                  disabled={isBusy || !sourceCode.trim()}
+                  onClick={() => revalidateMutation.mutate(activeSession.session_id)}
+                  className="ui-btn flex w-full items-center justify-center gap-1.5 rounded-md border border-border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${revalidateMutation.isPending ? 'animate-spin' : ''}`} />
+                  Revalidate Revision
                 </button>
-              </div>
+              )}
+
+              {asyncStatus && (
+                <div className="flex items-center gap-2 rounded border border-border-strong bg-elevated px-2.5 py-1.5 text-[11px] text-ink-muted">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-engine" />
+                  <span>{asyncStatus}</span>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="flex items-center gap-2 rounded border border-fail/40 bg-fail/10 px-2.5 py-1.5 text-[11px] text-fail">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
             </div>
-
-            {asyncStatus && (
-              <div className="mt-3 flex items-center gap-2 rounded-md border border-border-strong bg-elevated px-3 py-2 text-xs text-ink-muted">
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                <span>{asyncStatus}</span>
-              </div>
-            )}
-
-            {errorMsg && (
-              <div className="mt-3 flex items-center gap-2 rounded-md border border-fail/40 bg-fail/10 px-3 py-2 text-xs text-fail">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-          </div>
-        </Surface>
+          </Surface>
+        )}
       </div>
 
       {/* Results & Investigation Experience */}
       {activeSession && (
         <div className="space-y-4">
           {/* Verdict Banner + Execution Timeline */}
-          <Surface className="p-4">
+          <Surface className="space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <VerdictBadge verdict={activeSession.verdict} />
@@ -434,36 +675,58 @@ export function ProgrammerWorkspacePage() {
                   {activeSession.session_id} · Rev #{activeSession.submission?.revision_number ?? 1}
                 </span>
               </div>
-              <div className="tabular-nums flex items-center gap-4 font-mono text-xs text-ink-muted">
+              <div className="tabular-nums flex flex-wrap items-center gap-4 font-mono text-xs text-ink-muted">
                 <span>Executed: <strong className="text-ink">{activeSession.summary_metrics.tests_executed ?? 0}</strong></span>
                 <span className="text-pass">Passed: <strong>{activeSession.summary_metrics.tests_passed ?? 0}</strong></span>
-                <span className="text-fail">Failed: <strong>{activeSession.summary_metrics.tests_failed ?? 0}</strong></span>
+                <span className="text-fail">Verified Failed: <strong>{activeSession.summary_metrics.tests_failed ?? 0}</strong></span>
+                {(activeSession.summary_metrics.tests_inconclusive ?? 0) > 0 && (
+                  <span className="text-warn">Inconclusive: <strong>{activeSession.summary_metrics.tests_inconclusive}</strong></span>
+                )}
                 <span>{activeSession.summary_metrics.duration_ms ?? '—'} ms</span>
               </div>
             </div>
 
-            {/* Coarse-grained workflow stages */}
-            <div className="mt-3 grid gap-2 sm:grid-cols-5">
-              {activeSession.stages.map((st) => (
-                <div
-                  key={st.stage}
-                  className="rounded-md border border-border bg-elevated/40 px-2.5 py-2 text-[11px]"
-                >
-                  <div className="flex items-center gap-1.5 font-medium text-ink">
-                    {st.status === 'completed' ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-pass" />
-                    ) : st.status === 'failed' ? (
-                      <XCircle className="h-3.5 w-3.5 text-fail" />
-                    ) : (
-                      <AlertTriangle className="h-3.5 w-3.5 text-warn" />
-                    )}
-                    <span className="capitalize">{st.stage}</span>
-                  </div>
-                  <div className="mt-0.5 truncate text-[10px] text-ink-subtle" title={st.detail || st.label}>
-                    {st.detail || st.label}
-                  </div>
-                </div>
-              ))}
+            <VerdictIntegrityBanner
+              verdict={
+                activeSession.verdict === 'verified_failure_found' &&
+                (activeSession.summary_metrics.counterexample_verified ??
+                  (activeSession.summary_metrics.tests_failed ?? 0) > 0)
+                  ? 'verified_failure'
+                  : (activeSession.summary_metrics.tests_budget_exhausted ?? 0) > 0
+                  ? 'budget_exhausted'
+                  : activeSession.workflow_status === 'partially_completed' ||
+                    (activeSession.summary_metrics.tests_unexecuted ?? 0) > 0
+                  ? 'partially_completed'
+                  : activeSession.verdict === 'no_failure_found'
+                  ? 'no_failure_found'
+                  : activeSession.verdict === 'compilation_error'
+                  ? 'compilation_error'
+                  : activeSession.verdict === 'infrastructure_failure'
+                  ? 'infrastructure_error'
+                  : 'inconclusive'
+              }
+              passedTests={activeSession.summary_metrics.tests_passed ?? 0}
+              verifiedFailedTests={activeSession.summary_metrics.tests_failed ?? 0}
+              referenceFailures={activeSession.summary_metrics.tests_reference_failed ?? 0}
+              infrastructureFailures={activeSession.summary_metrics.tests_infrastructure_failed ?? 0}
+              unexecutedTests={activeSession.summary_metrics.tests_unexecuted ?? 0}
+              budgetExhaustedTests={activeSession.summary_metrics.tests_budget_exhausted ?? 0}
+              counterexampleVerified={
+                activeSession.summary_metrics.counterexample_verified === true
+              }
+            />
+
+            <ExecutionTimingBar
+              passed={activeSession.summary_metrics.tests_passed ?? 0}
+              failed={activeSession.summary_metrics.tests_failed ?? 0}
+              inconclusive={activeSession.summary_metrics.tests_inconclusive ?? 0}
+              unexecuted={activeSession.summary_metrics.tests_unexecuted ?? 0}
+              durationMs={activeSession.summary_metrics.duration_ms}
+            />
+
+            {/* Connected SVG Computational Pipeline */}
+            <div className="mt-3">
+              <ComputationalPipeline stages={activeSession.stages} />
             </div>
 
             {activeSession.error && (
@@ -480,11 +743,44 @@ export function ProgrammerWorkspacePage() {
           <div className="grid gap-4 lg:grid-cols-12">
             {/* Test list */}
             <Surface className="p-4 lg:col-span-4">
-              <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ink-subtle">
-                Test Explorer ({activeSession.results?.length ?? 0} shown)
-              </h3>
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle">
+                  Test Explorer ({activeSession.results?.length ?? 0})
+                </h3>
+                <div className="inline-flex rounded border border-border bg-canvas p-0.5 font-mono text-[10px]">
+                  {(['all', 'fail', 'pass', 'inconclusive'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setTestFilter(f)}
+                      className={`rounded px-1.5 py-0.5 capitalize ${
+                        testFilter === f ? 'bg-elevated text-ink' : 'text-ink-subtle hover:text-ink'
+                      }`}
+                    >
+                      {f === 'inconclusive' ? 'Inc' : f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="text"
+                value={testSearch}
+                onChange={(e) => setTestSearch(e.target.value)}
+                placeholder="Filter by test ID or strategy..."
+                className="mb-2.5 w-full rounded border border-border-strong bg-canvas px-2.5 py-1 text-[11px] text-ink placeholder:text-ink-subtle"
+              />
               <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                {(activeSession.results || []).map((r) => (
+                {(activeSession.results || [])
+                  .filter((r) => {
+                    if (testFilter !== 'all' && r.verdict !== testFilter) return false;
+                    const q = testSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      r.test_id.toLowerCase().includes(q) ||
+                      r.strategy_id.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((r) => (
                   <button
                     key={r.test_id}
                     type="button"
@@ -539,44 +835,10 @@ export function ProgrammerWorkspacePage() {
                   </div>
 
                   {selectedResult.counterexample && (
-                    <div className="rounded-md border border-engine/30 bg-engine/5 p-3">
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-engine">Counterexample Reduction</span>
-                        {selectedResult.counterexample.original_complexity != null &&
-                          selectedResult.counterexample.reduced_complexity != null && (
-                            <span className="tabular-nums font-mono text-[11px] text-ink-muted">
-                              Complexity: {selectedResult.counterexample.original_complexity} →{' '}
-                              <strong className="text-pass">
-                                {selectedResult.counterexample.reduced_complexity}
-                              </strong>{' '}
-                              ({selectedResult.counterexample.reduction_attempts ?? 0} attempts)
-                            </span>
-                          )}
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <div className="mb-1 text-[10px] uppercase text-ink-subtle">Original Failing Input</div>
-                          <pre className="overflow-x-auto rounded border border-border bg-canvas p-2 font-mono text-[11px] text-ink-muted">
-                            {selectedResult.counterexample.original_input}
-                          </pre>
-                        </div>
-                        <div>
-                          <div className="mb-1 flex items-center justify-between text-[10px] uppercase text-pass">
-                            <span>Reduced Failing Input</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy('ce', selectedResult.counterexample!.reduced_input)}
-                              className="text-ink-subtle hover:text-ink"
-                            >
-                              {copiedText === 'ce' ? 'Copied' : 'Copy'}
-                            </button>
-                          </div>
-                          <pre className="overflow-x-auto rounded border border-pass/40 bg-canvas p-2 font-mono text-[11px] text-pass">
-                            {selectedResult.counterexample.reduced_input}
-                          </pre>
-                        </div>
-                      </div>
-                    </div>
+                    <CounterexampleReductionCard
+                      originalInput={selectedResult.input_data}
+                      counterexample={selectedResult.counterexample}
+                    />
                   )}
 
                   {!selectedResult.counterexample && (
@@ -588,26 +850,10 @@ export function ProgrammerWorkspacePage() {
                     </div>
                   )}
 
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <div className="mb-1 text-[10px] font-semibold uppercase text-pass">Expected Output</div>
-                      <pre className="overflow-x-auto rounded border border-pass/30 bg-canvas p-2.5 font-mono text-xs text-pass">
-                        {selectedResult.expected_output ?? '—'}
-                      </pre>
-                    </div>
-                    <div>
-                      <div className="mb-1 text-[10px] font-semibold uppercase text-fail">Actual Output</div>
-                      <pre
-                        className={`overflow-x-auto rounded border bg-canvas p-2.5 font-mono text-xs ${
-                          selectedResult.verdict === 'fail'
-                            ? 'border-fail/40 text-fail'
-                            : 'border-border text-ink'
-                        }`}
-                      >
-                        {selectedResult.actual_output ?? '—'}
-                      </pre>
-                    </div>
-                  </div>
+                  <OutputDiffView
+                    expected={selectedResult.expected_output}
+                    actual={selectedResult.actual_output}
+                  />
 
                   {selectedResult.diagnostics && (
                     <p className="text-xs text-ink-muted">{selectedResult.diagnostics}</p>

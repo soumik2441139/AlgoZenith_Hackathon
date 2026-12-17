@@ -84,12 +84,15 @@ class ProductRequest(Model):
     strategies: list[ProductStrategy] = Field(default_factory=list, max_length=24)
     test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)]
     seed: Annotated[int, Field(ge=0, le=4294967295)] = 42
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    historical_mistake_categories: list[str] = Field(default_factory=list, max_length=16)
 
 
 class ProductValidationRequest(ProductRequest):
     candidate_solution: Source
     test_count: Annotated[int, Field(ge=1, le=PRODUCT_COUNT_LIMIT)] = 30
     minimization_enabled: bool = True
+    async_minimization: bool = False
 
 
 class ProductMutant(Model):
@@ -166,13 +169,16 @@ def _common_request(request: ProductRequest, reference_id: str, minimization_ena
                     for item in request.strategies],
         seed=request.seed, count=min(request.test_count, PRODUCT_COUNT_LIMIT),
         limits=_product_limits(minimization_enabled),
+        validation_profile=request.validation_profile,
+        historical_mistake_categories=list(request.historical_mistake_categories),
     )
 
 
 def to_validation_request(request: ProductValidationRequest) -> ValidationRequest:
     return ValidationRequest(
-        **_common_request(request, "reference", request.minimization_enabled),
+        **_common_request(request, "reference", request.minimization_enabled and not request.async_minimization),
         candidate=Submission(id="candidate", source=request.candidate_solution),
+        async_minimization=request.async_minimization,
     )
 
 
@@ -264,6 +270,10 @@ class ProductValidationReport(ProductReport):
     seed: int
     runtime_info: str
     first_failure_ms: float | None = None
+    minimization_status: Literal["pending", "running", "completed", "failed", "timed_out", "skipped"] | None = None
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    generation_metadata: dict[str, Any] | None = None
+    metrics: dict[str, Any] | None = None
     error: ProductError | None = None
 
 
@@ -365,6 +375,10 @@ def product_validation_report(report: ValidationReport, request: ProductValidati
         strategies_used=list(dict.fromkeys(item.strategy_id for item in results)), seed=report.replay.seed,
         runtime_info=report.replay.runner, diagnostics=" ".join(notes) or None, error=_product_error(report.error),
         duration_ms=report.duration_ms, first_failure_ms=report.first_failure_ms,
+        minimization_status=report.minimization_status,
+        validation_profile=report.validation_profile,
+        generation_metadata=report.generation_metadata,
+        metrics=report.metrics,
         data_source="mock" if is_simulated else "real", is_simulated=is_simulated,
     )
 
@@ -404,6 +418,9 @@ class ProductMutationReport(ProductReport):
     complete: bool
     inconclusive_mutants: int
     mutation_detection_rate_available: bool
+    validation_profile: Literal["fast", "thorough"] = "thorough"
+    generation_metadata: dict[str, Any] | None = None
+    metrics: dict[str, Any] | None = None
     error: ProductError | None = None
 
 
@@ -471,6 +488,9 @@ def product_mutation_report(report: MutationReport, request: ProductMutationRequ
         tests_generated=len(report.cases), tests_executed=len(report.reference_cases), mutants=summaries, matrix=matrix,
         complete=report.complete, inconclusive_mutants=report.inconclusive,
         mutation_detection_rate_available=report.detection_rate is not None,
+        validation_profile=report.validation_profile,
+        generation_metadata=report.generation_metadata,
+        metrics=report.metrics,
         diagnostics=" ".join(notes) or None, error=_product_error(report.error),
         duration_ms=report.duration_ms, data_source="mock" if is_simulated else "real", is_simulated=is_simulated,
     )

@@ -26,6 +26,17 @@ param modalTokenId string
 param modalTokenSecret string
 @secure()
 param sentryDsn string = ''
+param sentryEnvironment string = 'staging'
+param sentryRelease string = ''
+param sentryTracesSampleRate string = '0.05'
+@secure()
+param resendApiKey string = ''
+param resendFromEmail string = ''
+@secure()
+param resendWebhookSecret string = ''
+param appPublicUrl string = ''
+param emailVerificationRequired string = 'false'
+param emailVerificationTokenTtlSeconds string = '3600'
 param sandboxImage string
 param modalMonthlyUsd string = '0.50'
 
@@ -68,7 +79,10 @@ resource ai 'Microsoft.App/containerApps@2024-03-01' = {
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
-      secrets: [{ name: 'database-url', value: databaseUrl }]
+      secrets: concat(
+        [{ name: 'database-url', value: databaseUrl }],
+        empty(sentryDsn) ? [] : [{ name: 'sentry-dsn', value: sentryDsn }]
+      )
       ingress: { external: false, targetPort: 8001, transport: 'http' }
     }
     template: {
@@ -81,6 +95,10 @@ resource ai 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'USE_MOCK_AI', value: 'false' }
           { name: 'AI_BUDGET_BACKEND', value: 'postgres' }
           { name: 'AI_BUDGET_DATABASE_URL', secretRef: 'database-url' }
+          empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
+          { name: 'SENTRY_ENVIRONMENT', value: sentryEnvironment }
+          { name: 'SENTRY_RELEASE', value: sentryRelease }
+          { name: 'SENTRY_TRACES_SAMPLE_RATE', value: sentryTracesSampleRate }
         ]
       }]
       scale: { minReplicas: 0, maxReplicas: 1 }
@@ -105,7 +123,9 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
         { name: 'qstash-token', value: qstashToken }
         { name: 'qstash-current', value: qstashCurrentSigningKey }
         { name: 'qstash-next', value: qstashNextSigningKey }
-      ], empty(sentryDsn) ? [] : [{ name: 'sentry-dsn', value: sentryDsn }])
+      ], empty(sentryDsn) ? [] : [{ name: 'sentry-dsn', value: sentryDsn }],
+         empty(resendApiKey) ? [] : [{ name: 'resend-api-key', value: resendApiKey }],
+         empty(resendWebhookSecret) ? [] : [{ name: 'resend-webhook-secret', value: resendWebhookSecret }])
       ingress: { external: false, targetPort: 8000, transport: 'http' }
     }
     template: {
@@ -133,7 +153,15 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'QSTASH_DISPATCH_URL', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}/api/v1/internal/qstash/dispatch' }
           { name: 'QSTASH_PUBLISH_LEASE_SECONDS', value: '30' }
           empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
-          { name: 'SENTRY_ENVIRONMENT', value: 'staging' }
+          { name: 'SENTRY_ENVIRONMENT', value: sentryEnvironment }
+          { name: 'SENTRY_RELEASE', value: sentryRelease }
+          { name: 'SENTRY_TRACES_SAMPLE_RATE', value: sentryTracesSampleRate }
+          empty(resendApiKey) ? { name: 'RESEND_API_KEY', value: '' } : { name: 'RESEND_API_KEY', secretRef: 'resend-api-key' }
+          { name: 'RESEND_FROM_EMAIL', value: resendFromEmail }
+          empty(resendWebhookSecret) ? { name: 'RESEND_WEBHOOK_SECRET', value: '' } : { name: 'RESEND_WEBHOOK_SECRET', secretRef: 'resend-webhook-secret' }
+          { name: 'APP_PUBLIC_URL', value: empty(appPublicUrl) ? 'https://codedna-staging-frontend.${environment.properties.defaultDomain}' : appPublicUrl }
+          { name: 'EMAIL_VERIFICATION_REQUIRED', value: emailVerificationRequired }
+          { name: 'EMAIL_VERIFICATION_TOKEN_TTL_SECONDS', value: emailVerificationTokenTtlSeconds }
           { name: 'COOKIE_SECURE', value: 'true' }
           { name: 'CORS_ORIGINS', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}' }
           { name: 'USE_MOCK_AI', value: 'false' }
@@ -176,12 +204,12 @@ resource consumer 'Microsoft.App/jobs@2024-03-01' = {
       replicaTimeout: 600
       replicaRetryLimit: 1
       manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
-      secrets: [
+      secrets: concat([
         { name: 'worker-secret', value: workerSharedSecret }
         { name: 'database-url', value: databaseUrl }
         { name: 'modal-id', value: modalTokenId }
         { name: 'modal-secret', value: modalTokenSecret }
-      ]
+      ], empty(sentryDsn) ? [] : [{ name: 'sentry-dsn', value: sentryDsn }])
     }
     template: {
       containers: [{
@@ -198,6 +226,10 @@ resource consumer 'Microsoft.App/jobs@2024-03-01' = {
           { name: 'CODEDNA_MODAL_SANDBOX_IMAGE', value: sandboxImage }
           { name: 'CODEDNA_MODAL_REQUIRE_DIGEST', value: 'true' }
           { name: 'CODEDNA_MODAL_MAX_MONTHLY_USD', value: modalMonthlyUsd }
+          empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
+          { name: 'SENTRY_ENVIRONMENT', value: sentryEnvironment }
+          { name: 'SENTRY_RELEASE', value: sentryRelease }
+          { name: 'SENTRY_TRACES_SAMPLE_RATE', value: sentryTracesSampleRate }
         ]
       }]
     }

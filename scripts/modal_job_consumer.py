@@ -36,6 +36,52 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.worker_agent import poll_once
 
+try:
+    from backend.app.security.monitoring import (  # type: ignore[import-not-found]
+        capture_execution_infra_error,
+        init_sentry_if_configured,
+    )
+except ImportError:
+    def init_sentry_if_configured(*, service: str = "modal-consumer") -> bool:  # type: ignore[misc]
+        dsn = os.environ.get("SENTRY_DSN", "").strip()
+        if not dsn:
+            return False
+        try:
+            import sentry_sdk  # type: ignore[import-not-found]
+
+            sentry_sdk.init(
+                dsn=dsn,
+                environment=os.environ.get("SENTRY_ENVIRONMENT") or os.environ.get("CODEDNA_ENVIRONMENT", "production"),
+                release=os.environ.get("SENTRY_RELEASE") or os.environ.get("CODEDNA_RELEASE"),
+                send_default_pii=False,
+                traces_sample_rate=0.0,
+            )
+            sentry_sdk.set_tag("service", service)
+            return True
+        except Exception:
+            return False
+
+    def capture_execution_infra_error(  # type: ignore[misc]
+        exc: BaseException,
+        *,
+        provider: str = "modal",
+        job_id: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            import sentry_sdk  # type: ignore[import-not-found]
+
+            with sentry_sdk.push_scope() as scope:
+                scope.set_tag("execution.provider", provider)
+                if job_id:
+                    scope.set_tag("job_id", job_id)
+                if extra:
+                    for k, v in extra.items():
+                        scope.set_extra(k, v)
+                sentry_sdk.capture_exception(exc)
+        except Exception:
+            return None
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s codedna.modal_consumer %(message)s")
 logger = logging.getLogger("codedna.modal_consumer")
 
@@ -137,6 +183,14 @@ def main(argv: list[str] | None = None) -> int:
     worker_token = os.getenv("WORKER_SHARED_SECRET", "").strip()
     worker_id = os.getenv("CODEDNA_WORKER_ID", f"modal-consumer-{socket.gethostname()}")
 
+    init_sentry_if_configured(
+        dsn=os.getenv("SENTRY_DSN", ""),
+        environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        release=os.getenv("SENTRY_RELEASE", "") or None,
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05")),
+        service_name="codedna-modal-consumer",
+    )
+
     if not backend_url or not worker_token:
         logger.error("CODEDNA_BACKEND_URL and WORKER_SHARED_SECRET are required.")
         return 2
@@ -145,11 +199,21 @@ def main(argv: list[str] | None = None) -> int:
         return drain_modal_queue(backend_url=backend_url, engine_url=url,
             worker_token=worker_token, worker_id=worker_id, max_jobs=args.max_jobs)
 
-    if args.local_engine:
-        with local_modal_engine() as local_url:
-            summary = drain(local_url)
-    else:
-        summary = drain(engine_url)
+    try:
+        if args.local_engine:
+            with local_modal_engine() as local_url:
+                summary = drain(local_url)
+        else:
+            summary = drain(engine_url)
+    except Exception as exc:
+        capture_execution_infra_error(
+            exc,
+            provider="modal",
+            operation="modal_consumer_drain",
+            release=os.getenv("SENTRY_RELEASE", "") or None,
+            environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        )
+        raise
     if not summary["ready"]:
         return 1
     logger.info("Modal consumer drained %d job(s) and is exiting cleanly.", summary["processed"])

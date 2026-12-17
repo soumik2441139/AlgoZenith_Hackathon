@@ -1,0 +1,66 @@
+"""Provider-independent execution architecture for CodeDNA V2."""
+
+from .base import ExecutionProvider
+from .capabilities import IsolationProfile, ProviderCapabilities, WorkloadRequirements, negotiate_capabilities
+from .errors import (
+    DuplicateProviderError,
+    ErrorCategory,
+    ProviderCapabilityError,
+    ProviderConfigurationError,
+    ProviderError,
+    ProviderFailoverUnsafeError,
+    ProviderNotFoundError,
+    ProviderUnavailableError,
+)
+from .models import (
+    ExecutionReplayRecord,
+    NormalizedBatchResult,
+    NormalizedCaseResult,
+    NormalizedCompileResult,
+    NormalizedExecutionStatus,
+    ProviderHealth,
+    ProviderHealthStatus,
+    ProviderInfo,
+    ProviderUsageRecord,
+    RESOURCE_PROFILES,
+    ResourceProfile,
+    ResourceProfileName,
+    SandboxConfig,
+    SandboxLifecycleState,
+    SandboxSession,
+)
+from .registry import ExecutionProviderManager, ExecutionProviderRegistry, build_default_provider_manager
+
+__all__ = [
+    "DuplicateProviderError",
+    "ErrorCategory",
+    "ExecutionProvider",
+    "ExecutionProviderManager",
+    "ExecutionProviderRegistry",
+    "ExecutionReplayRecord",
+    "IsolationProfile",
+    "NormalizedBatchResult",
+    "NormalizedCaseResult",
+    "NormalizedCompileResult",
+    "NormalizedExecutionStatus",
+    "ProviderCapabilities",
+    "ProviderCapabilityError",
+    "ProviderConfigurationError",
+    "ProviderError",
+    "ProviderFailoverUnsafeError",
+    "ProviderHealth",
+    "ProviderHealthStatus",
+    "ProviderInfo",
+    "ProviderNotFoundError",
+    "ProviderUnavailableError",
+    "ProviderUsageRecord",
+    "RESOURCE_PROFILES",
+    "ResourceProfile",
+    "ResourceProfileName",
+    "SandboxConfig",
+    "SandboxLifecycleState",
+    "SandboxSession",
+    "WorkloadRequirements",
+    "build_default_provider_manager",
+    "negotiate_capabilities",
+]

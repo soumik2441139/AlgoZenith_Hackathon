@@ -1,8 +1,10 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout } from './components/Layout';
+import { LandingPage } from './pages/LandingPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProgrammerWorkspacePage } from './pages/ProgrammerWorkspacePage';
+import { ValidationInvestigationPage } from './pages/ValidationInvestigationPage';
 import { ProblemSetterPage } from './pages/ProblemSetterPage';
 import { MistakeMemoryPage } from './pages/MistakeMemoryPage';
 import { HistoryPage } from './pages/HistoryPage';
@@ -23,8 +25,10 @@ export function App() {
       <BrowserRouter>
         <Layout>
           <Routes>
+            <Route path="/landing" element={<LandingPage />} />
             <Route path="/" element={<OverviewPage />} />
             <Route path="/workspace" element={<ProgrammerWorkspacePage />} />
+            <Route path="/validation" element={<ValidationInvestigationPage />} />
             <Route path="/problem-setter" element={<ProblemSetterPage />} />
             <Route path="/mistakes" element={<MistakeMemoryPage />} />
             <Route path="/history" element={<HistoryPage />} />

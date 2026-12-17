@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Download,
   Loader2,
-  Play,
   Plus,
   ShieldAlert,
   Trash2,
@@ -122,6 +121,25 @@ export function ProblemSetterPage() {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-xl border border-border-strong bg-gradient-to-r from-surface via-surface-subtle to-elevated p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-engine">
+              <ShieldAlert className="h-3.5 w-3.5" /> Problem Setter Mode
+            </div>
+            <h2 className="mt-1 text-base font-semibold tracking-tight text-ink">
+              Adversarial Test Laboratory
+            </h2>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Evaluate how effectively your test suite detects intentionally incorrect solutions.
+            </p>
+          </div>
+          <span className="rounded border border-border-strong bg-canvas px-2.5 py-1 font-mono text-[11px] text-ink-muted">
+            Max {MAX_MUTANT_COUNT} mutants · C++17 Sandbox
+          </span>
+        </div>
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Controls */}
         <Surface className="p-4 lg:col-span-5">
@@ -174,14 +192,21 @@ export function ProblemSetterPage() {
             type="button"
             disabled={evaluateMutation.isPending || mutants.length === 0}
             onClick={() => evaluateMutation.mutate()}
-            className="ui-btn mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-engine/60 bg-engine px-4 py-2 text-xs font-semibold text-canvas hover:bg-engine/90 disabled:opacity-50"
+            className="split-cap-btn mt-4 flex w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline disabled:opacity-50"
           >
-            {evaluateMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Play className="h-3.5 w-3.5 fill-current" />
-            )}
-            Evaluate Test Suite Against {mutants.length} Mutants
+            <span
+              aria-hidden="true"
+              className="flex w-10 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-on-signal-orange dark:border-dark-outline"
+            >
+              {evaluateMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <span className="cap-arrow inline-block">→</span>
+              )}
+            </span>
+            <span className="flex flex-1 items-center justify-center bg-light-primary px-4 py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+              Evaluate Test Suite Against {mutants.length} Mutants
+            </span>
           </button>
 
           {asyncStatus && (

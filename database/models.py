@@ -46,6 +46,8 @@ class UserAccount(Base):
     password_hash = Column(String(255), nullable=False)
     profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, unique=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    email_verified = Column(Boolean, nullable=False, default=False)
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -402,5 +404,111 @@ class SandboxCleanupFailure(Base):
     error_message = Column(Text, nullable=False)
     attempts = Column(Integer, nullable=False, default=1)
     resolved = Column(Boolean, nullable=False, default=False, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class EmailVerificationToken(Base):
+    """Single-use, time-limited, SHA-256-hashed account email verification tokens."""
+
+    __tablename__ = "email_verification_tokens"
+
+    token_id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("user_accounts.user_id"), nullable=False, index=True)
+    token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    invalidated_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class EmailDeliveryOutbox(Base):
+    """Durable transactional email outbox (independent of C++ sandbox execution workers)."""
+
+    __tablename__ = "email_delivery_outbox"
+    __table_args__ = (
+        Index("ix_email_outbox_status_retry", "status", "next_retry_at"),
+    )
+
+    delivery_id = Column(String(64), primary_key=True)
+    idempotency_key = Column(String(128), nullable=False, unique=True)
+    user_id = Column(String(64), ForeignKey("user_accounts.user_id"), nullable=True, index=True)
+    recipient_email = Column(String(255), nullable=False)
+    template_name = Column(String(64), nullable=False)
+    subject = Column(String(255), nullable=False)
+    html_body = Column(Text, nullable=False)
+    text_body = Column(Text, nullable=False)
+    status = Column(String(32), nullable=False, default="pending")  # pending|sent|delivered|bounced|complained|failed
+    provider = Column(String(32), nullable=False, default="resend")
+    provider_message_id = Column(String(128), nullable=True, index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_retry_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ExternalProblemImport(Base):
+    """Tracks external platform attribution and idempotent re-import state for Problems.
+
+    Never stores external credentials; enforces per-actor uniqueness on
+    (profile_id, platform, external_problem_id) so duplicate imports update safely.
+    """
+
+    __tablename__ = "external_problem_imports"
+    __table_args__ = (
+        UniqueConstraint(
+            "profile_id",
+            "platform",
+            "external_problem_id",
+            name="uq_ext_import_profile_platform_id",
+        ),
+        Index("ix_ext_import_profile_updated", "profile_id", "updated_at"),
+    )
+
+    import_id = Column(String(64), primary_key=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    problem_id = Column(String(80), ForeignKey("problems.problem_id"), nullable=False, index=True)
+    platform = Column(String(40), nullable=False, index=True)  # codeforces|leetcode|codechef|atcoder|competitive_companion
+    external_problem_id = Column(String(160), nullable=False)
+    original_url = Column(String(512), nullable=True)
+    source_attribution = Column(String(255), nullable=False)
+    contest_metadata = Column(JSON, nullable=False, default=dict)
+    tags = Column(JSON, nullable=False, default=list)
+    difficulty = Column(String(64), nullable=True)
+    import_fingerprint = Column(String(64), nullable=False, index=True)
+    user_modified = Column(Boolean, nullable=False, default=False)
+    imported_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ExternalIntegrationConnection(Base):
+    """Actor-scoped external OAuth/App connection metadata (e.g., GitHub).
+
+    Access tokens are stored server-side only (encrypted at rest when key configured)
+    and must never be exposed in API responses or problem records.
+    """
+
+    __tablename__ = "external_integration_connections"
+    __table_args__ = (
+        UniqueConstraint(
+            "profile_id",
+            "provider",
+            name="uq_ext_conn_profile_provider",
+        ),
+    )
+
+    connection_id = Column(String(64), primary_key=True)
+    profile_id = Column(String(64), ForeignKey("profiles.profile_id"), nullable=False, index=True)
+    provider = Column(String(40), nullable=False, index=True)  # github
+    status = Column(String(32), nullable=False, default="disconnected")  # connected|disconnected|revoked|expired
+    external_account_id = Column(String(128), nullable=True)
+    external_username = Column(String(128), nullable=True)
+    scopes = Column(JSON, nullable=False, default=list)
+    encrypted_access_token = Column(Text, nullable=True)
+    last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)

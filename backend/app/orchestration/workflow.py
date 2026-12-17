@@ -45,6 +45,85 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+VERIFIED_CANDIDATE_FAILURE_VERDICTS = frozenset(
+    {"fail", "runtime_error", "time_limit_exceeded", "timeout", "memory_limit", "output_limit"}
+)
+
+VERDICT_PRECEDENCE = {
+    Verdict.verified_failure_found.value: 5,
+    Verdict.compilation_error.value: 4,
+    Verdict.no_failure_found.value: 3,
+    Verdict.partially_completed.value: 2,
+    Verdict.inconclusive.value: 1,
+    Verdict.infrastructure_failure.value: 0,
+}
+
+
+def _compute_integrity_breakdown(report: ValidationReport, *, tests_requested: int | None) -> dict:
+    """Compute strict, reconciled per-category integrity counts from execution results.
+
+    Never classifies reference failures or infrastructure errors as verified candidate failures.
+    """
+    ref_failed = 0
+    infra_failed = 0
+    budget_exhausted = 0
+    verified_candidate_failures = 0
+
+    for r in report.results:
+        status_lower = (r.execution_status or "").strip().lower()
+        verdict_val = r.verdict.value if hasattr(r.verdict, "value") else str(r.verdict)
+        if "reference" in status_lower and ("fail" in status_lower or "error" in status_lower or "timeout" in status_lower):
+            ref_failed += 1
+        elif "budget" in status_lower or "deadline" in status_lower:
+            budget_exhausted += 1
+        elif "infra" in status_lower or "sandbox" in status_lower or status_lower == "infrastructure_error":
+            infra_failed += 1
+        elif verdict_val in VERIFIED_CANDIDATE_FAILURE_VERDICTS:
+            verified_candidate_failures += 1
+
+    requested = int(tests_requested) if tests_requested is not None else len(report.results)
+    unexecuted = max(0, requested - int(report.tests_executed or 0))
+    return {
+        "tests_reference_failed": ref_failed,
+        "tests_infrastructure_failed": infra_failed,
+        "tests_budget_exhausted": budget_exhausted,
+        "tests_unexecuted": unexecuted,
+        "verified_candidate_failures": verified_candidate_failures,
+        "counterexample_verified": verified_candidate_failures > 0,
+    }
+
+
+def _reconcile_verdict(report: ValidationReport, integrity: dict) -> Verdict:
+    """Enforce strict aggregate verdict rules:
+    - Reference failure alone is NEVER verified_failure_found (must be inconclusive).
+    - Budget exhaustion / unexecuted cases without a verified failure is partially_completed.
+    - Infrastructure failure never falls through to no_failure_found.
+    - Independently verified candidate failure is preserved even when other cases hit infra/ref failure.
+    """
+    if report.verdict == Verdict.compilation_error:
+        return Verdict.compilation_error
+    if report.verdict == Verdict.infrastructure_failure and not integrity["counterexample_verified"]:
+        return Verdict.infrastructure_failure
+    if integrity["counterexample_verified"]:
+        return Verdict.verified_failure_found
+    if report.verdict == Verdict.verified_failure_found and not integrity["counterexample_verified"]:
+        # Guard against reference failure being misclassified as verified candidate failure
+        return Verdict.inconclusive
+    if integrity["tests_budget_exhausted"] > 0 or (
+        integrity["tests_unexecuted"] > 0 and (report.tests_executed or 0) > 0
+    ):
+        return Verdict.partially_completed
+    if integrity["tests_infrastructure_failed"] > 0:
+        return (
+            Verdict.partially_completed
+            if (report.tests_passed or 0) > 0
+            else Verdict.infrastructure_failure
+        )
+    if integrity["tests_reference_failed"] > 0 or (report.tests_inconclusive or 0) > 0:
+        return Verdict.inconclusive
+    return report.verdict
+
+
 def _build_default_strategies(problem: Problem, mistake_categories: set[str]) -> list[TestStrategy]:
     strategies: list[TestStrategy] = []
     for idx, raw in enumerate(problem.default_strategies or []):
@@ -129,17 +208,23 @@ def record_mistake_from_session(
     report: ValidationReport,
     explanation: Explanation,
 ) -> MistakeEntity | None:
-    if report.verdict not in {
-        Verdict.verified_failure_found,
-        Verdict.runtime_error,
-        Verdict.time_limit_exceeded,
+    effective_session_verdict = session.verdict or report.verdict.value
+    if effective_session_verdict not in {
+        Verdict.verified_failure_found.value,
+        Verdict.runtime_error.value,
+        Verdict.time_limit_exceeded.value,
     }:
         return None
     failing = next(
         (
             r
             for r in report.results
-            if r.verdict.value in {"fail", "runtime_error", "time_limit_exceeded", "timeout", "memory_limit", "output_limit"}
+            if r.verdict.value in VERIFIED_CANDIDATE_FAILURE_VERDICTS
+            and not (
+                "reference" in (r.execution_status or "").lower()
+                or "infra" in (r.execution_status or "").lower()
+                or "budget" in (r.execution_status or "").lower()
+            )
         ),
         None,
     )
@@ -340,12 +425,26 @@ async def run_programmer_validation(
         minimization_enabled=req.minimization_enabled,
     )
     engine_status = "unavailable" if report.verdict == Verdict.infrastructure_failure else ("simulated" if report.is_simulated else "ok")
-    if report.verdict == Verdict.infrastructure_failure:
+    integrity = _compute_integrity_breakdown(
+        report,
+        tests_requested=report.tests_requested if report.tests_requested is not None else req.test_count,
+    )
+    effective_verdict = _reconcile_verdict(report, integrity)
+
+    if effective_verdict == Verdict.infrastructure_failure:
         stages[2].status = "failed"
         stages[2].detail = report.error.message if report.error else "Validation engine unreachable"
+    elif effective_verdict in {Verdict.inconclusive, Verdict.partially_completed} or integrity["tests_unexecuted"] > 0:
+        stages[2].status = "failed" if effective_verdict == Verdict.inconclusive and report.tests_executed == 0 else "partially_completed"
+        stages[2].detail = (
+            f"{report.tests_passed} passed, {report.tests_failed} verified failed, "
+            f"{integrity['tests_reference_failed']} ref failed, "
+            f"{integrity['tests_infrastructure_failed']} infra failed, "
+            f"{integrity['tests_unexecuted']} unexecuted"
+        )
     else:
         stages[2].status = "completed"
-        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} failed ({report.tests_executed} executed)"
+        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} verified failed ({report.tests_executed} executed)"
 
     for r in report.results:
         db.add(
@@ -398,7 +497,7 @@ async def run_programmer_validation(
         stages[3].detail = "Used deterministic evidence summary"
 
     # Step 5: Persist session & eligible mistake records
-    session.verdict = report.verdict.value
+    session.verdict = effective_verdict.value
     session.is_simulated = report.is_simulated
     session.data_source = report.data_source
     session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
@@ -409,6 +508,11 @@ async def run_programmer_validation(
         "tests_passed": report.tests_passed,
         "tests_failed": report.tests_failed,
         "tests_inconclusive": report.tests_inconclusive,
+        "tests_reference_failed": integrity["tests_reference_failed"],
+        "tests_infrastructure_failed": integrity["tests_infrastructure_failed"],
+        "tests_budget_exhausted": integrity["tests_budget_exhausted"],
+        "tests_unexecuted": integrity["tests_unexecuted"],
+        "counterexample_verified": integrity["counterexample_verified"],
         "duration_ms": report.duration_ms,
         "strategies_used": report.strategies_used,
         "seed": report.seed,
@@ -418,10 +522,19 @@ async def run_programmer_validation(
     session.explanation = explanation.model_dump()
     session.error = report.error.model_dump() if report.error else None
 
-    if report.verdict == Verdict.infrastructure_failure:
+    has_incomplete_coverage = (
+        integrity["tests_unexecuted"] > 0
+        or integrity["tests_budget_exhausted"] > 0
+        or integrity["tests_infrastructure_failed"] > 0
+        or integrity["tests_reference_failed"] > 0
+    )
+    if effective_verdict == Verdict.infrastructure_failure:
         session.workflow_status = WorkflowState.partially_completed.value if ai_analysis else WorkflowState.failed.value
-    elif report.error is not None or report.verdict in {Verdict.inconclusive, Verdict.partially_completed} or (
-        report.tests_inconclusive > 0 and report.tests_failed == 0
+    elif (
+        report.error is not None
+        or effective_verdict in {Verdict.inconclusive, Verdict.partially_completed}
+        or has_incomplete_coverage
+        or (report.tests_inconclusive > 0 and report.tests_failed == 0)
     ):
         session.workflow_status = WorkflowState.partially_completed.value
     elif ai_status == "unavailable":
@@ -817,33 +930,135 @@ async def finalize_programmer_async_job(
         if report.verdict == Verdict.infrastructure_failure
         else ("simulated" if report.is_simulated else "ok")
     )
-    if report.verdict == Verdict.infrastructure_failure:
+    integrity = _compute_integrity_breakdown(
+        report,
+        tests_requested=report.tests_requested if report.tests_requested is not None else workflow_meta.get("test_count"),
+    )
+    effective_verdict = _reconcile_verdict(report, integrity)
+
+    if effective_verdict == Verdict.infrastructure_failure:
         stages[2].status = "failed"
         stages[2].detail = report.error.message if report.error else "Validation engine unreachable"
+    elif effective_verdict in {Verdict.inconclusive, Verdict.partially_completed} or integrity["tests_unexecuted"] > 0:
+        stages[2].status = "failed" if effective_verdict == Verdict.inconclusive and report.tests_executed == 0 else "partially_completed"
+        stages[2].detail = (
+            f"{report.tests_passed} passed, {report.tests_failed} verified failed, "
+            f"{integrity['tests_reference_failed']} ref failed, "
+            f"{integrity['tests_infrastructure_failed']} infra failed, "
+            f"{integrity['tests_unexecuted']} unexecuted"
+        )
     else:
         stages[2].status = "completed"
-        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} failed ({report.tests_executed} executed)"
+        stages[2].detail = f"{report.tests_passed} passed, {report.tests_failed} verified failed ({report.tests_executed} executed)"
 
-    # Avoid duplicating TestResultRecords if finalized idempotently
-    existing_results = db.query(TestResultRecord).filter(TestResultRecord.session_id == session.session_id).count()
-    if existing_results == 0:
-        for r in report.results:
-            db.add(
-                TestResultRecord(
-                    session_id=session.session_id,
-                    test_id=r.test_id,
-                    strategy_id=r.strategy_id,
-                    input_data=r.input_data,
-                    expected_output=r.expected_output,
-                    actual_output=r.actual_output,
-                    verdict=r.verdict.value,
-                    execution_status=r.execution_status,
-                    runtime_ms=r.runtime_ms,
-                    memory_kb=r.memory_kb,
-                    diagnostics=r.diagnostics,
-                    counterexample=r.counterexample.model_dump() if r.counterexample else None,
-                )
+    # Idempotent & monotonicity guard: never overwrite an already-completed stronger verdict
+    existing_records = (
+        db.query(TestResultRecord)
+        .filter(TestResultRecord.session_id == session.session_id)
+        .all()
+    )
+    existing_by_test_id = {rec.test_id: rec for rec in existing_records}
+    if session.completed_at is not None and session.workflow_status == WorkflowState.completed.value:
+        existing_rank = VERDICT_PRECEDENCE.get(session.verdict or "", -1)
+        incoming_rank = VERDICT_PRECEDENCE.get(effective_verdict.value, -1)
+        if existing_rank >= incoming_rank:
+            return session
+
+    # Merge new testcase results without duplicating or overwriting already-conclusive persisted cases
+    conclusive_db_verdicts = {"pass", *VERIFIED_CANDIDATE_FAILURE_VERDICTS}
+    added_any = False
+    for r in report.results:
+        prior_rec = existing_by_test_id.get(r.test_id)
+        if prior_rec is not None:
+            if prior_rec.verdict in conclusive_db_verdicts:
+                continue
+            # Upgrade previously incomplete/inconclusive record with newly resumed evidence
+            prior_rec.expected_output = r.expected_output
+            prior_rec.actual_output = r.actual_output
+            prior_rec.verdict = r.verdict.value
+            prior_rec.execution_status = r.execution_status
+            prior_rec.runtime_ms = r.runtime_ms
+            prior_rec.memory_kb = r.memory_kb
+            prior_rec.diagnostics = r.diagnostics
+            prior_rec.counterexample = r.counterexample.model_dump() if r.counterexample else None
+            added_any = True
+        else:
+            rec = TestResultRecord(
+                session_id=session.session_id,
+                test_id=r.test_id,
+                strategy_id=r.strategy_id,
+                input_data=r.input_data,
+                expected_output=r.expected_output,
+                actual_output=r.actual_output,
+                verdict=r.verdict.value,
+                execution_status=r.execution_status,
+                runtime_ms=r.runtime_ms,
+                memory_kb=r.memory_kb,
+                diagnostics=r.diagnostics,
+                counterexample=r.counterexample.model_dump() if r.counterexample else None,
             )
+            db.add(rec)
+            existing_by_test_id[r.test_id] = rec
+            added_any = True
+
+    # If resuming from previously persisted cases, recompute reconciled counts across merged records
+    if existing_records and added_any:
+        merged_recs = list(existing_by_test_id.values())
+        merged_passed = sum(1 for m in merged_recs if m.verdict == "pass")
+        merged_ref_failed = sum(
+            1
+            for m in merged_recs
+            if "reference" in (m.execution_status or "").lower()
+            and any(tok in (m.execution_status or "").lower() for tok in ("fail", "error", "timeout"))
+        )
+        merged_budget = sum(
+            1
+            for m in merged_recs
+            if any(tok in (m.execution_status or "").lower() for tok in ("budget", "deadline"))
+        )
+        merged_infra = sum(
+            1
+            for m in merged_recs
+            if (
+                any(tok in (m.execution_status or "").lower() for tok in ("infra", "sandbox"))
+                or (m.execution_status or "").strip().lower() == "infrastructure_error"
+            )
+        )
+        merged_verified_failed = sum(
+            1
+            for m in merged_recs
+            if m.verdict in VERIFIED_CANDIDATE_FAILURE_VERDICTS
+            and not (
+                "reference" in (m.execution_status or "").lower()
+                or "infra" in (m.execution_status or "").lower()
+                or "budget" in (m.execution_status or "").lower()
+            )
+        )
+        requested_total = int(
+            report.tests_requested
+            if report.tests_requested is not None
+            else (workflow_meta.get("test_count") or len(merged_recs))
+        )
+        merged_executed = len(merged_recs) - merged_budget
+        integrity = {
+            "tests_reference_failed": merged_ref_failed,
+            "tests_infrastructure_failed": merged_infra,
+            "tests_budget_exhausted": merged_budget,
+            "tests_unexecuted": max(0, requested_total - merged_executed),
+            "verified_candidate_failures": merged_verified_failed,
+            "counterexample_verified": merged_verified_failed > 0,
+        }
+        report.tests_executed = merged_executed
+        report.tests_passed = merged_passed
+        report.tests_failed = merged_verified_failed
+        effective_verdict = _reconcile_verdict(report, integrity)
+
+    # Never downgrade an already-persisted verified_failure_found on stale worker retry
+    if (
+        session.verdict == Verdict.verified_failure_found.value
+        and effective_verdict != Verdict.verified_failure_found
+    ):
+        return session
 
     explanation: Explanation
     if report.verdict == Verdict.infrastructure_failure:
@@ -876,7 +1091,7 @@ async def finalize_programmer_async_job(
         stages[3].status = "completed"
         stages[3].detail = "Used deterministic evidence summary"
 
-    session.verdict = report.verdict.value
+    session.verdict = effective_verdict.value
     session.is_simulated = report.is_simulated
     session.data_source = report.data_source
     session.service_status = {"ai_service": ai_status, "validation_engine": engine_status}
@@ -887,6 +1102,11 @@ async def finalize_programmer_async_job(
         "tests_passed": report.tests_passed,
         "tests_failed": report.tests_failed,
         "tests_inconclusive": report.tests_inconclusive,
+        "tests_reference_failed": integrity["tests_reference_failed"],
+        "tests_infrastructure_failed": integrity["tests_infrastructure_failed"],
+        "tests_budget_exhausted": integrity["tests_budget_exhausted"],
+        "tests_unexecuted": integrity["tests_unexecuted"],
+        "counterexample_verified": integrity["counterexample_verified"],
         "duration_ms": report.duration_ms,
         "strategies_used": report.strategies_used,
         "seed": report.seed,
@@ -896,10 +1116,19 @@ async def finalize_programmer_async_job(
     session.explanation = explanation.model_dump()
     session.error = report.error.model_dump() if report.error else None
 
-    if report.verdict == Verdict.infrastructure_failure:
+    has_incomplete_coverage = (
+        integrity["tests_unexecuted"] > 0
+        or integrity["tests_budget_exhausted"] > 0
+        or integrity["tests_infrastructure_failed"] > 0
+        or integrity["tests_reference_failed"] > 0
+    )
+    if effective_verdict == Verdict.infrastructure_failure:
         session.workflow_status = WorkflowState.partially_completed.value if ai_analysis_present else WorkflowState.failed.value
-    elif report.error is not None or report.verdict in {Verdict.inconclusive, Verdict.partially_completed} or (
-        report.tests_inconclusive > 0 and report.tests_failed == 0
+    elif (
+        report.error is not None
+        or effective_verdict in {Verdict.inconclusive, Verdict.partially_completed}
+        or has_incomplete_coverage
+        or (report.tests_inconclusive > 0 and report.tests_failed == 0)
     ):
         session.workflow_status = WorkflowState.partially_completed.value
     elif ai_status == "unavailable":

@@ -297,6 +297,51 @@ def test_h1_modal_consumer_end_to_end_both_modes_without_azure_vm(monkeypatch):
             payload = self.stdin.getvalue()
             if self.operation == 'compile':
                 output = b'\x7fELF' + payload
+            elif self.operation == 'compile_and_run_batch':
+                import base64
+                assert payload[:4] == b'CDB2'
+                pos = 4
+                src_len = struct.unpack('!I', payload[pos:pos+4])[0]
+                pos += 4
+                source = payload[pos:pos+src_len]
+                pos += src_len
+                count = struct.unpack('!I', payload[pos:pos+4])[0]
+                pos += 4
+                cases_out = []
+                for _ in range(count):
+                    cid_len = struct.unpack('!I', payload[pos:pos+4])[0]
+                    pos += 4
+                    cid = payload[pos:pos+cid_len].decode('utf-8')
+                    pos += cid_len
+                    pos += 8  # timeout_s double
+                    ilen = struct.unpack('!I', payload[pos:pos+4])[0]
+                    pos += 4
+                    values = list(map(int, payload[pos:pos+ilen].split()))[1:]
+                    pos += ilen
+                    answer = 0 if b'cout<<0' in source else max(values)
+                    cases_out.append({
+                        'case_id': cid,
+                        'stdout': base64.b64encode(f'{answer}\n'.encode()).decode('ascii'),
+                        'stderr': base64.b64encode(START_MARKER).decode('ascii'),
+                        'returncode': 0,
+                        'timed_out': False,
+                        'overflow': False,
+                        'duration_ms': 2,
+                    })
+                envelope = {
+                    'protocol_version': '2.0',
+                    'compile': {
+                        'stderr': base64.b64encode(START_MARKER).decode('ascii'),
+                        'returncode': 0,
+                        'timed_out': False,
+                        'overflow': False,
+                        'elf_valid': True,
+                        'duration_ms': 5,
+                    },
+                    'cases': cases_out,
+                    'timings': {'compile_s': 0.005, 'execution_s': 0.01},
+                }
+                output = json.dumps(envelope).encode('utf-8')
             else:
                 size = struct.unpack('!I', payload[:4])[0]
                 source = payload[4:4+size]

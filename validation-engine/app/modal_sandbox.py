@@ -45,7 +45,7 @@ from .execution import (
 )
 from .inputs import MAX_STDIN_BYTES
 from .models import ExecutionResult
-from .modal_wire import WIRE_WRAPPER
+from .modal_wire import WIRE_COMPILE_AND_RUN_BATCH_WRAPPER, WIRE_WRAPPER
 
 _LOG = logging.getLogger(__name__)
 _DIGEST_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
@@ -627,6 +627,10 @@ class ModalSandboxRunner:
         self.last_cleanup_error: str | None = None
         self.pending_cleanup_records: list[dict[str, Any]] = []
         self.last_phase_timings: dict[str, float] = {}
+        self._handle_lock = threading.Lock()
+        self._stats_lock = threading.Lock()
+        self._cached_app: Any = None
+        self._cached_image: Any = None
 
     def _has_credentials(self) -> bool:
         return bool(self._token_id and self._token_secret)
@@ -680,6 +684,208 @@ class ModalSandboxRunner:
         _, result = self._sandbox("run", payload, timeout, workflow_deadline=workflow_deadline)
         return result
 
+    def compile_and_run_batch(
+        self,
+        source: str,
+        cases: list[Any],
+        compile_timeout: float,
+        run_timeout: float,
+        *,
+        workflow_deadline: float | None = None,
+    ) -> Any:
+        """Compile C++17 source ONCE and execute all testcases in fresh child processes inside ONE Modal sandbox.
+
+        Preserves 100% isolation:
+          - Reference and Candidate ALWAYS run in separate Modal gVisor sandboxes.
+          - `block_network=True`, `env={}`, hard `(1.0, 1.0)` CPU & `(512, 512)` MiB memory.
+          - Each testcase runs in a fresh `subprocess.Popen` of the trusted launcher with independent RLIMITs & SIGKILL.
+        """
+        from .batch_protocol import (
+            BatchExecutionOutcome,
+            decode_compile_and_run_envelope,
+            encode_compile_and_run_payload,
+        )
+
+        if not self._has_credentials():
+            return BatchExecutionOutcome(
+                compile_result=_infra_error("Modal sandbox credentials (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET) are not configured."),
+            )
+        if not self._image_valid():
+            return BatchExecutionOutcome(
+                compile_result=_infra_error(
+                    "Modal sandbox requires a valid immutable digest-pinned image reference (@sha256:...) in production."
+                ),
+            )
+        if not self._sdk_installed():
+            return BatchExecutionOutcome(compile_result=_infra_error("Modal Python SDK is not installed."))
+
+        payload, encode_err = encode_compile_and_run_payload(source, cases)
+        if encode_err or payload is None:
+            return BatchExecutionOutcome(
+                compile_result=ExecutionResult(status="compile_error", stderr=encode_err or "Invalid batch input."),
+            )
+        if not math.isfinite(compile_timeout) or compile_timeout <= 0 or not math.isfinite(run_timeout) or run_timeout <= 0:
+            return BatchExecutionOutcome(compile_result=ExecutionResult(status="timeout"))
+
+        started = time.monotonic()
+        bounded_compile = max(1.0, min(60.0, float(compile_timeout)))
+        bounded_run = max(0.1, min(60.0, float(run_timeout)))
+        batch_budget = min(90.0, bounded_run * len(cases) + 2.0)
+        remote_io_budget = self.remote_io_overhead_seconds
+        total_budget = bounded_compile + batch_budget + self.startup_timeout_seconds + remote_io_budget
+        deadline = started + total_budget
+        if workflow_deadline is not None:
+            deadline = min(deadline, workflow_deadline)
+        startup_deadline = min(deadline, started + self.startup_timeout_seconds) if self.startup_timeout_seconds else deadline
+        memory_mib = 512
+
+        billable_seconds = math.ceil(bounded_compile + batch_budget) + self.startup_timeout_seconds + remote_io_budget
+        est_usd = (
+            billable_seconds * MODAL_CPU_HARD_TUPLE[1] * MODAL_SB_CPU_USD_PER_SEC
+            + billable_seconds * (memory_mib / 1024.0) * MODAL_SB_MEM_USD_PER_GIB_SEC
+        )
+        allowed, reason = self.spend_guard.reserve(estimated_usd=est_usd)
+        if not allowed:
+            return BatchExecutionOutcome(compile_result=_infra_error(f"Modal execution budget blocked: {reason}"))
+
+        batch_stdout_limit = len(cases) * (OUTPUT_LIMIT * 3 + 2048) + 8192
+        stderr_limit = OUTPUT_LIMIT + len(START_MARKER)
+        sb = None
+        timings: dict[str, float] = {}
+        try:
+            sb = _run_with_deadline(
+                lambda: self._create_modal_sandbox(
+                    operation="compile_and_run_batch",
+                    memory_mib=memory_mib,
+                    timeout_seconds=math.ceil(total_budget),
+                    exec_timeout_seconds=bounded_compile,
+                    batch_budget_seconds=batch_budget,
+                ),
+                startup_deadline,
+                "create",
+                on_late_result=self._cleanup_sandbox,
+            )
+            with self._stats_lock:
+                self.invocation_count += 1
+            timings["startup_s"] = round(time.monotonic() - started, 4)
+            execution_deadline = min(deadline, time.monotonic() + bounded_compile + batch_budget + remote_io_budget)
+
+            t_stdin = time.monotonic()
+            stdin_stream = getattr(sb, "stdin", None)
+            if stdin_stream is not None:
+                def _write_stdin() -> None:
+                    stdin_stream.write(payload)
+                    if hasattr(stdin_stream, "write_eof"):
+                        stdin_stream.write_eof()
+                    if hasattr(stdin_stream, "drain"):
+                        stdin_stream.drain()
+
+                _run_with_deadline(_write_stdin, execution_deadline, "stdin")
+            timings["stdin_s"] = round(time.monotonic() - t_stdin, 4)
+
+            t_wait = time.monotonic()
+            _run_with_deadline(lambda: sb.wait(), execution_deadline, "wait")
+            timings["wait_s"] = round(time.monotonic() - t_wait, 4)
+
+            t_read = time.monotonic()
+            returncode = getattr(sb, "returncode", None)
+            wire = self._sandbox_factory is None
+            wire_stdout_limit = 4 * ((batch_stdout_limit + 3) // 3) if wire else batch_stdout_limit
+            wire_stderr_limit = 4 * ((stderr_limit + 3) // 3) if wire else stderr_limit
+            raw_stdout, out_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stdout", None), wire_stdout_limit),
+                execution_deadline,
+                "stdout_read",
+            )
+            raw_stderr, err_overflow = _run_with_deadline(
+                lambda: _read_bounded_stream(getattr(sb, "stderr", None), wire_stderr_limit),
+                execution_deadline,
+                "stderr_read",
+            )
+            timings["read_s"] = round(time.monotonic() - t_read, 4)
+            timings["total_s"] = round(time.monotonic() - started, 4)
+
+            if wire:
+                if out_overflow or err_overflow:
+                    return BatchExecutionOutcome(
+                        compile_result=_infra_error("Modal batch sandbox exceeded wire envelope output limit."),
+                        timings=timings,
+                    )
+                try:
+                    raw_stdout = base64.b64decode(raw_stdout, validate=True)
+                    raw_stderr = base64.b64decode(raw_stderr, validate=True)
+                except ValueError:
+                    return BatchExecutionOutcome(
+                        compile_result=_infra_error("Modal batch sandbox returned an invalid ASCII wire envelope."),
+                        timings=timings,
+                    )
+
+            if not raw_stderr.startswith(START_MARKER):
+                return BatchExecutionOutcome(
+                    compile_result=_infra_error("Modal batch sandbox did not confirm startup."),
+                    timings=timings,
+                )
+            if returncode == 124:
+                return BatchExecutionOutcome(
+                    compile_result=ExecutionResult(
+                        status="timeout",
+                        stderr="Modal batch sandbox exceeded wall-clock deadline.",
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                    ),
+                    timings=timings,
+                )
+            if returncode != 0:
+                return BatchExecutionOutcome(
+                    compile_result=_infra_error(f"Modal batch supervisor exited with code {returncode}."),
+                    timings=timings,
+                )
+
+            outcome = decode_compile_and_run_envelope(raw_stdout, len(cases))
+            merged_timings = {**outcome.timings, **timings}
+            outcome.timings = merged_timings
+            with self._stats_lock:
+                self.last_phase_timings = dict(merged_timings)
+            return outcome
+        except (_OperationDeadlineExceeded, TimeoutError) as exc:
+            return BatchExecutionOutcome(
+                compile_result=ExecutionResult(
+                    status="timeout",
+                    stderr=str(exc) or "Modal batch sandbox exceeded wall-clock deadline.",
+                    duration_ms=round((time.monotonic() - started) * 1000),
+                ),
+                timings=timings,
+            )
+        except UnsupportedStreamError as exc:
+            return BatchExecutionOutcome(
+                compile_result=_infra_error(f"Modal sandbox stream safety violation: {exc}"),
+                timings=timings,
+            )
+        except Exception as exc:
+            _LOG.warning("Modal batch sandbox execution error: %s", exc)
+            return BatchExecutionOutcome(
+                compile_result=_infra_error(f"Modal sandbox control error: {exc}"),
+                timings=timings,
+            )
+        finally:
+            if sb is not None:
+                self._cleanup_sandbox(sb)
+
+    def _get_modal_handles(self) -> tuple[Any, Any]:
+        with self._handle_lock:
+            if self._cached_app is not None and self._cached_image is not None:
+                return self._cached_app, self._cached_image
+            import modal
+
+            lookup_started = time.monotonic()
+            app = modal.App.lookup(self.app_name, create_if_missing=False)
+            _LOG.info("Modal app lookup completed in %.3fs (cached for runner)", time.monotonic() - lookup_started)
+            image_started = time.monotonic()
+            image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
+            _LOG.info("Modal image handle prepared in %.3fs (cached for runner)", time.monotonic() - image_started)
+            self._cached_app = app
+            self._cached_image = image
+            return app, image
+
     def _create_modal_sandbox(
         self,
         *,
@@ -687,6 +893,7 @@ class ModalSandboxRunner:
         memory_mib: int,
         timeout_seconds: int,
         exec_timeout_seconds: float | None = None,
+        batch_budget_seconds: float | None = None,
     ) -> Any:
         # H6: Pass explicit hard (request, limit) tuples — never scalar requests that can burst
         cpu_hard = MODAL_CPU_HARD_TUPLE
@@ -694,6 +901,7 @@ class ModalSandboxRunner:
         effective_exec_timeout = float(timeout_seconds) if exec_timeout_seconds is None else float(exec_timeout_seconds)
         spec = {
             "command": ["/usr/bin/python3", "-I", "/usr/local/lib/codedna-sandbox.py", operation],
+            "operation": operation,
             "image_ref": self.image_ref,
             "app_name": self.app_name,
             "cpu": cpu_hard,
@@ -703,59 +911,77 @@ class ModalSandboxRunner:
             "block_network": True,
             "env": {},
         }
+        if batch_budget_seconds is not None:
+            spec["batch_budget_seconds"] = float(batch_budget_seconds)
         if self._sandbox_factory is not None:
             return self._sandbox_factory(**spec)
 
         import modal
 
-        lookup_started = time.monotonic()
-        app = modal.App.lookup(self.app_name, create_if_missing=False)
-        _LOG.info("Modal app lookup completed in %.3fs", time.monotonic() - lookup_started)
-        # The pinned Docker image has a launcher ENTRYPOINT; Modal's command must
-        # replace it so the ASCII wire wrapper runs before the trusted launcher.
-        image_started = time.monotonic()
-        image = modal.Image.from_registry(self.image_ref).entrypoint(["/usr/bin/env"])
-        _LOG.info("Modal image handle prepared in %.3fs", time.monotonic() - image_started)
+        app, image = self._get_modal_handles()
         create_started = time.monotonic()
         io_limit = max(5.0, self.remote_io_overhead_seconds) if self.remote_io_overhead_seconds > 0 else 15.0
-        sandbox = modal.Sandbox.create(
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            WIRE_WRAPPER,
-            operation,
-            "/usr/local/lib/codedna-sandbox.py",
-            f"{effective_exec_timeout:.3f}",
-            f"{io_limit:.3f}",
-            app=app,
-            image=image,
-            cpu=cpu_hard,
-            memory=memory_hard,
-            timeout=spec["timeout_seconds"],
-            block_network=True,
-            env={},
-        )
-        _LOG.info("Modal Sandbox.create returned in %.3fs", time.monotonic() - create_started)
+        if operation == "compile_and_run_batch":
+            effective_batch_budget = float(batch_budget_seconds if batch_budget_seconds is not None else timeout_seconds)
+            sandbox = modal.Sandbox.create(
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                WIRE_COMPILE_AND_RUN_BATCH_WRAPPER,
+                "/usr/local/lib/codedna-sandbox.py",
+                f"{effective_exec_timeout:.3f}",
+                f"{io_limit:.3f}",
+                f"{effective_batch_budget:.3f}",
+                "--wire-b64",
+                app=app,
+                image=image,
+                cpu=cpu_hard,
+                memory=memory_hard,
+                timeout=spec["timeout_seconds"],
+                block_network=True,
+                env={},
+            )
+        else:
+            sandbox = modal.Sandbox.create(
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                WIRE_WRAPPER,
+                operation,
+                "/usr/local/lib/codedna-sandbox.py",
+                f"{effective_exec_timeout:.3f}",
+                f"{io_limit:.3f}",
+                app=app,
+                image=image,
+                cpu=cpu_hard,
+                memory=memory_hard,
+                timeout=spec["timeout_seconds"],
+                block_network=True,
+                env={},
+            )
+        _LOG.info("Modal Sandbox.create(%s) returned in %.3fs", operation, time.monotonic() - create_started)
         return sandbox
 
     def _record_cleanup_failure(self, sb: Any, exc: BaseException) -> None:
-        self.cleanup_failures += 1
-        err_msg = str(exc)[:300]
-        self.last_cleanup_error = err_msg
-        sandbox_id = str(getattr(sb, "object_id", None) or getattr(sb, "id", None) or f"unknown-{self.invocation_count}")
-        record = {
-            "provider": "modal",
-            "sandbox_id": sandbox_id,
-            "error_message": err_msg,
-            "recorded_at": _utcnow().isoformat(),
-        }
-        self.pending_cleanup_records.append(record)
+        with self._stats_lock:
+            self.cleanup_failures += 1
+            err_msg = str(exc)[:300]
+            self.last_cleanup_error = err_msg
+            sandbox_id = str(getattr(sb, "object_id", None) or getattr(sb, "id", None) or f"unknown-{self.invocation_count}")
+            record = {
+                "provider": "modal",
+                "sandbox_id": sandbox_id,
+                "error_message": err_msg,
+                "recorded_at": _utcnow().isoformat(),
+            }
+            self.pending_cleanup_records.append(record)
+            failures_count = self.cleanup_failures
         if hasattr(self.spend_guard, "record_cleanup_failure"):
             self.spend_guard.record_cleanup_failure(sandbox_id=sandbox_id, error_message=err_msg)
         _LOG.error(
             "CRITICAL: Failed to terminate Modal sandbox %s (cleanup_failures=%d): %s",
             sandbox_id,
-            self.cleanup_failures,
+            failures_count,
             exc,
         )
 
@@ -813,7 +1039,8 @@ class ModalSandboxRunner:
                 "create",
                 on_late_result=self._cleanup_sandbox,
             )
-            self.invocation_count += 1
+            with self._stats_lock:
+                self.invocation_count += 1
             timings["startup_s"] = round(time.monotonic() - started, 3)
             # Host-side execution deadline includes bounded remote-I/O overhead while the
             # internal WIRE_WRAPPER enforces `effective_budget` independently on the child process.
@@ -853,7 +1080,8 @@ class ModalSandboxRunner:
             )
             timings["read_s"] = round(time.monotonic() - t_read, 3)
             timings["total_s"] = round(time.monotonic() - started, 3)
-            self.last_phase_timings = dict(timings)
+            with self._stats_lock:
+                self.last_phase_timings = dict(timings)
             _LOG.info(
                 "Modal %s timings: startup=%.3fs stdin=%.3fs wait=%.3fs read=%.3fs total=%.3fs (exec_limit=%.2fs io_overhead=%.2fs)",
                 operation,
