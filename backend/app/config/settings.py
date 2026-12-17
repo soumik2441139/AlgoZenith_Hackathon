@@ -116,6 +116,18 @@ class Settings:
     email_password_reset_reserved_daily: int = field(
         default_factory=lambda: int(os.getenv("EMAIL_PASSWORD_RESET_RESERVED_DAILY", "15"))
     )
+    email_global_monthly_limit: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_GLOBAL_MONTHLY_LIMIT", "2500"))
+    )
+    email_password_reset_reserved_monthly: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_PASSWORD_RESET_RESERVED_MONTHLY", "300"))
+    )
+    email_dispatch_max_concurrency: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_DISPATCH_MAX_CONCURRENCY", "4"))
+    )
+    email_retention_days: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_RETENTION_DAYS", "30"))
+    )
     password_reset_token_ttl_seconds: int = field(
         default_factory=lambda: int(os.getenv("PASSWORD_RESET_TOKEN_TTL_SECONDS", "600"))
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -430,22 +431,52 @@ async def auth_register(
             resp_payload["email_dispatched"] = sent_now
             return resp_payload
 
-        from backend.app.email.resend_service import enqueue_and_try_send_verification
+        from backend.app.email.crypto import OutboxCryptoConfigError
+        from backend.app.email.resend_service import (
+            EmailQuotaExceededError,
+            dispatch_delivery_nonblocking,
+            enqueue_and_try_send_verification,
+        )
 
-        _, delivery, sent_now = enqueue_and_try_send_verification(db, user=account, cfg=settings)
-        return {
+        try:
+            _, delivery, _ = enqueue_and_try_send_verification(
+                db, user=account, cfg=settings, dispatch_immediately=False
+            )
+        except OutboxCryptoConfigError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "EMAIL_OUTBOX_NOT_CONFIGURED", "message": "Email verification is temporarily unavailable."},
+            ) from exc
+        except EmailQuotaExceededError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "EMAIL_QUOTA_EXCEEDED", "message": "Email delivery capacity is temporarily exhausted. Please try again later."},
+            ) from exc
+        bind = db.get_bind()
+        delivery_id = delivery.delivery_id
+        resp_payload = {
             "authenticated": False,
             "is_anonymous": False,
             "verification_required": True,
             "verification_method": "email_link",
             "email_verified": False,
-            "email_delivery_status": delivery.status,
-            "email_dispatched": sent_now,
             "user_id": account.user_id,
             "email": account.email,
             "display_name": account.display_name,
             "message": "Account created. Check your email for your single-use verification link.",
         }
+        db.close()
+        try:
+            sent_now, delivery_status = await dispatch_delivery_nonblocking(
+                delivery_id, bind=bind, cfg=settings
+            )
+        except Exception:
+            sent_now, delivery_status = False, "pending"
+        resp_payload["email_delivery_status"] = delivery_status
+        resp_payload["email_dispatched"] = sent_now
+        return resp_payload
 
     _, raw_token = create_server_session(
         db,
@@ -475,9 +506,14 @@ async def auth_register(
 @app.post("/api/v1/auth/verify-email")
 async def auth_verify_email(
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    from backend.app.email.resend_service import enqueue_and_try_send_confirmation, verify_email_token
+    from backend.app.email.resend_service import (
+        dispatch_delivery_in_fresh_session,
+        enqueue_and_try_send_confirmation,
+        verify_email_token,
+    )
 
     rate_limiter.check(request, bucket="verify_email", limit=20, window_seconds=300)
     try:
@@ -496,9 +532,17 @@ async def auth_verify_email(
         )
     db.commit()
     try:
-        enqueue_and_try_send_confirmation(db, user=user, cfg=settings)
+        confirm_delivery, _ = enqueue_and_try_send_confirmation(
+            db, user=user, cfg=settings, dispatch_immediately=False
+        )
+        background_tasks.add_task(
+            dispatch_delivery_in_fresh_session,
+            confirm_delivery.delivery_id,
+            bind=db.get_bind(),
+            cfg=settings,
+        )
     except Exception:
-        pass
+        db.rollback()
     return {
         "verified": True,
         "email_verified": True,
@@ -535,7 +579,7 @@ async def auth_resend_verification(
             if account is not None and not account.email_verified:
                 try:
                     _, delivery, _ = enqueue_and_try_send_verification(
-                        db, user=account, is_reminder=True, cfg=settings
+                        db, user=account, is_reminder=True, cfg=settings, dispatch_immediately=False
                     )
                     if delivery.status == "pending":
                         background_tasks.add_task(
@@ -2299,6 +2343,17 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
                 modal_retriggered = False
 
     reconcile_result = ctrl.reconcile(db)
+    auth_retention = None
+    try:
+        from backend.app.email.resend_service import cleanup_expired_auth_records
+
+        auth_retention = cleanup_expired_auth_records(
+            db, retention_days=settings.email_retention_days
+        )
+    except Exception as exc:
+        db.rollback()
+        auth_retention = {"error": type(exc).__name__}
+
     bind = db.get_bind()
     # Release request pooled DB connection BEFORE spawning worker-thread flush session
     db.close()
@@ -2319,9 +2374,74 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
         "finalizations_recovered": finalizations_recovered,
         "outbox_flush": outbox_flush,
         "email_outbox_flush": email_outbox_flush,
+        "auth_retention": auth_retention,
         "modal_retriggered": modal_retriggered,
         **reconcile_result,
     }
+
+
+@app.post("/api/v1/internal/qstash/email-retry", status_code=202)
+async def qstash_email_retry_webhook(request: Request, db: Session = Depends(get_db)):
+    """Event-driven delayed QStash email retry receiver (opaque delivery_id only).
+
+    Verifies QStash HS256 JWT signature + destination binding, then attempts one
+    non-blocking delivery off the event loop (refusing expired or purged rows).
+    """
+    from backend.app.email.resend_service import (
+        _resolve_qstash_email_retry_url,
+        dispatch_delivery_nonblocking,
+    )
+    from backend.app.orchestration.qstash_dispatcher import (
+        QStashSignatureError,
+        verify_qstash_signature,
+    )
+
+    if not settings.qstash_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "QSTASH_DISABLED", "message": "QStash dispatch is not enabled on this backend."},
+        )
+    raw_body = await request.body()
+    sig_header = request.headers.get("Upstash-Signature", "")
+    expected_url = _resolve_qstash_email_retry_url(settings)
+    if not expected_url:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "QSTASH_URL_UNCONFIGURED", "message": "QStash destination URL is not configured."},
+        )
+    try:
+        verify_qstash_signature(
+            signature_jwt=sig_header,
+            body_bytes=raw_body,
+            expected_url=expected_url,
+            current_signing_key=settings.qstash_current_signing_key,
+            next_signing_key=settings.qstash_next_signing_key,
+        )
+    except QStashSignatureError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_QSTASH_SIGNATURE", "message": str(exc)},
+        ) from exc
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_JSON", "message": "Malformed JSON payload."}) from exc
+
+    delivery_id = str(payload.get("delivery_id") or "").strip() if isinstance(payload, dict) else ""
+    if not delivery_id:
+        raise HTTPException(status_code=422, detail={"code": "MISSING_DELIVERY_ID", "message": "delivery_id is required."})
+
+    bind = db.get_bind()
+    db.close()
+    ok, status = await dispatch_delivery_nonblocking(
+        delivery_id,
+        bind=bind,
+        cfg=settings,
+        allow_fast_retry=False,
+        allow_qstash_retry=False,
+    )
+    return {"accepted": True, "delivery_id": delivery_id, "dispatched": ok, "status": status}
 
 
 @app.post("/api/v1/internal/qstash/dispatch", status_code=202)
