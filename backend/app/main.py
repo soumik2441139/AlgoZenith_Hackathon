@@ -76,7 +76,9 @@ async def lifespan(_app: FastAPI):
     init_sentry_if_configured(
         dsn=settings.sentry_dsn,
         environment=settings.sentry_environment,
-        release=SCHEMA_VERSION,
+        release=settings.sentry_release or SCHEMA_VERSION,
+        traces_sample_rate=settings.sentry_traces_sample_rate,
+        service_name="codedna-backend",
     )
     init_db()
     yield
@@ -284,9 +286,28 @@ async def auth_register(
         password_hash=pw_hash,
         profile_id=profile_id,
         is_active=True,
+        email_verified=not settings.email_verification_required,
+        email_verified_at=(datetime.now(timezone.utc) if not settings.email_verification_required else None),
     )
     db.add(account)
     db.commit()
+
+    if settings.email_verification_required:
+        from backend.app.email.resend_service import enqueue_and_try_send_verification
+
+        _, delivery, sent_now = enqueue_and_try_send_verification(db, user=account, cfg=settings)
+        return {
+            "authenticated": False,
+            "is_anonymous": False,
+            "verification_required": True,
+            "email_verified": False,
+            "email_delivery_status": delivery.status,
+            "email_dispatched": sent_now,
+            "user_id": account.user_id,
+            "email": account.email,
+            "display_name": account.display_name,
+            "message": "Account created. Check your email for your single-use verification link.",
+        }
 
     _, raw_token = create_server_session(
         db,
@@ -305,10 +326,96 @@ async def auth_register(
     return {
         "authenticated": True,
         "is_anonymous": False,
+        "verification_required": False,
+        "email_verified": account.email_verified,
         "user_id": account.user_id,
         "email": account.email,
         "display_name": account.display_name,
     }
+
+
+@app.post("/api/v1/auth/verify-email")
+async def auth_verify_email(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.resend_service import enqueue_and_try_send_confirmation, verify_email_token
+
+    rate_limiter.check(request, bucket="verify_email", limit=20, window_seconds=300)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw_token = str(body.get("token") or request.query_params.get("token") or "").strip()
+    user, reason = verify_email_token(db, raw_token=raw_token)
+    if reason != "verified" or user is None:
+        status_code = 410 if reason in {"expired", "already_used", "invalidated"} else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": f"EMAIL_TOKEN_{reason.upper()}", "message": f"Verification link is {reason.replace('_', ' ')}."},
+        )
+    db.commit()
+    try:
+        enqueue_and_try_send_confirmation(db, user=user, cfg=settings)
+    except Exception:
+        pass
+    return {
+        "verified": True,
+        "email_verified": True,
+        "email": user.email,
+        "message": "Email address verified. You may now sign in.",
+    }
+
+
+@app.post("/api/v1/auth/resend-verification")
+async def auth_resend_verification(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from backend.app.email.resend_service import enqueue_and_try_send_verification
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="resend_verification", limit=3, window_seconds=300)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    email = str(body.get("email") or "").strip().lower()
+    if email and EMAIL_RE.match(email):
+        account = db.query(UserAccount).filter(UserAccount.email == email, UserAccount.is_active.is_(True)).first()
+        if account is not None and not account.email_verified:
+            enqueue_and_try_send_verification(db, user=account, is_reminder=True, cfg=settings)
+    # Always return a generic non-enumerating response regardless of account existence.
+    return {
+        "accepted": True,
+        "message": "If an unverified account exists for this email, a new verification link has been queued.",
+    }
+
+
+@app.post("/api/v1/webhooks/resend")
+async def resend_webhook(request: Request, db: Session = Depends(get_db)):
+    from backend.app.email.resend_service import process_resend_webhook_event, verify_resend_webhook_signature
+
+    raw_body = await request.body()
+    svix_id = request.headers.get("svix-id", "")
+    svix_ts = request.headers.get("svix-timestamp", "")
+    svix_sig = request.headers.get("svix-signature", "")
+    if not verify_resend_webhook_signature(
+        raw_body=raw_body,
+        svix_id=svix_id,
+        svix_timestamp=svix_ts,
+        svix_signature=svix_sig,
+        webhook_secret=settings.resend_webhook_secret,
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_WEBHOOK_SIGNATURE", "message": "Invalid or missing Resend webhook signature."},
+        )
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_JSON", "message": "Malformed JSON payload."}) from exc
+    return process_resend_webhook_event(db, payload)
 
 
 @app.post("/api/v1/auth/login")
@@ -324,6 +431,14 @@ async def auth_login(
     account = db.query(UserAccount).filter(UserAccount.email == email).first()
     if not account or not account.is_active or not verify_password(req.password, account.password_hash):
         raise HTTPException(status_code=401, detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email or password."})
+    if settings.email_verification_required and not account.email_verified:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "EMAIL_NOT_VERIFIED",
+                "message": "Verify your email address before signing in. You can request a fresh verification link.",
+            },
+        )
 
     _, raw_token = create_server_session(
         db,
@@ -507,6 +622,9 @@ async def services_status(db: Session = Depends(get_db)):
     if env_name not in {"local", "development", "staging", "production"}:
         env_name = "production" if settings.cookie_secure else "local"
 
+    from backend.app.email.resend_service import get_email_provider_status
+
+    email_status = get_email_provider_status(db, cfg=settings)
     return {
         "backend": {
             "status": "ok",
@@ -519,6 +637,14 @@ async def services_status(db: Session = Depends(get_db)):
         "ai_service": {**ai_health, "configured_url": settings.ai_service_url},
         "validation_engine": val_payload,
         "database": db_status,
+        "email_delivery": email_status,
+        "observability": {
+            "provider": "sentry",
+            "status": "configured" if bool(settings.sentry_dsn.strip()) else "not_configured",
+            "environment": env_name,
+            "release": settings.sentry_release or SCHEMA_VERSION,
+            "note": "DSN configuration only; does not assert live Sentry ingest reachability.",
+        },
         "config": {
             "use_mock_ai": settings.use_mock_ai,
             "use_mock_validation": settings.use_mock_validation,
@@ -1636,4 +1762,281 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
         "job_status": job.status,
         "execution_provider": "docker",
         "worker_action": decision.action,
+    }
+
+
+# ---------------------------------------------------------------------------
+# CodeDNA V2 Platform Endpoints: Provider Catalog & Reusable Integrations
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/providers")
+async def list_execution_providers():
+    """Return sanitized execution provider catalog, active provider, and V2 feature flags."""
+    from backend.app.config.feature_flags import get_feature_flags
+
+    flags = get_feature_flags()
+    active_provider = (settings.execution_provider or "docker").strip().lower()
+    daytona_enabled = os.getenv("DAYTONA_ENABLED", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+    providers = [
+        {
+            "provider_id": "docker",
+            "display_name": "Docker Sandbox (Local / VM)",
+            "active": active_provider == "docker",
+            "enabled": True,
+            "isolation_profile": "container_hardened",
+            "capabilities": {
+                "supports_batch_execution": True,
+                "supports_network_isolation": True,
+                "supports_immutable_image_digest": True,
+                "supports_persistent_cache": False,
+            },
+        },
+        {
+            "provider_id": "modal",
+            "display_name": "Modal Serverless gVisor Sandbox",
+            "active": active_provider == "modal",
+            "enabled": active_provider == "modal" or bool(os.getenv("MODAL_TOKEN_ID", "").strip()),
+            "isolation_profile": "gvisor_sandbox",
+            "capabilities": {
+                "supports_batch_execution": True,
+                "supports_network_isolation": True,
+                "supports_immutable_image_digest": True,
+                "supports_persistent_cache": False,
+            },
+        },
+        {
+            "provider_id": "daytona",
+            "display_name": "Daytona Sandbox (Optional Adapter)",
+            "active": active_provider == "daytona",
+            "enabled": daytona_enabled,
+            "isolation_profile": "microvm_sandbox",
+            "capabilities": {
+                "supports_batch_execution": True,
+                "supports_network_isolation": True,
+                "supports_immutable_image_digest": True,
+                "supports_persistent_cache": False,
+            },
+            "status_note": (
+                "Enabled via DAYTONA_ENABLED"
+                if daytona_enabled
+                else "Foundation adapter installed; disabled by default (DAYTONA_ENABLED=false)."
+            ),
+        },
+    ]
+
+    return {
+        "active_provider": active_provider,
+        "provider_auto_select": flags.provider_auto_select,
+        "feature_flags": flags.as_dict(),
+        "providers": providers,
+    }
+
+
+@app.get("/api/v1/integrations/status")
+async def get_integrations_status():
+    """Return honest, secret-free readiness status for all registered external integrations."""
+    from backend.app.integrations import (
+        build_default_integration_registry,
+        build_default_platform_registry,
+    )
+
+    registry = build_default_integration_registry()
+    platforms = build_default_platform_registry()
+    return {
+        "integrations": registry.list_statuses(),
+        "platforms": platforms.list_capabilities(),
+    }
+
+
+@app.get("/api/v1/integrations/platforms")
+async def list_competitive_programming_platforms():
+    """Return supported competitive programming platforms and their honest capabilities."""
+    from backend.app.integrations import build_default_platform_registry
+
+    platforms = build_default_platform_registry()
+    return {
+        "platforms": platforms.list_capabilities(),
+        "statuses": platforms.list_statuses(),
+    }
+
+
+@app.post("/api/v1/integrations/problems/import")
+async def import_external_problem(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Unified, idempotent external problem import (Codeforces, LeetCode, CodeChef, AtCoder, Competitive Companion)."""
+    from backend.app.integrations import (
+        CompetitiveCompanionValidationError,
+        IntegrationError,
+        normalize_platform_import_request,
+        upsert_imported_problem,
+    )
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="default", limit=60, window_seconds=60)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=True)
+
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_JSON", "message": "Request body must be valid JSON."},
+        ) from exc
+
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_IMPORT_PAYLOAD", "message": "Request body must be a JSON object."},
+        )
+
+    platform = body.get("platform")
+    url = body.get("url")
+    inner_payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
+
+    try:
+        normalized = normalize_platform_import_request(
+            platform=str(platform) if platform else None,
+            url=str(url) if url else None,
+            payload=inner_payload,
+        )
+        outcome = upsert_imported_problem(db, profile_id=actor.profile_id, normalized=normalized)
+    except (CompetitiveCompanionValidationError, IntegrationError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_IMPORT_PAYLOAD", "message": str(exc)},
+        ) from exc
+
+    return {
+        "status": outcome.action,
+        "import": outcome.as_dict(),
+    }
+
+
+@app.get("/api/v1/integrations/problems/imports")
+async def get_imported_problems(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """List external problems imported by the current actor."""
+    from backend.app.integrations import list_actor_imports
+
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    return {
+        "imports": list_actor_imports(db, profile_id=actor.profile_id),
+    }
+
+
+@app.get("/api/v1/integrations/github/status")
+async def get_github_connection_status(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Return actor-scoped GitHub connection status (never exposes access tokens)."""
+    from backend.app.integrations import GitHubReadOnlyConnector
+    from database.models import ExternalIntegrationConnection
+
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    connector = GitHubReadOnlyConnector()
+    conn = (
+        db.query(ExternalIntegrationConnection)
+        .filter(
+            ExternalIntegrationConnection.profile_id == actor.profile_id,
+            ExternalIntegrationConnection.provider == "github",
+        )
+        .first()
+    )
+    return {
+        "integration": connector.get_status().as_dict(),
+        "connection": connector.sanitize_connection_record(conn) if conn else {
+            "provider": "github",
+            "status": "disconnected",
+            "external_username": None,
+            "scopes": [],
+            "last_synced_at": None,
+            "revoked_at": None,
+            "has_token_stored": False,
+        },
+    }
+
+
+@app.post("/api/v1/integrations/github/disconnect")
+async def disconnect_github_integration(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Disconnect and clear stored server-side GitHub token for the current actor."""
+    from database.models import ExternalIntegrationConnection, utcnow
+
+    verify_csrf_origin(request)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=False)
+    conn = (
+        db.query(ExternalIntegrationConnection)
+        .filter(
+            ExternalIntegrationConnection.profile_id == actor.profile_id,
+            ExternalIntegrationConnection.provider == "github",
+        )
+        .first()
+    )
+    if conn is not None:
+        conn.status = "revoked"
+        conn.encrypted_access_token = None
+        conn.revoked_at = utcnow()
+        conn.updated_at = utcnow()
+        db.commit()
+    return {"provider": "github", "status": "disconnected"}
+
+
+@app.post("/api/v1/integrations/competitive-companion/import")
+async def import_competitive_companion_problem(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Validate, normalize, and persist a Competitive Companion JSON payload (zero scraping)."""
+    from backend.app.integrations import (
+        CompetitiveCompanionValidationError,
+        IntegrationError,
+        normalize_competitive_companion_payload,
+        normalize_competitive_companion_to_external,
+        upsert_imported_problem,
+    )
+
+    verify_csrf_origin(request)
+    rate_limiter.check(request, bucket="default", limit=60, window_seconds=60)
+    actor = resolve_actor(request, response, db, create_anon_if_missing=True)
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_JSON", "message": "Request body must be valid JSON."},
+        ) from exc
+
+    try:
+        normalized = normalize_competitive_companion_payload(payload)
+        external = normalize_competitive_companion_to_external(payload)
+        outcome = upsert_imported_problem(db, profile_id=actor.profile_id, normalized=external)
+    except (CompetitiveCompanionValidationError, IntegrationError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_IMPORT_PAYLOAD", "message": str(exc)},
+        ) from exc
+
+    return {
+        "status": outcome.action,
+        "problem": normalized.as_dict(),
+        "import": outcome.as_dict(),
     }
