@@ -719,9 +719,9 @@ class DaytonaSandboxRunner:
         self,
         source: str,
         cases: list[BatchCaseInput],
-        *,
         compile_timeout: float,
         run_timeout: float,
+        *,
         role: str = "candidate",
         workflow_deadline: float | None = None,
     ) -> BatchExecutionOutcome:
