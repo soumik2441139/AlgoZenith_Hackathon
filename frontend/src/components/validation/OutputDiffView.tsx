@@ -71,7 +71,7 @@ export function OutputDiffView({ expected, actual }: OutputDiffViewProps) {
       <div className="overflow-hidden rounded-md border border-border bg-canvas">
         <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-3 py-1.5">
           <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-fail">
-            Observed Output (Candidate)
+            Actual Output (Candidate)
           </span>
           <button
             type="button"
