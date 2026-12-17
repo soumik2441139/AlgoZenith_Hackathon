@@ -727,6 +727,14 @@ export function VerifyOtpPage() {
                     totalCooldownSec={challenge.resendCooldownSec || 60}
                     onResend={handleResend}
                   />
+
+                  {!verified && (
+                    <p className="max-w-xs text-center text-[11px] leading-relaxed text-ink-muted">
+                      {isExpired
+                        ? 'This code has expired. Request a new code above to continue.'
+                        : 'Email delayed? Check Spam/Promotions or request a fresh code once the cooldown ends.'}
+                    </p>
+                  )}
                 </div>
 
                 {/* Action Row: CLEAR + VERIFY EMAIL */}

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { LogIn, LogOut, User } from 'lucide-react';
+import { Eye, EyeOff, LogIn, LogOut, User } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
 import { OtpCodeInput } from './auth/OtpCodeInput';
@@ -61,6 +61,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -81,11 +82,20 @@ export function Layout({ children }: { children: ReactNode }) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape' && authModalOpen) {
+        setAuthModalOpen(false);
+        setPassword('');
+        setResetOtp('');
+        setResetToken('');
+        setResetChallengeId('');
+        setShowPassword(false);
+        setAuthError(null);
+        setAuthNotice(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [authModalOpen]);
 
   // Auth-aware Landing Page entry gate: open Sign In if unauthenticated, or go straight to Overview/target if already signed in
   useEffect(() => {
@@ -540,6 +550,11 @@ export function Layout({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => {
                   setAuthModalOpen(false);
+                  setPassword('');
+                  setResetOtp('');
+                  setResetToken('');
+                  setResetChallengeId('');
+                  setShowPassword(false);
                   setAuthError(null);
                   setAuthNotice(null);
                 }}
@@ -556,6 +571,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     type="text"
                     required
                     minLength={2}
+                    autoComplete="name"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
@@ -568,6 +584,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
@@ -586,14 +603,44 @@ export function Layout({ children }: { children: ReactNode }) {
               {(authMode === 'login' || authMode === 'register' || authMode === 'reset_pw') && (
                 <label className="block text-[11px] uppercase text-ink-muted">
                   {authMode === 'reset_pw' ? 'New Password (min 8 chars)' : `Password ${authMode === 'register' ? '(min 8 chars)' : ''}`}
-                  <input
-                    type="password"
-                    required
-                    minLength={authMode === 'register' || authMode === 'reset_pw' ? 8 : 1}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
-                  />
+                  <div className="relative mt-1">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={authMode === 'register' || authMode === 'reset_pw' ? 8 : 1}
+                      autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full border-2 border-border-strong bg-canvas py-1.5 pl-2.5 pr-9 text-xs text-ink"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-signal-orange"
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  {(authMode === 'register' || authMode === 'reset_pw') && password.length > 0 && (
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] normal-case">
+                      <span
+                        className={
+                          password.length >= 12 && /[A-Z]/.test(password) && /\d/.test(password)
+                            ? 'text-pass'
+                            : password.length >= 8
+                              ? 'text-signal-orange'
+                              : 'text-fail'
+                        }
+                      >
+                        {password.length < 8
+                          ? `Need ${8 - password.length} more characters`
+                          : password.length >= 12 && /[A-Z]/.test(password) && /\d/.test(password)
+                            ? 'Strong password'
+                            : 'Acceptable — add uppercase & digits for stronger security'}
+                      </span>
+                    </div>
+                  )}
                 </label>
               )}
               {authNotice && <p className="text-xs text-pass">{authNotice}</p>}

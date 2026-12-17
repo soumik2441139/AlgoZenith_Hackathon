@@ -116,7 +116,9 @@ def verify_qstash_signature(
 
     if claims.get("iss") != "Upstash":
         raise QStashSignatureError(f"Unexpected JWT issuer: {claims.get('iss')!r}")
-    if expected_url and claims.get("sub") != expected_url:
+    if not (expected_url or "").strip():
+        raise QStashSignatureError("Expected destination URL is not configured (fail-closed).")
+    if claims.get("sub") != expected_url:
         raise QStashSignatureError(
             f"Destination URL binding mismatch: expected {expected_url!r}, got {claims.get('sub')!r}"
         )
