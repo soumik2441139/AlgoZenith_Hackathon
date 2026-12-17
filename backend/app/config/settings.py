@@ -84,8 +84,40 @@ class Settings:
     resend_webhook_secret: str = field(default_factory=lambda: os.getenv("RESEND_WEBHOOK_SECRET", ""))
     app_public_url: str = field(default_factory=lambda: os.getenv("APP_PUBLIC_URL", ""))
     email_verification_required: bool = field(default_factory=lambda: _parse_bool(os.getenv("EMAIL_VERIFICATION_REQUIRED"), False))
+    email_verification_method: str = field(
+        default_factory=lambda: os.getenv("EMAIL_VERIFICATION_METHOD", "otp").strip().lower() or "otp"
+    )
     email_verification_token_ttl_seconds: int = field(
         default_factory=lambda: int(os.getenv("EMAIL_VERIFICATION_TOKEN_TTL_SECONDS", "3600"))
+    )
+    # Email OTP security & abuse controls
+    email_otp_hmac_secret: str = field(default_factory=lambda: os.getenv("EMAIL_OTP_HMAC_SECRET", ""))
+    email_otp_hmac_key_version: str = field(
+        default_factory=lambda: os.getenv("EMAIL_OTP_HMAC_KEY_VERSION", "v1").strip() or "v1"
+    )
+    email_outbox_encryption_key: str = field(default_factory=lambda: os.getenv("EMAIL_OUTBOX_ENCRYPTION_KEY", ""))
+    email_outbox_encryption_key_version: str = field(
+        default_factory=lambda: os.getenv("EMAIL_OUTBOX_ENCRYPTION_KEY_VERSION", "v1").strip() or "v1"
+    )
+    email_otp_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("EMAIL_OTP_TTL_SECONDS", "300")))
+    email_otp_max_attempts: int = field(default_factory=lambda: int(os.getenv("EMAIL_OTP_MAX_ATTEMPTS", "5")))
+    email_otp_cumulative_max_attempts_window: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_OTP_CUMULATIVE_MAX_ATTEMPTS_WINDOW", "12"))
+    )
+    email_otp_resend_cooldown_seconds: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_OTP_RESEND_COOLDOWN_SECONDS", "60"))
+    )
+    email_otp_resend_limit: int = field(default_factory=lambda: int(os.getenv("EMAIL_OTP_RESEND_LIMIT", "3")))
+    email_otp_resend_window_seconds: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_OTP_RESEND_WINDOW_SECONDS", "900"))
+    )
+    email_otp_daily_user_limit: int = field(default_factory=lambda: int(os.getenv("EMAIL_OTP_DAILY_USER_LIMIT", "10")))
+    email_global_daily_limit: int = field(default_factory=lambda: int(os.getenv("EMAIL_GLOBAL_DAILY_LIMIT", "90")))
+    email_password_reset_reserved_daily: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_PASSWORD_RESET_RESERVED_DAILY", "15"))
+    )
+    password_reset_token_ttl_seconds: int = field(
+        default_factory=lambda: int(os.getenv("PASSWORD_RESET_TOKEN_TTL_SECONDS", "600"))
     )
 
 

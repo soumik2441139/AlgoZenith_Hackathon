@@ -111,3 +111,97 @@ def render_verification_confirmed_email(*, display_name: str, app_url: str) -> R
         f"Your email address is now verified. Sign in at:\n{app_url}\n"
     )
     return RenderedEmail("verification_confirmed", subject, _wrap_html(subject, body_html), text_body)
+
+
+def render_signup_otp_email(*, display_name: str, otp_code: str, ttl_minutes: int) -> RenderedEmail:
+    """Render high-contrast, mobile-friendly HTML & plain-text signup verification OTP email."""
+    safe_name = html.escape(display_name or "Developer")
+    safe_otp = html.escape(otp_code)
+    subject = "Your CodeDNA verification code"
+    body_html = (
+        "<h1 style=\"font-size:20px;margin:0 0 12px;color:#f9fafb;\">Verify your email address</h1>"
+        f"<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">Hi {safe_name},</p>"
+        "<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">"
+        "Welcome to CodeDNA. Use the verification code below to complete your registration:"
+        "</p>"
+        "<div style=\"margin:24px 0;padding:18px 20px;background:#0c0c0d;border:1px solid #f97316;"
+        "border-radius:8px;text-align:center;\">"
+        f"<div style=\"font-family:'JetBrains Mono',SFMono-Regular,Consolas,monospace;font-size:32px;"
+        f"font-weight:700;letter-spacing:0.28em;color:#f9fafb;\">{safe_otp}</div>"
+        "</div>"
+        f"<p style=\"font-size:13px;color:#d1d5db;line-height:1.6;\">"
+        f"This code expires in <strong>{ttl_minutes} minutes</strong> and can only be used once."
+        "</p>"
+        "<p style=\"font-size:13px;color:#9ca3af;line-height:1.5;\">"
+        "For your security, never share this code with anyone. "
+        "CodeDNA &mdash; Build better. Understand deeper."
+        "</p>"
+    )
+    text_body = (
+        "Welcome to CodeDNA.\n\n"
+        f"Hi {display_name or 'Developer'},\n\n"
+        "Use the following verification code to complete your registration:\n\n"
+        f"{otp_code}\n\n"
+        f"This code expires in {ttl_minutes} minutes.\n"
+        "For your security, do not share this code with anyone.\n"
+        "If you did not request this verification, you can ignore this email.\n\n"
+        "CodeDNA — Build better. Understand deeper.\n"
+    )
+    return RenderedEmail("signup_otp", subject, _wrap_html(subject, body_html), text_body)
+
+
+def render_password_reset_otp_email(*, display_name: str, otp_code: str, ttl_minutes: int) -> RenderedEmail:
+    """Render distinct purpose-bound password recovery OTP email."""
+    safe_name = html.escape(display_name or "Developer")
+    safe_otp = html.escape(otp_code)
+    subject = "Your CodeDNA password reset code"
+    body_html = (
+        "<h1 style=\"font-size:20px;margin:0 0 12px;color:#f9fafb;\">Password reset requested</h1>"
+        f"<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">Hi {safe_name},</p>"
+        "<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">"
+        "We received a request to reset your CodeDNA password. Enter the code below to continue:"
+        "</p>"
+        "<div style=\"margin:24px 0;padding:18px 20px;background:#0c0c0d;border:1px solid #f97316;"
+        "border-radius:8px;text-align:center;\">"
+        f"<div style=\"font-family:'JetBrains Mono',SFMono-Regular,Consolas,monospace;font-size:32px;"
+        f"font-weight:700;letter-spacing:0.28em;color:#f9fafb;\">{safe_otp}</div>"
+        "</div>"
+        f"<p style=\"font-size:13px;color:#d1d5db;line-height:1.6;\">"
+        f"This password-reset code expires in <strong>{ttl_minutes} minutes</strong> and can only be used once."
+        "</p>"
+        "<p style=\"font-size:13px;color:#9ca3af;line-height:1.5;\">"
+        "If you did not request a password reset, you can safely ignore this email — your password will not change."
+        "</p>"
+    )
+    text_body = (
+        "CodeDNA — Password Reset Code\n\n"
+        f"Hi {display_name or 'Developer'},\n\n"
+        "Use the following code to reset your CodeDNA password:\n\n"
+        f"{otp_code}\n\n"
+        f"This code expires in {ttl_minutes} minutes and can only be used once.\n"
+        "If you did not request a password reset, ignore this email.\n"
+    )
+    return RenderedEmail("password_reset_otp", subject, _wrap_html(subject, body_html), text_body)
+
+
+def render_password_reset_confirmed_email(*, display_name: str, app_url: str) -> RenderedEmail:
+    """Render confirmation email sent after a password reset completes."""
+    safe_name = html.escape(display_name or "Developer")
+    safe_url = html.escape(app_url, quote=True)
+    subject = "Your CodeDNA password was changed"
+    body_html = (
+        "<h1 style=\"font-size:20px;margin:0 0 12px;color:#f9fafb;\">Password updated</h1>"
+        f"<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">Hi {safe_name},</p>"
+        "<p style=\"font-size:14px;line-height:1.6;color:#d1d5db;\">"
+        "Your CodeDNA password has been reset and all prior sessions have been signed out for your security."
+        "</p>"
+        f"<p style=\"margin:22px 0;\"><a href=\"{safe_url}\" style=\"display:inline-block;"
+        "background:#f97316;color:#0c0c0d;text-decoration:none;font-weight:700;font-size:14px;"
+        "padding:12px 22px;border-radius:6px;\">Sign In to CodeDNA</a></p>"
+    )
+    text_body = (
+        "CodeDNA — Password Updated\n\n"
+        f"Hi {display_name or 'Developer'},\n\n"
+        f"Your password has been reset and existing sessions were signed out. Sign in at:\n{app_url}\n"
+    )
+    return RenderedEmail("password_reset_confirmed", subject, _wrap_html(subject, body_html), text_body)

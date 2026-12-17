@@ -79,6 +79,54 @@ html.dark .dot-grid-bg {
   animation: blink-cursor 1s steps(1, end) infinite;
 }
 
+@keyframes spinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes spinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+@keyframes caretBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+@keyframes slotPulse {
+  0% { opacity: 0.9; transform: scale(0.92); }
+  100% { opacity: 0; transform: scale(1.28); }
+}
+@keyframes resendWakeSpin {
+  0% { transform: rotate(0deg) scale(0.85); }
+  65% { transform: rotate(380deg) scale(1.1); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+@keyframes resendSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes resendPop {
+  0% { transform: scale(0.4) rotate(-40deg); opacity: 0; }
+  65% { transform: scale(1.15) rotate(6deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+@keyframes digitRollIn {
+  0% { opacity: 0; transform: translateY(-55%); }
+  100% { opacity: 1; transform: translateY(0%); }
+}
+@keyframes labelSlideIn {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.animate-spin-slow { animation: spinSlow 60s linear infinite; }
+.animate-spin-reverse { animation: spinReverse 30s linear infinite; }
+.animate-caret { animation: caretBlink 1s ease-in-out infinite; }
+.animate-slot-pulse { animation: slotPulse 360ms ease-out forwards; }
+.animate-resend-wake { animation: resendWakeSpin 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.animate-resend-spin { animation: resendSpin 750ms linear infinite; }
+.animate-resend-pop { animation: resendPop 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.animate-digit-roll { animation: digitRollIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.animate-label-slide { animation: labelSlideIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
 @keyframes packet-flow {
   0% { stroke-dashoffset: 48; }
   100% { stroke-dashoffset: 0; }

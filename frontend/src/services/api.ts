@@ -188,10 +188,66 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface AuthRegisterResponse extends AuthUser {
+  verification_required?: boolean;
+  verification_method?: 'email_otp' | 'email_link';
+  email_verified?: boolean;
+  challenge_id?: string;
+  email_masked?: string;
+  expires_in?: number;
+  resend_available_in?: number;
+  email_delivery_status?: string;
+  message?: string;
+}
+
 export const api = {
   authMe: () => request<AuthUser>('/auth/me'),
   authRegister: (payload: { email: string; display_name: string; password: string }) =>
-    request<AuthUser>('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+    request<AuthRegisterResponse>('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  authVerifyOtp: (payload: { challenge_id: string; otp: string }) =>
+    request<AuthUser & { verified: boolean; message: string }>('/auth/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  authVerifyEmailLink: (token: string) =>
+    request<{ verified: boolean; email: string; message: string }>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  authResendOtp: (payload: { challenge_id: string }) =>
+    request<{
+      accepted: boolean;
+      challenge_id: string;
+      email_masked?: string;
+      expires_in: number;
+      resend_available_in: number;
+      email_delivery_status?: string;
+      message: string;
+    }>('/auth/resend-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  authForgotPassword: (payload: { email: string }) =>
+    request<{
+      accepted: boolean;
+      challenge_id: string;
+      expires_in: number;
+      resend_available_in: number;
+      message: string;
+    }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  authVerifyResetOtp: (payload: { challenge_id: string; otp: string }) =>
+    request<{ verified: boolean; reset_token: string; expires_in: number; message: string }>(
+      '/auth/verify-reset-otp',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  authResetPassword: (payload: { reset_token: string; new_password: string }) =>
+    request<{ reset: boolean; message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   authLogin: (payload: { email: string; password: string }) =>
     request<AuthUser>('/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
   authLogout: () => request<{ authenticated: boolean; status: string }>('/auth/logout', { method: 'POST' }),

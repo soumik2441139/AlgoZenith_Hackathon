@@ -57,17 +57,56 @@ SENSITIVE_KEYS = frozenset(
         "token",
         "token_hash",
         "lease_token",
+        "otp",
+        "otp_code",
+        "otp_hash",
+        "reset_token",
+        "new_password",
+        "email_otp_hmac_secret",
+        "email_outbox_encryption_key",
+        "encrypted_payload",
+        "html_body",
+        "text_body",
+        "daytona_api_key",
     }
 )
 
 _SENTRY_INITIALIZED = False
 
 
+SENSITIVE_SUBSTRINGS = (
+    "otp",
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "api_key",
+    "encryption_key",
+    "hmac",
+    "html_body",
+    "text_body",
+    "encrypted_payload",
+    "cookie",
+    "authorization",
+    "cipher",
+    "plaintext",
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    low = str(key).strip().lower()
+    if low in SENSITIVE_KEYS:
+        return True
+    if low in {"html", "text", "key"}:
+        return True
+    return any(sub in low for sub in SENSITIVE_SUBSTRINGS)
+
+
 def _scrub_obj(obj: Any) -> Any:
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for k, v in obj.items():
-            if str(k).strip().lower() in SENSITIVE_KEYS:
+            if _is_sensitive_key(k):
                 cleaned[k] = "[REDACTED]"
             else:
                 cleaned[k] = _scrub_obj(v)
@@ -77,9 +116,25 @@ def _scrub_obj(obj: Any) -> Any:
     return obj
 
 
+def _strip_stack_frame_locals(event: dict[str, Any]) -> None:
+    """Remove local variable snapshots from all stack frames to prevent secret/OTP leakage."""
+    exc_block = event.get("exception")
+    if isinstance(exc_block, dict) and isinstance(exc_block.get("values"), list):
+        for exc_val in exc_block["values"]:
+            if not isinstance(exc_val, dict):
+                continue
+            st = exc_val.get("stacktrace")
+            if isinstance(st, dict) and isinstance(st.get("frames"), list):
+                for frame in st["frames"]:
+                    if isinstance(frame, dict) and "vars" in frame:
+                        frame.pop("vars", None)
+
+
 def scrub_sentry_event(event: dict[str, Any], _hint: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Sentry `before_send` hook stripping private user code, credentials, tokens, and execution I/O."""
+    """Sentry `before_send` hook stripping private user code, credentials, tokens, locals, and execution I/O."""
     scrubbed = _scrub_obj(event)
+    if isinstance(scrubbed, dict):
+        _strip_stack_frame_locals(scrubbed)
     req = scrubbed.get("request")
     if isinstance(req, dict):
         if "cookies" in req:
@@ -129,6 +184,7 @@ def init_sentry_if_configured(
             environment=(environment or "development").strip(),
             release=(release or "").strip() or None,
             send_default_pii=False,
+            include_local_variables=False,
             traces_sample_rate=bounded_rate,
             before_send=scrub_sentry_event,
             before_breadcrumb=scrub_sentry_breadcrumb,

@@ -9,6 +9,7 @@ import { ProblemSetterPage } from './pages/ProblemSetterPage';
 import { MistakeMemoryPage } from './pages/MistakeMemoryPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { VerifyOtpPage } from './pages/VerifyOtpPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -44,6 +45,7 @@ export function App() {
             <Route path="/mistakes" element={<MistakeMemoryPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/verify-email" element={<VerifyOtpPage />} />
           </Routes>
         </Layout>
       </BrowserRouter>

@@ -125,6 +125,14 @@ def clear_session_cookie(response: Response, name: str) -> None:
     response.delete_cookie(key=name, path="/", samesite="lax", httponly=True, secure=settings.cookie_secure)
 
 
+def _expired_cookie_headers(name: str) -> dict[str, str]:
+    """Build a Set-Cookie header that clears `name` even when raising HTTPException."""
+    secure_attr = "; Secure" if settings.cookie_secure else ""
+    return {
+        "Set-Cookie": f"{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure_attr}",
+    }
+
+
 def _lookup_valid_session(db: Session, raw_token: str | None, *, expect_anonymous: bool) -> UserSession | None:
     if not raw_token or len(raw_token) < 16:
         return None
@@ -162,6 +170,7 @@ def resolve_actor(
             raise HTTPException(
                 status_code=401,
                 detail={"code": "INVALID_OR_EXPIRED_SESSION", "message": "Authentication session is invalid or expired."},
+                headers=_expired_cookie_headers(AUTH_COOKIE_NAME),
             )
         user = db.get(UserAccount, rec.user_id) if rec.user_id else None
         if user is None or not user.is_active:
@@ -169,6 +178,17 @@ def resolve_actor(
             raise HTTPException(
                 status_code=401,
                 detail={"code": "ACCOUNT_INACTIVE", "message": "Account is unavailable."},
+                headers=_expired_cookie_headers(AUTH_COOKIE_NAME),
+            )
+        if settings.email_verification_required and not user.email_verified:
+            clear_session_cookie(response, AUTH_COOKIE_NAME)
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "EMAIL_NOT_VERIFIED",
+                    "message": "Verify your email address before accessing CodeDNA.",
+                },
+                headers=_expired_cookie_headers(AUTH_COOKIE_NAME),
             )
         return ActorIdentity(
             profile_id=user.profile_id,
