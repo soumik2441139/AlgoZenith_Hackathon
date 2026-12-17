@@ -366,7 +366,7 @@ class WorkerLifecycleController:
 
     @property
     def _modal_provider(self) -> bool:
-        return getattr(self.cfg, "execution_provider", "docker") == "modal"
+        return getattr(self.cfg, "execution_provider", "docker") in {"modal", "daytona"}
 
     def _lock_ledger_row(self, db: Session, now: datetime) -> WorkerRuntimeLedger:
         """Fetch (or create) the pool ledger row with DB-level row lock when supported."""
@@ -772,13 +772,14 @@ class WorkerLifecycleController:
                 .filter(AsyncValidationJob.status.in_(ACTIVE_JOB_STATES))
                 .count()
             )
-            if getattr(self.cfg, "execution_provider", "docker") == "modal":
+            if getattr(self.cfg, "execution_provider", "docker") in {"modal", "daytona"}:
+                provider = getattr(self.cfg, "execution_provider", "modal")
                 ledger = self._lock_ledger_row(db, cur)
-                db.commit()  # Persist idempotent repair of older Modal VM cursors.
+                db.commit()  # Persist idempotent repair of older cloud provider VM cursors.
                 return {
-                    "action": "noop_modal_provider",
+                    "action": f"noop_{provider}_provider",
                     "vm_state": ledger.vm_state,
-                    "detail": "Modal execution provider is VM-independent; Azure worker VM not started.",
+                    "detail": f"{provider.capitalize()} execution provider is VM-independent; Azure worker VM not started.",
                     "active_jobs": active_count,
                     "daily_runtime_seconds": ledger.daily_runtime_seconds,
                     "monthly_runtime_seconds": ledger.monthly_runtime_seconds,

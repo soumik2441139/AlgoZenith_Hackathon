@@ -157,8 +157,8 @@ def enqueue_validation_job(
         db.refresh(job)
         return job, True
 
-    # VM-independent execution provider (Modal Sandboxes): require durable consumer handoff (H1)
-    if getattr(c, "execution_provider", "docker") == "modal":
+    # VM-independent cloud execution providers (Modal / Daytona): require durable consumer handoff (H1)
+    if getattr(c, "execution_provider", "docker") in {"modal", "daytona"}:
         from backend.app.orchestration.modal_dispatcher import (
             ModalConsumerUnavailableError,
             build_modal_consumer_trigger,
@@ -273,8 +273,8 @@ def claim_next_job(
     # Recover any abandoned leases before claiming
     recover_expired_leases(db, now=cur, controller=controller)
 
-    # The VM readiness probe applies only to Docker; Modal creates its sandbox after claim.
-    if c.execution_provider != "modal" and not controller.control_plane.is_sandbox_ready():
+    # The VM readiness probe applies only to Docker; cloud providers (Modal/Daytona) create sandboxes after claim.
+    if c.execution_provider not in {"modal", "daytona"} and not controller.control_plane.is_sandbox_ready():
         return None
 
     candidate = (
