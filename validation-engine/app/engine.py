@@ -233,6 +233,7 @@ class Engine:
             report.candidate_compile = cand_batch.compile_result if cand_batch is not None else None
 
             if report.reference_compile is None or report.reference_compile.status != "ok":
+                report.candidate_compile = None
                 report.error = self._compile_error(report.reference_compile, reference=True)
                 telemetry.total_s = round(monotonic() - work.started, 4)
                 telemetry.cleanup_failures = int(getattr(self.runner, "cleanup_failures", 0))
