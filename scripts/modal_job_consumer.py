@@ -42,21 +42,29 @@ try:
         init_sentry_if_configured,
     )
 except ImportError:
-    def init_sentry_if_configured(*, service: str = "modal-consumer") -> bool:  # type: ignore[misc]
-        dsn = os.environ.get("SENTRY_DSN", "").strip()
-        if not dsn:
+    def init_sentry_if_configured(  # type: ignore[misc]
+        *,
+        dsn: str = "",
+        environment: str | None = None,
+        release: str | None = None,
+        traces_sample_rate: float = 0.0,
+        service_name: str = "codedna-modal-consumer",
+        **_kwargs: Any,
+    ) -> bool:
+        resolved_dsn = (dsn or os.environ.get("SENTRY_DSN", "")).strip()
+        if not resolved_dsn:
             return False
         try:
             import sentry_sdk  # type: ignore[import-not-found]
 
             sentry_sdk.init(
-                dsn=dsn,
-                environment=os.environ.get("SENTRY_ENVIRONMENT") or os.environ.get("CODEDNA_ENVIRONMENT", "production"),
-                release=os.environ.get("SENTRY_RELEASE") or os.environ.get("CODEDNA_RELEASE"),
+                dsn=resolved_dsn,
+                environment=environment or os.environ.get("SENTRY_ENVIRONMENT") or os.environ.get("CODEDNA_ENVIRONMENT", "production"),
+                release=release or os.environ.get("SENTRY_RELEASE") or os.environ.get("CODEDNA_RELEASE"),
                 send_default_pii=False,
-                traces_sample_rate=0.0,
+                traces_sample_rate=float(traces_sample_rate),
             )
-            sentry_sdk.set_tag("service", service)
+            sentry_sdk.set_tag("service", service_name)
             return True
         except Exception:
             return False
@@ -65,14 +73,18 @@ except ImportError:
         exc: BaseException,
         *,
         provider: str = "modal",
+        operation: str | None = None,
         job_id: str | None = None,
         extra: dict[str, Any] | None = None,
+        **_kwargs: Any,
     ) -> None:
         try:
             import sentry_sdk  # type: ignore[import-not-found]
 
             with sentry_sdk.push_scope() as scope:
                 scope.set_tag("execution.provider", provider)
+                if operation:
+                    scope.set_tag("execution.operation", operation)
                 if job_id:
                     scope.set_tag("job_id", job_id)
                 if extra:
