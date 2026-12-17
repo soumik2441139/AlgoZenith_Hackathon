@@ -89,13 +89,13 @@ test.describe('CodeDNA Phase 1 Production Foundation E2E (Deterministic Mock Mod
     await anon.goto('/history');
     await expect(anon.getByText('No validation sessions found')).toBeVisible();
 
-    // 5. Alice signs out -> session invalidated and header returns to Sign In
+    // 5. Alice signs out -> session invalidated and dedicated sign-in page shown
     await alice.locator('button[title="Sign out"]').click();
+    await expect(alice).toHaveURL(/\/login\?next=%2F/);
     await expect(alice.getByRole('button', { name: 'Sign In' })).toBeVisible();
-    await expect(alice.getByText(/Anonymous demo session/)).toBeVisible();
+    await expect(alice.locator('.monaco-editor')).toHaveCount(0);
 
     // 6. Alice logs back in and still sees her own history
-    await alice.getByRole('button', { name: 'Sign In' }).click();
     await alice.getByLabel('Email').fill(aliceEmail);
     await alice.getByLabel(/Password/).fill('StrongPass!123');
     await alice.getByRole('button', { name: 'Sign In' }).last().click();
