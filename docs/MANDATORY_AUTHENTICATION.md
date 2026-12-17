@@ -16,7 +16,7 @@ The browser sends a requested product destination through `/login?next=...`. `ne
 
 ## Secure deployment requirements
 
-For staging and production, set `COOKIE_SECURE=true`, `EMAIL_VERIFICATION_REQUIRED=true`, and `ALLOW_ANONYMOUS_DEMO=false`. Backend startup fails if these are downgraded when the deployment environment is staging/production or the public app URL is `https://app.codedna.in`. The Azure hybrid template defaults to these values. Preserve the existing OTP HMAC and encrypted email outbox secrets and migration `0010_email_otp_encrypted_outbox`.
+For staging and production, set `CODEDNA_ENVIRONMENT=staging` or `production`, `COOKIE_SECURE=true`, `EMAIL_VERIFICATION_REQUIRED=true`, and `ALLOW_ANONYMOUS_DEMO=false`. Backend startup fails if these are downgraded when the deployment environment is staging/production or the public app URL is `https://app.codedna.in`. The Azure and Compose templates set these values; isolated CI demo fixtures explicitly use development mode. Preserve the existing OTP HMAC and encrypted email outbox secrets and migration `0010_email_otp_encrypted_outbox`.
 
 Deploy the backend and frontend from one verified release. Check anonymous `/api/v1/problems`, `/api/v1/jobs/validation`, and `/api/v1/services/status` return 401, while `/api/v1/health` remains 200. Check the app's direct `/workspace` URL renders only the dedicated sign-in screen. Verify an existing authorized test account can enter after OTP and loses access after logout. No database migration is required for this policy change.
 
