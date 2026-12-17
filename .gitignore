@@ -12,6 +12,7 @@ PROJECT_TRACKER.md
 .env.*
 !.env.example
 !.env.prod.example
+.vite/
 !ai-service/.env.example
 
 # Private keys & certificates
