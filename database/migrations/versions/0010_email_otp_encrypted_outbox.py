@@ -78,14 +78,14 @@ def upgrade() -> None:
         )
         op.create_index("ix_email_otp_expires_at", "email_otp_challenges", ["expires_at"])
         op.create_index("ix_email_otp_delivery_id", "email_otp_challenges", ["delivery_id"])
-        if is_pg:
-            op.execute(
-                sa.text(
-                    "CREATE UNIQUE INDEX uq_email_otp_active_user_purpose "
-                    "ON email_otp_challenges (user_id, purpose) "
-                    "WHERE used_at IS NULL AND invalidated_at IS NULL"
-                )
-            )
+        op.create_index(
+            "uq_email_otp_active_user_purpose",
+            "email_otp_challenges",
+            ["user_id", "purpose"],
+            unique=True,
+            postgresql_where=sa.text("used_at IS NULL AND invalidated_at IS NULL"),
+            sqlite_where=sa.text("used_at IS NULL AND invalidated_at IS NULL"),
+        )
 
     # 3. `password_reset_authorizations` (P1)
     if "password_reset_authorizations" not in existing_tables:
@@ -100,13 +100,26 @@ def upgrade() -> None:
                 nullable=False,
                 unique=True,
             ),
-            sa.Column("token_hash", sa.String(128), nullable=False, unique=True),
+            sa.Column("token_hash", sa.String(128), nullable=False),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
             sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
             sa.Column("used_at", sa.DateTime(timezone=True), nullable=True),
         )
         op.create_index("ix_password_reset_authorizations_user_id", "password_reset_authorizations", ["user_id"])
         op.create_index("ix_password_reset_authorizations_token_hash", "password_reset_authorizations", ["token_hash"], unique=True)
+
+    # 4. Safe historical plaintext hygiene: purge plaintext bodies of already-finished legacy
+    # verification emails (`account_verification`, `verification_reminder`) without deleting audit rows.
+    if "email_delivery_outbox" in existing_tables:
+        op.execute(
+            sa.text(
+                "UPDATE email_delivery_outbox "
+                "SET html_body = '', text_body = '', payload_purged_at = CURRENT_TIMESTAMP "
+                "WHERE template_name IN ('account_verification', 'verification_reminder') "
+                "AND status IN ('sent', 'delivered', 'expired', 'failed', 'bounced', 'complained') "
+                "AND (html_body <> '' OR text_body <> '')"
+            )
+        )
 
 
 def downgrade() -> None:

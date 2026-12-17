@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -472,6 +473,14 @@ class EmailOTPChallenge(Base):
         Index("ix_email_otp_user_purpose_created", "user_id", "purpose", "created_at"),
         Index("ix_email_otp_expires_at", "expires_at"),
         Index("ix_email_otp_delivery_id", "delivery_id"),
+        Index(
+            "uq_email_otp_active_user_purpose",
+            "user_id",
+            "purpose",
+            unique=True,
+            postgresql_where=text("used_at IS NULL AND invalidated_at IS NULL"),
+            sqlite_where=text("used_at IS NULL AND invalidated_at IS NULL"),
+        ),
     )
 
     challenge_id = Column(String(64), primary_key=True)

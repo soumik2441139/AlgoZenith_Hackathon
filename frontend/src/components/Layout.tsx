@@ -169,7 +169,8 @@ export function Layout({ children }: { children: ReactNode }) {
   };
 
   // Full-bleed Landing Page uses its own Stitch blueprint navbar
-  if (location.pathname === '/landing') {
+  // Full-bleed standalone views (Landing & Credential Verification) render without workspace sidebar chrome
+  if (location.pathname === '/landing' || location.pathname === '/verify-email') {
     return <>{children}</>;
   }
 

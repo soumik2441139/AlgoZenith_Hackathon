@@ -414,42 +414,43 @@ export function VerifyOtpPage() {
     }
   };
 
-  // Sync state when navigating to /verify-email again with a fresh challenge
+  const lastRouteChallengeIdRef = useRef<string | null>(routeState?.challengeId ?? null);
+  const dispatchedLinkTokenRef = useRef<string | null>(null);
+
+  // Sync state ONLY when navigation supplies a genuinely new routeState.challengeId
   useEffect(() => {
-    if (routeState?.challengeId && routeState.challengeId !== challenge?.challengeId) {
-      saveOtpChallengeMeta(routeState);
-      setChallenge(routeState);
+    const incomingId = routeState?.challengeId ?? null;
+    if (incomingId && incomingId !== lastRouteChallengeIdRef.current) {
+      lastRouteChallengeIdRef.current = incomingId;
+      saveOtpChallengeMeta(routeState!);
+      setChallenge(routeState!);
       setOtp('');
       setError(null);
       setNotice(null);
       setVerified(false);
     }
-  }, [routeState, challenge?.challengeId]);
+  }, [routeState]);
 
   // Backward-compatible legacy verification link support (/verify-email?token=...)
+  // Ref guard prevents React 18 <StrictMode> double-invocation from re-submitting a single-use token.
   useEffect(() => {
-    if (!legacyLinkToken) return;
-    let cancelled = false;
+    if (!legacyLinkToken || dispatchedLinkTokenRef.current === legacyLinkToken) return;
+    dispatchedLinkTokenRef.current = legacyLinkToken;
     setLinkVerifying(true);
     setError(null);
     api
       .authVerifyEmailLink(legacyLinkToken)
       .then((res) => {
-        if (cancelled) return;
         clearOtpChallengeMeta();
         setVerified(true);
         setNotice(res.message || 'Email verified. You may now sign in.');
       })
       .catch((err) => {
-        if (cancelled) return;
         setError(formatErrorForDisplay(err));
       })
       .finally(() => {
-        if (!cancelled) setLinkVerifying(false);
+        setLinkVerifying(false);
       });
-    return () => {
-      cancelled = true;
-    };
   }, [legacyLinkToken]);
 
   useEffect(() => {
@@ -510,8 +511,10 @@ export function VerifyOtpPage() {
         resendCooldownSec: cooldownSec,
         deliveryStatus: res.email_delivery_status,
       };
+      lastRouteChallengeIdRef.current = updated.challengeId;
       saveOtpChallengeMeta(updated);
       setChallenge(updated);
+      navigate(location.pathname, { replace: true, state: updated });
       setOtp('');
       setNotice('New 06-key verification code requested. Previous code invalidated.');
       setResendState('sent');

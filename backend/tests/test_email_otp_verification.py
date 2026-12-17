@@ -842,7 +842,7 @@ def test_api_resend_otp_returns_429_with_retry_after_on_cooldown(monkeypatch):
             with _mock_resend_client(status_code=200, captured=captured) as mock_client:
                 return orig_dispatch(db, delivery, cfg=cfg, http_client=mock_client)
 
-        with patch("backend.app.email.otp_service.dispatch_single_email", side_effect=_patched_dispatch):
+        with patch("backend.app.email.resend_service.dispatch_single_email", side_effect=_patched_dispatch):
             client = TestClient(app)
             r1 = client.post(
                 "/api/v1/auth/register",
@@ -879,7 +879,7 @@ def test_api_forgot_password_non_enumeration_and_full_reset_flow(monkeypatch):
             with _mock_resend_client(status_code=200, captured=captured) as mock_client:
                 return orig_dispatch(db, delivery, cfg=cfg, http_client=mock_client)
 
-        with patch("backend.app.email.otp_service.dispatch_single_email", side_effect=_patched_dispatch):
+        with patch("backend.app.email.resend_service.dispatch_single_email", side_effect=_patched_dispatch):
             client = TestClient(app)
             # Non-existent email returns identical response shape & message (no account enumeration)
             r_unknown = client.post("/api/v1/auth/forgot-password", json={"email": "nobody@example.com"})
@@ -1044,3 +1044,414 @@ def test_alembic_0010_upgrade_and_downgrade_cleanly():
                 os.environ.pop("DATABASE_URL", None)
             else:
                 os.environ["DATABASE_URL"] = prev_env
+
+
+# =============================================================================
+# 5. NON-BLOCKING RESEND, QUOTA FLOOD PROTECTION, WEBHOOK & DUPLICATE RECOVERY
+# =============================================================================
+
+
+def test_slow_resend_does_not_block_concurrent_health_and_auth_requests(monkeypatch):
+    """Simulate a slow 1.2s Resend response during /auth/register and prove concurrent
+    /api/v1/health requests complete promptly without event-loop blocking.
+    """
+    import asyncio
+    import time
+
+    _, SessionLocal = _make_session_factory()
+    rate_limiter._hits.clear()
+    captured: list[dict] = []
+
+    monkeypatch.setattr(global_settings, "email_verification_required", True)
+    monkeypatch.setattr(global_settings, "email_verification_method", "otp")
+    monkeypatch.setattr(global_settings, "email_otp_hmac_secret", TEST_HMAC_SECRET)
+    monkeypatch.setattr(global_settings, "email_outbox_encryption_key", TEST_OUTBOX_KEY)
+    monkeypatch.setattr(global_settings, "resend_api_key", "re_test_key")
+    monkeypatch.setattr(global_settings, "resend_from_email", "CodeDNA <verify@mail.codedna.in>")
+
+    orig_dispatch = dispatch_single_email
+
+    def _slow_dispatch(db, delivery, *, cfg=None, http_client=None):
+        time.sleep(1.2)
+        with _mock_resend_client(status_code=200, captured=captured) as mock_client:
+            return orig_dispatch(db, delivery, cfg=cfg, http_client=mock_client)
+
+    app.dependency_overrides[get_db] = _override_db(SessionLocal)
+    try:
+        async def _run():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+                reg_task = asyncio.create_task(
+                    ac.post(
+                        "/api/v1/auth/register",
+                        json={
+                            "email": "slowresend@example.com",
+                            "password": "StrongPassword!123",
+                            "display_name": "Slow Resend",
+                        },
+                    )
+                )
+                await asyncio.sleep(0.1)
+                t0 = time.perf_counter()
+                health_responses = await asyncio.gather(*[ac.get("/api/v1/health") for _ in range(5)])
+                health_elapsed = time.perf_counter() - t0
+                reg_resp = await reg_task
+                return reg_resp, health_responses, health_elapsed
+
+        with patch("backend.app.email.resend_service.dispatch_single_email", side_effect=_slow_dispatch):
+            reg_resp, health_responses, health_elapsed = asyncio.run(_run())
+
+        assert reg_resp.status_code == 201, reg_resp.text
+        assert all(r.status_code == 200 for r in health_responses)
+        # All 5 /health calls MUST complete well before the 1.2s slow Resend call finishes
+        assert health_elapsed < 0.8, f"Event loop blocked by slow Resend! health_elapsed={health_elapsed:.2f}s"
+        assert len(captured) == 1
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_password_reset_headroom_survives_signup_email_flood():
+    """Verify malicious signup flooding exhausts non-reset quota while preserving reserved
+    headroom for legitimate password recovery, and hard-capping total outbound emails.
+    """
+    _, SessionLocal = _make_session_factory()
+    cfg = _make_cfg(
+        email_otp_resend_cooldown_seconds=0,
+        email_global_daily_limit=10,
+        email_password_reset_reserved_daily=3,  # non-reset cap = 7, total cap = 10
+    )
+    captured: list[dict] = []
+
+    with SessionLocal() as db:
+        with _mock_resend_client(status_code=200, captured=captured) as client:
+            # 7 signups succeed (exhausting non-reset pool)
+            for i in range(7):
+                u = _seed_user(db, email=f"flood{i}@example.com", verified=False)
+                issue_otp_challenge(db, user=u, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+
+            # 8th signup is blocked by non-reset pool
+            u8 = _seed_user(db, email="flood8@example.com", verified=False)
+            with pytest.raises(OTPIssueError) as exc_signup:
+                issue_otp_challenge(db, user=u8, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+            assert exc_signup.value.code == "EMAIL_SERVICE_CAPACITY_LIMIT"
+
+            # Legitimate password recovery STILL succeeds using the 3 reserved slots!
+            for i in range(3):
+                victim = _seed_user(db, email=f"legit{i}@example.com", verified=True)
+                res = issue_otp_challenge(db, user=victim, purpose=OTP_PURPOSE_PASSWORD_RESET, cfg=cfg, http_client=client)
+                assert res.dispatched_now is True
+
+            # 11th total email (4th password reset) hits hard global cap of 10
+            victim4 = _seed_user(db, email="legit4@example.com", verified=True)
+            with pytest.raises(OTPIssueError) as exc_total:
+                issue_otp_challenge(db, user=victim4, purpose=OTP_PURPOSE_PASSWORD_RESET, cfg=cfg, http_client=client)
+            assert exc_total.value.code == "EMAIL_SERVICE_CAPACITY_LIMIT"
+
+
+def test_duplicate_unverified_registration_recovery_and_takeover_protection(monkeypatch):
+    _, SessionLocal = _make_session_factory()
+    rate_limiter._hits.clear()
+    captured: list[dict] = []
+
+    monkeypatch.setattr(global_settings, "email_verification_required", True)
+    monkeypatch.setattr(global_settings, "email_verification_method", "otp")
+    monkeypatch.setattr(global_settings, "email_otp_hmac_secret", TEST_HMAC_SECRET)
+    monkeypatch.setattr(global_settings, "email_outbox_encryption_key", TEST_OUTBOX_KEY)
+    monkeypatch.setattr(global_settings, "email_otp_resend_cooldown_seconds", 0)
+    monkeypatch.setattr(global_settings, "resend_api_key", "re_test_key")
+    monkeypatch.setattr(global_settings, "resend_from_email", "CodeDNA <verify@mail.codedna.in>")
+
+    orig_dispatch = dispatch_single_email
+
+    def _patched_dispatch(db, delivery, *, cfg=None, http_client=None):
+        with _mock_resend_client(status_code=200, captured=captured) as mock_client:
+            return orig_dispatch(db, delivery, cfg=cfg, http_client=mock_client)
+
+    app.dependency_overrides[get_db] = _override_db(SessionLocal)
+    try:
+        with patch("backend.app.email.resend_service.dispatch_single_email", side_effect=_patched_dispatch):
+            client = TestClient(app)
+            r1 = client.post(
+                "/api/v1/auth/register",
+                json={"email": "recover@example.com", "password": "MyPassword!1", "display_name": "Recover Me"},
+            )
+            assert r1.status_code == 201
+            cid1 = r1.json()["challenge_id"]
+
+            # Attacker trying to take over unverified email with different password gets 409
+            r_bad = client.post(
+                "/api/v1/auth/register",
+                json={"email": "recover@example.com", "password": "WrongPassword!9", "display_name": "Attacker"},
+            )
+            assert r_bad.status_code == 409
+
+            # Legitimate user retrying with exact same password recovers a fresh challenge_id
+            r2 = client.post(
+                "/api/v1/auth/register",
+                json={"email": "recover@example.com", "password": "MyPassword!1", "display_name": "Recover Me"},
+            )
+            assert r2.status_code == 201
+            assert r2.json()["challenge_id"] != cid1
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_email_delivery_delayed_webhook_never_regresses_purged_sent_row():
+    from backend.app.email.resend_service import process_resend_webhook_event
+
+    _, SessionLocal = _make_session_factory()
+    cfg = _make_cfg()
+    captured: list[dict] = []
+
+    with SessionLocal() as db:
+        user = _seed_user(db, email="delayed@example.com", verified=False)
+        with _mock_resend_client(status_code=200, captured=captured) as client:
+            issue_otp_challenge(db, user=user, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+        outbox = db.query(EmailDeliveryOutbox).filter(EmailDeliveryOutbox.user_id == user.user_id).one()
+        assert outbox.status == "sent"
+        assert outbox.encrypted_payload is None
+        msg_id = outbox.provider_message_id
+
+        res = process_resend_webhook_event(db, {"type": "email.delivery_delayed", "data": {"email_id": msg_id}})
+        assert res["idempotent_noop"] is True
+        db.refresh(outbox)
+        assert outbox.status == "sent"
+
+
+# =============================================================================
+# 6. POSTGRESQL 16 CONCURRENCY, SKIP LOCKED & MIGRATION RELEASE GATE TESTS
+# =============================================================================
+
+
+def _pg_url() -> str | None:
+    return (os.getenv("CODEDNA_TEST_POSTGRES_URL") or "").strip() or None
+
+
+@pytest.mark.skipif(not _pg_url(), reason="Requires CODEDNA_TEST_POSTGRES_URL pointing to isolated PostgreSQL 16")
+def test_pg16_full_otp_concurrency_skip_locked_quotas_and_migration():
+    """Executes all PostgreSQL 16 release-gate concurrency & schema checks against an
+    isolated PostgreSQL 16 database using independent connections per worker thread.
+    """
+    from sqlalchemy import text as sa_text
+    from sqlalchemy.exc import IntegrityError
+
+    pg_url = _pg_url()
+    assert pg_url is not None
+    repo_root = Path(__file__).resolve().parents[2]
+    alembic_ini = repo_root / "alembic.ini"
+
+    engine = create_engine(pg_url, pool_size=16, max_overflow=16, future=True)
+    # Clean schema in isolated CI/test DB before running full Alembic upgrade
+    with engine.begin() as conn:
+        conn.execute(sa_text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(sa_text("CREATE SCHEMA public"))
+
+    alembic_cfg = AlembicConfig(str(alembic_ini))
+    alembic_cfg.set_main_option("sqlalchemy.url", pg_url)
+    prev_env = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = pg_url
+    try:
+        alembic_command.upgrade(alembic_cfg, "head")
+        PGSession = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
+        cfg = _make_cfg(
+            email_otp_resend_cooldown_seconds=60,
+            email_global_daily_limit=50,
+            email_password_reset_reserved_daily=10,
+        )
+
+        # 1. Verify PostgreSQL partial unique index rejects duplicate active (user_id, purpose)
+        with PGSession() as db:
+            u_idx = _seed_user(db, email="pgidx@example.com", verified=False)
+            now = datetime.now(timezone.utc)
+            db.add(
+                EmailOTPChallenge(
+                    challenge_id="otp_pg_u1",
+                    user_id=u_idx.user_id,
+                    purpose=OTP_PURPOSE_SIGNUP,
+                    otp_hash="h1",
+                    key_version="v1",
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=5),
+                    attempts=0,
+                    max_attempts=5,
+                    updated_at=now,
+                )
+            )
+            db.commit()
+            db.add(
+                EmailOTPChallenge(
+                    challenge_id="otp_pg_u2",
+                    user_id=u_idx.user_id,
+                    purpose=OTP_PURPOSE_SIGNUP,
+                    otp_hash="h2",
+                    key_version="v1",
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=5),
+                    attempts=0,
+                    max_attempts=5,
+                    updated_at=now,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                db.commit()
+            db.rollback()
+
+        # 2. Concurrent correct OTP submissions -> exactly 1 winner
+        captured: list[dict] = []
+        with PGSession() as db:
+            u_win = _seed_user(db, email="pgwin@example.com", verified=False)
+            with _mock_resend_client(status_code=200, captured=captured) as client:
+                issued = issue_otp_challenge(db, user=u_win, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+            win_otp = _extract_otp_from_captured(captured[-1])
+            win_cid = issued.challenge.challenge_id
+
+        def _verify_worker(_):
+            with PGSession() as tdb:
+                vr = verify_otp_challenge(tdb, challenge_id=win_cid, otp=win_otp, expected_purpose=OTP_PURPOSE_SIGNUP, cfg=cfg)
+                return vr.ok
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            win_results = list(pool.map(_verify_worker, range(8)))
+        assert sum(1 for ok in win_results if ok) == 1
+
+        # 3. Concurrent failed attempts -> exact atomic persistence & lockout at 5
+        with PGSession() as db:
+            u_fail = _seed_user(db, email="pgfail@example.com", verified=False)
+            with _mock_resend_client(status_code=200, captured=captured) as client:
+                issued_f = issue_otp_challenge(db, user=u_fail, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+            real_f = _extract_otp_from_captured(captured[-1])
+            wrong_f = "000000" if real_f != "000000" else "999999"
+            fail_cid = issued_f.challenge.challenge_id
+
+        def _fail_worker(_):
+            with PGSession() as tdb:
+                return verify_otp_challenge(tdb, challenge_id=fail_cid, otp=wrong_f, expected_purpose=OTP_PURPOSE_SIGNUP, cfg=cfg).reason
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+            fail_reasons = list(pool.map(_fail_worker, range(7)))
+        with PGSession() as db:
+            ch_f = db.get(EmailOTPChallenge, fail_cid)
+            assert ch_f.attempts == 5
+            assert ch_f.invalidated_at is not None
+        assert "max_attempts" in fail_reasons
+
+        # 4. Concurrent resend + verify race -> zero AB-BA deadlock, cooldown respected
+        with PGSession() as db:
+            u_race = _seed_user(db, email="pgrace@example.com", verified=False)
+            cfg_zero_cd = _make_cfg(email_otp_resend_cooldown_seconds=0, email_global_daily_limit=50)
+            with _mock_resend_client(status_code=200, captured=captured) as client:
+                iss_r = issue_otp_challenge(db, user=u_race, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg_zero_cd, http_client=client)
+            race_cid = iss_r.challenge.challenge_id
+            race_otp = _extract_otp_from_captured(captured[-1])
+            race_uid = u_race.user_id
+
+        def _race_op(i):
+            with PGSession() as tdb:
+                if i % 2 == 0:
+                    return ("verify", verify_otp_challenge(tdb, challenge_id=race_cid, otp=race_otp, expected_purpose=OTP_PURPOSE_SIGNUP, cfg=cfg_zero_cd).reason)
+                else:
+                    u_local = tdb.get(UserAccount, race_uid)
+                    try:
+                        with _mock_resend_client(status_code=200) as cli:
+                            issue_otp_challenge(tdb, user=u_local, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, is_resend=True, http_client=cli)
+                        return ("resend", "ok")
+                    except OTPIssueError as exc:
+                        return ("resend", exc.code)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            race_outcomes = list(pool.map(_race_op, range(6)))
+        assert len(race_outcomes) == 6  # Completed with zero PostgreSQL deadlocks
+
+        # 5. Concurrent FOR UPDATE SKIP LOCKED outbox claim + stale lease crash recovery
+        with PGSession() as db:
+            u_ob = _seed_user(db, email="pgoutbox@example.com", verified=False)
+            with _mock_resend_client(status_code=503) as client:
+                iss_ob = issue_otp_challenge(db, user=u_ob, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg, http_client=client)
+            ob = db.get(EmailDeliveryOutbox, iss_ob.delivery.delivery_id)
+            ob.next_retry_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+            ob.claimed_by = None
+            ob.claim_expires_at = None
+            db.commit()
+            ob_id = ob.delivery_id
+
+        def _claim_worker(idx):
+            with PGSession() as tdb:
+                return claim_pending_email_deliveries(tdb, worker_id=f"pg-w-{idx}", limit=10)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            claims = list(pool.map(_claim_worker, range(6)))
+        winners = [c for c in claims if ob_id in c]
+        assert len(winners) == 1  # Exactly one worker claimed the row via SKIP LOCKED
+
+        # Simulate worker crash -> expire lease -> recovery worker claims & dispatches
+        with PGSession() as db:
+            ob = db.get(EmailDeliveryOutbox, ob_id)
+            ob.claim_expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+            db.commit()
+            with _mock_resend_client(status_code=200) as client:
+                summary = flush_email_outbox(db, cfg=cfg, http_client=client, worker_id="pg-recovery")
+            assert summary["sent"] >= 1
+            db.refresh(ob)
+            assert ob.status == "sent"
+            assert ob.encrypted_payload is None
+
+        # 6. Concurrent password-reset authorization consumption -> exactly 1 succeeds
+        with PGSession() as db:
+            u_pr = _seed_user(db, email="pgreset@example.com", verified=True, password="OldPassword!1")
+            s1, _ = create_server_session(db, profile_id=u_pr.profile_id, user_id=u_pr.user_id, is_anonymous=False, ttl_hours=24)
+            with _mock_resend_client(status_code=200, captured=captured) as client:
+                iss_pr = issue_otp_challenge(db, user=u_pr, purpose=OTP_PURPOSE_PASSWORD_RESET, cfg=cfg, http_client=client)
+            pr_otp = _extract_otp_from_captured(captured[-1])
+            vr_pr = verify_otp_challenge(db, challenge_id=iss_pr.challenge.challenge_id, otp=pr_otp, expected_purpose=OTP_PURPOSE_PASSWORD_RESET, cfg=cfg)
+            assert vr_pr.ok and vr_pr.reset_token
+            pr_token = vr_pr.reset_token
+            s1_id = s1.session_id
+
+        def _reset_worker(_):
+            with PGSession() as tdb:
+                u_out, rsn = consume_password_reset_authorization(
+                    tdb,
+                    raw_reset_token=pr_token,
+                    new_password_hash=hash_password("NewPGPass!999"),
+                    cfg=cfg,
+                    dispatch_confirmation_immediately=False,
+                )
+                return rsn == "reset"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            reset_wins = list(pool.map(_reset_worker, range(6)))
+        assert sum(1 for w in reset_wins if w) == 1
+        with PGSession() as db:
+            from database.models import UserSession
+
+            assert db.get(UserSession, s1_id).revoked_at is not None
+
+        # 7. Concurrent global email quota enforcement (atomic across PG connections)
+        with PGSession() as db:
+            db.execute(sa_text("DELETE FROM usage_quotas WHERE bucket LIKE 'daily_global_email_%'"))
+            db.commit()
+            quota_users = [_seed_user(db, email=f"pgq{i}@example.com", verified=False).user_id for i in range(10)]
+        cfg_q = _make_cfg(email_global_daily_limit=4, email_password_reset_reserved_daily=0)
+
+        def _quota_worker(uid):
+            with PGSession() as tdb:
+                u_local = tdb.get(UserAccount, uid)
+                try:
+                    issue_otp_challenge(tdb, user=u_local, purpose=OTP_PURPOSE_SIGNUP, cfg=cfg_q, dispatch_immediately=False)
+                    return True
+                except OTPIssueError:
+                    return False
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+            q_results = list(pool.map(_quota_worker, quota_users))
+        assert sum(1 for ok in q_results if ok) == 4
+
+        # 8. Downgrade & re-upgrade cleanly on PG16
+        alembic_command.downgrade(alembic_cfg, "0009_external_integrations")
+        alembic_command.upgrade(alembic_cfg, "head")
+    finally:
+        engine.dispose()
+        if prev_env is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_env

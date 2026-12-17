@@ -22,7 +22,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import anyio
 import httpx
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.config.settings import Settings, settings as default_settings
@@ -168,6 +170,82 @@ def purge_outbox_payload(delivery: EmailDeliveryOutbox, *, now: datetime | None 
     delivery.updated_at = ts
 
 
+class EmailQuotaExceededError(Exception):
+    """Raised when an atomic global daily email quota bucket is exhausted."""
+
+    def __init__(self, bucket: str, limit: int) -> None:
+        self.bucket = bucket
+        self.limit = limit
+        super().__init__(f"Global daily email quota exceeded for '{bucket}' (limit={limit}).")
+
+
+def _atomic_reserve_quota_in_tx(db: Session, *, bucket: str, limit: int, now: datetime) -> bool:
+    """Atomically increment a daily `usage_quotas` counter inside the active DB transaction.
+
+    Uses PostgreSQL `ON CONFLICT DO NOTHING` / SQLite `INSERT OR IGNORE` followed by a
+    conditional `UPDATE ... WHERE count < :lim` so concurrent replicas can never race past
+    `limit`, and a rollback of the surrounding transaction automatically releases the unit.
+    """
+    if limit <= 0:
+        return False
+    day = now.strftime("%Y-%m-%d")
+    is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+    if is_pg:
+        db.execute(
+            text(
+                "INSERT INTO usage_quotas (day_utc, bucket, scope_key, count, updated_at) "
+                "VALUES (:day, :bucket, 'global', 0, :now) "
+                "ON CONFLICT (day_utc, bucket, scope_key) DO NOTHING"
+            ),
+            {"day": day, "bucket": bucket, "now": now},
+        )
+    else:
+        db.execute(
+            text(
+                "INSERT OR IGNORE INTO usage_quotas (day_utc, bucket, scope_key, count, updated_at) "
+                "VALUES (:day, :bucket, 'global', 0, :now)"
+            ),
+            {"day": day, "bucket": bucket, "now": now},
+        )
+    res = db.execute(
+        text(
+            "UPDATE usage_quotas SET count = count + 1, updated_at = :now "
+            "WHERE day_utc = :day AND bucket = :bucket AND scope_key = 'global' AND count < :lim"
+        ),
+        {"now": now, "day": day, "bucket": bucket, "lim": int(limit)},
+    )
+    return bool(res.rowcount and res.rowcount > 0)
+
+
+def reserve_global_email_quota(
+    db: Session,
+    *,
+    template_name: str,
+    cfg: Settings | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Enforce two-tier atomic global daily email caps across all backend replicas.
+
+    - `daily_global_email_total`: hard cap across ALL outbound emails (default 90/day).
+    - `daily_global_email_non_reset`: cap for non-password-recovery emails (default 75/day),
+      preserving `email_password_reset_reserved_daily` (default 15/day) strictly for legitimate
+      password recovery so signup flooding cannot DoS password reset.
+    """
+    c = cfg or default_settings
+    ts = now or _utcnow()
+    total_limit = max(1, int(c.email_global_daily_limit))
+    is_password_reset = template_name in {"password_reset_otp", "password_reset_confirmed"}
+
+    if not is_password_reset:
+        reserved = min(max(0, int(c.email_password_reset_reserved_daily)), total_limit - 1) if total_limit >= 6 else 0
+        non_reset_limit = max(1, total_limit - reserved)
+        if not _atomic_reserve_quota_in_tx(db, bucket="daily_global_email_non_reset", limit=non_reset_limit, now=ts):
+            raise EmailQuotaExceededError("daily_global_email_non_reset", non_reset_limit)
+
+    if not _atomic_reserve_quota_in_tx(db, bucket="daily_global_email_total", limit=total_limit, now=ts):
+        raise EmailQuotaExceededError("daily_global_email_total", total_limit)
+
+
 def enqueue_email_delivery(
     db: Session,
     *,
@@ -178,6 +256,7 @@ def enqueue_email_delivery(
     is_sensitive: bool = False,
     expires_at: datetime | None = None,
     cfg: Settings | None = None,
+    enforce_global_quota: bool = True,
 ) -> tuple[EmailDeliveryOutbox, bool]:
     """Persist email delivery intent atomically in `email_delivery_outbox` (idempotent).
 
@@ -194,6 +273,8 @@ def enqueue_email_delivery(
         return existing, False
     c = cfg or default_settings
     now = _utcnow()
+    if enforce_global_quota:
+        reserve_global_email_quota(db, template_name=rendered.template_name, cfg=c, now=now)
     delivery_id = f"eml_{uuid.uuid4().hex[:12]}"
     norm_recipient = recipient_email.strip().lower()
 
@@ -448,6 +529,65 @@ def flush_email_outbox(
     return {"checked": len(claimed_ids), "sent": sent, "failed": failed, "expired": expired}
 
 
+def dispatch_delivery_in_fresh_session(
+    delivery_id: str,
+    *,
+    bind: Any,
+    cfg: Settings | None = None,
+    http_client: httpx.Client | None = None,
+) -> tuple[bool, str]:
+    """Dispatch a committed outbox row using an independent SQLAlchemy Session.
+
+    Safe to execute inside a worker thread (`anyio.to_thread.run_sync` or FastAPI
+    `BackgroundTasks`) without ever sharing the request-scoped `Session` across threads.
+    """
+    with Session(bind=bind, autoflush=False, autocommit=False, future=True) as thread_db:
+        row = thread_db.get(EmailDeliveryOutbox, delivery_id)
+        if row is None:
+            return False, "missing"
+        ok = dispatch_single_email(thread_db, row, cfg=cfg, http_client=http_client)
+        thread_db.commit()
+        status = row.status
+        return ok, status
+
+
+async def dispatch_delivery_nonblocking(
+    delivery_id: str,
+    *,
+    bind: Any,
+    cfg: Settings | None = None,
+    http_client: httpx.Client | None = None,
+) -> tuple[bool, str]:
+    """Run Resend HTTP dispatch off the FastAPI event loop with an independent DB session."""
+    return await anyio.to_thread.run_sync(
+        lambda: dispatch_delivery_in_fresh_session(delivery_id, bind=bind, cfg=cfg, http_client=http_client)
+    )
+
+
+def _flush_email_outbox_in_fresh_session(
+    *,
+    bind: Any,
+    limit: int = 20,
+    cfg: Settings | None = None,
+    worker_id: str | None = None,
+) -> dict[str, int]:
+    with Session(bind=bind, autoflush=False, autocommit=False, future=True) as thread_db:
+        return flush_email_outbox(thread_db, limit=limit, cfg=cfg, worker_id=worker_id)
+
+
+async def flush_email_outbox_nonblocking(
+    *,
+    bind: Any,
+    limit: int = 20,
+    cfg: Settings | None = None,
+    worker_id: str | None = None,
+) -> dict[str, int]:
+    """Flush pending email outbox rows off the FastAPI event loop with an independent DB session."""
+    return await anyio.to_thread.run_sync(
+        lambda: _flush_email_outbox_in_fresh_session(bind=bind, limit=limit, cfg=cfg, worker_id=worker_id)
+    )
+
+
 def verify_resend_webhook_signature(
     *,
     raw_body: bytes,
@@ -490,6 +630,8 @@ def verify_resend_webhook_signature(
 
 def process_resend_webhook_event(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
     """Idempotently record Resend delivery lifecycle webhook events."""
+    if not isinstance(payload, dict):
+        return {"processed": False, "reason": "invalid_payload"}
     event_type = str(payload.get("type") or "").strip().lower()
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     msg_id = str(data.get("email_id") or data.get("id") or "").strip()
@@ -516,9 +658,8 @@ def process_resend_webhook_event(db: Session, payload: dict[str, Any]) -> dict[s
         return {"processed": False, "reason": "ignored_event_type", "event_type": event_type}
 
     now = _utcnow()
-    # Idempotent: never regress already-sent/delivered or purged outbox rows back to pending
-    # (otherwise reconciler would re-claim a purged sensitive row and mark it failed).
-    if next_status == "pending" and (row.status in {"sent", "delivered"} or row.payload_purged_at is not None):
+    # Idempotent: never regress any non-pending or purged outbox row back to pending
+    if next_status == "pending" and (row.status != "pending" or row.payload_purged_at is not None):
         return {"processed": True, "idempotent_noop": True, "status": row.status}
 
     row.status = next_status

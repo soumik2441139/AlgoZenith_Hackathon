@@ -204,4 +204,4 @@ def render_password_reset_confirmed_email(*, display_name: str, app_url: str) ->
         f"Hi {display_name or 'Developer'},\n\n"
         f"Your password has been reset and existing sessions were signed out. Sign in at:\n{app_url}\n"
     )
-    return RenderedEmail("password_reset_success", subject, _wrap_html(subject, body_html), text_body)
+    return RenderedEmail("password_reset_confirmed", subject, _wrap_html(subject, body_html), text_body)

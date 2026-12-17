@@ -113,6 +113,9 @@ class Settings:
     )
     email_otp_daily_user_limit: int = field(default_factory=lambda: int(os.getenv("EMAIL_OTP_DAILY_USER_LIMIT", "10")))
     email_global_daily_limit: int = field(default_factory=lambda: int(os.getenv("EMAIL_GLOBAL_DAILY_LIMIT", "90")))
+    email_password_reset_reserved_daily: int = field(
+        default_factory=lambda: int(os.getenv("EMAIL_PASSWORD_RESET_RESERVED_DAILY", "15"))
+    )
     password_reset_token_ttl_seconds: int = field(
         default_factory=lambda: int(os.getenv("PASSWORD_RESET_TOKEN_TTL_SECONDS", "600"))
     )

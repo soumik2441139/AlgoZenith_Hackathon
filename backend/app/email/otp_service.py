@@ -35,6 +35,7 @@ from backend.app.email.crypto import (
     validate_otp_production_secrets,
 )
 from backend.app.email.resend_service import (
+    EmailQuotaExceededError,
     dispatch_single_email,
     enqueue_email_delivery,
     purge_outbox_payload,
@@ -212,6 +213,7 @@ def issue_otp_challenge(
     is_resend: bool = False,
     http_client: httpx.Client | None = None,
     dispatch_immediately: bool = True,
+    preclaim_for_async: bool = False,
 ) -> OTPIssueResult:
     """Atomically create a new HMAC-protected OTP challenge and encrypted outbox record.
 
@@ -305,24 +307,6 @@ def issue_otp_challenge(
             retry_after_seconds=3600,
         )
 
-    global_daily = (
-        db.query(func.count(EmailDeliveryOutbox.delivery_id))
-        .filter(
-            EmailDeliveryOutbox.created_at >= day_start,
-            EmailDeliveryOutbox.status.in_(("pending", "sent", "delivered")),
-        )
-        .scalar()
-        or 0
-    )
-    if global_daily >= c.email_global_daily_limit:
-        _LOG.error("Global daily email outbox limit reached (%d / %d).", global_daily, c.email_global_daily_limit)
-        raise OTPIssueError(
-            code="EMAIL_SERVICE_CAPACITY_LIMIT",
-            message="Email verification is temporarily busy. Please try again shortly.",
-            status_code=503,
-            retry_after_seconds=300,
-        )
-
     # 4. Invalidate prior active challenges & purge their pending outbox payloads
     _invalidate_active_challenges(
         db,
@@ -334,6 +318,7 @@ def issue_otp_challenge(
     db.flush()
 
     # 5. Generate fresh CSPRNG OTP, HMAC digest, and encrypted outbox record in ONE transaction
+    #    (atomic two-tier global daily email quota is enforced inside enqueue_email_delivery)
     ttl_seconds = max(60, int(c.email_otp_ttl_seconds))
     ttl_minutes = max(1, ttl_seconds // 60)
     challenge_id = f"otp_{uuid.uuid4().hex[:16]}"
@@ -361,16 +346,26 @@ def issue_otp_challenge(
             ttl_minutes=ttl_minutes,
         )
 
-    delivery, _ = enqueue_email_delivery(
-        db,
-        user_id=locked_user.user_id,
-        recipient_email=locked_user.email,
-        rendered=rendered,
-        idempotency_key=f"codedna-{purpose}-{challenge_id}",
-        is_sensitive=True,
-        expires_at=expires_at,
-        cfg=c,
-    )
+    try:
+        delivery, _ = enqueue_email_delivery(
+            db,
+            user_id=locked_user.user_id,
+            recipient_email=locked_user.email,
+            rendered=rendered,
+            idempotency_key=f"codedna-{purpose}-{challenge_id}",
+            is_sensitive=True,
+            expires_at=expires_at,
+            cfg=c,
+        )
+    except EmailQuotaExceededError as exc:
+        db.rollback()
+        _LOG.error("Atomic global email quota exhausted: %s", exc)
+        raise OTPIssueError(
+            code="EMAIL_SERVICE_CAPACITY_LIMIT",
+            message="Email verification is temporarily busy. Please try again shortly.",
+            status_code=503,
+            retry_after_seconds=300,
+        ) from exc
     challenge = EmailOTPChallenge(
         challenge_id=challenge_id,
         user_id=locked_user.user_id,
@@ -385,9 +380,9 @@ def issue_otp_challenge(
         updated_at=now,
     )
     db.add(challenge)
-    if dispatch_immediately:
+    if dispatch_immediately or preclaim_for_async:
         # Pre-claim outbox lease before committing so concurrent reconcilers cannot double-dispatch
-        delivery.claimed_by = "inline-otp-dispatch"
+        delivery.claimed_by = "inline-otp-dispatch" if dispatch_immediately else "async-otp-dispatch"
         delivery.claim_expires_at = now + timedelta(seconds=45)
     # Commit BEFORE any external HTTP call so DB locks are never held during Resend network I/O
     db.commit()
@@ -533,6 +528,9 @@ def verify_otp_challenge(
     if challenge.delivery_id:
         outbox = db.get(EmailDeliveryOutbox, challenge.delivery_id)
         if outbox is not None:
+            if outbox.status == "pending":
+                outbox.status = "expired"
+                outbox.next_retry_at = None
             purge_outbox_payload(outbox, now=now)
 
     reset_token: str | None = None
@@ -601,6 +599,7 @@ def consume_password_reset_authorization(
     new_password_hash: str,
     cfg: Settings | None = None,
     http_client: httpx.Client | None = None,
+    dispatch_confirmation_immediately: bool = True,
 ) -> tuple[UserAccount | None, str]:
     """Consume a single-use password-reset authorization, update password, and revoke all sessions."""
     cleaned = (raw_reset_token or "").strip()
@@ -609,23 +608,37 @@ def consume_password_reset_authorization(
     token_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
     now = _utcnow()
 
+    # Canonical lock order (UserAccount -> PasswordResetAuthorization) prevents AB-BA deadlocks
+    # with verify_otp_challenge on PostgreSQL.
+    target_user_id = (
+        db.query(PasswordResetAuthorization.user_id)
+        .filter(PasswordResetAuthorization.token_hash == token_hash)
+        .scalar()
+    )
+    if not target_user_id:
+        return None, "invalid"
+
+    user_q = db.query(UserAccount).filter(UserAccount.user_id == target_user_id)
+    if _is_pg(db):
+        user_q = user_q.with_for_update()
+    user = user_q.first()
+    if user is None or not user.is_active:
+        db.rollback()
+        return None, "invalid"
+
     q = db.query(PasswordResetAuthorization).filter(PasswordResetAuthorization.token_hash == token_hash)
     if _is_pg(db):
         q = q.with_for_update()
     auth_row = q.first()
     if auth_row is None:
+        db.rollback()
         return None, "invalid"
     if auth_row.used_at is not None:
+        db.rollback()
         return None, "already_used"
     if _as_utc(auth_row.expires_at) <= now:
+        db.rollback()
         return None, "expired"
-
-    user_q = db.query(UserAccount).filter(UserAccount.user_id == auth_row.user_id)
-    if _is_pg(db):
-        user_q = user_q.with_for_update()
-    user = user_q.first()
-    if user is None or not user.is_active:
-        return None, "invalid"
 
     # Atomic single-use consume (guards both PostgreSQL & SQLite) + invalidate any other reset tokens
     consumed = (
@@ -671,9 +684,13 @@ def consume_password_reset_authorization(
             is_sensitive=False,
             cfg=c,
         )
+        if not dispatch_confirmation_immediately:
+            delivery.claimed_by = "bg-pwreset-confirm"
+            delivery.claim_expires_at = _utcnow() + timedelta(seconds=45)
         db.commit()
-        dispatch_single_email(db, delivery, cfg=c, http_client=http_client)
-        db.commit()
+        if dispatch_confirmation_immediately:
+            dispatch_single_email(db, delivery, cfg=c, http_client=http_client)
+            db.commit()
     except Exception:
         db.rollback()
 
@@ -686,8 +703,12 @@ def send_signup_verified_confirmation(
     user: UserAccount,
     cfg: Settings | None = None,
     http_client: httpx.Client | None = None,
-) -> None:
-    """Enqueue and attempt to send non-sensitive verification confirmation email."""
+    dispatch_immediately: bool = True,
+) -> str | None:
+    """Enqueue and optionally send non-sensitive verification confirmation email.
+
+    Returns `delivery_id` when enqueued (or `None` if skipped/quota-exhausted).
+    """
     try:
         c = cfg or default_settings
         app_url = (c.app_public_url or "https://app.codedna.in").strip().rstrip("/")
@@ -701,8 +722,14 @@ def send_signup_verified_confirmation(
             is_sensitive=False,
             cfg=c,
         )
+        if not dispatch_immediately:
+            delivery.claimed_by = "bg-confirm-dispatch"
+            delivery.claim_expires_at = _utcnow() + timedelta(seconds=45)
         db.commit()
-        dispatch_single_email(db, delivery, cfg=c, http_client=http_client)
-        db.commit()
+        if dispatch_immediately:
+            dispatch_single_email(db, delivery, cfg=c, http_client=http_client)
+            db.commit()
+        return delivery.delivery_id
     except Exception:
         db.rollback()
+        return None
