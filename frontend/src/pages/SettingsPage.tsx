@@ -63,6 +63,7 @@ export function SettingsPage() {
   const execProvider =
     data?.validation_engine.execution_provider || data?.config.execution_provider || 'docker';
   const isModal = execProvider === 'modal';
+  const isDaytona = execProvider === 'daytona';
 
   const aiDetails = data?.ai_service.details || {};
   const aiProviderMode =
@@ -113,6 +114,8 @@ export function SettingsPage() {
     data?.validation_engine.status === 'ok'
       ? data.validation_engine.mode === 'mock'
         ? 'mock'
+        : isDaytona
+        ? 'daytona · ready'
         : isModal
         ? 'modal · ready'
         : 'docker · ready'
@@ -164,14 +167,26 @@ export function SettingsPage() {
       notice: data?.ai_service.error,
     },
     {
-      name: isModal ? 'Modal C++17 Execution Provider' : 'Adversarial Validation Engine',
+      name: isDaytona
+        ? 'Daytona C++17 Execution Provider'
+        : isModal
+        ? 'Modal C++17 Execution Provider'
+        : 'Adversarial Validation Engine',
       kind: 'validation',
       status: data?.validation_engine.status || 'unavailable',
       badge: valBadge,
       url:
         data?.validation_engine.configured_url ||
-        (isModal ? 'modal://on-demand-consumer' : 'Not configured'),
-      detail: isModal
+        (isDaytona
+          ? 'daytona://on-demand-consumer'
+          : isModal
+          ? 'modal://on-demand-consumer'
+          : 'Not configured'),
+      detail: isDaytona
+        ? `On-demand isolated C++17 Daytona sandboxes (network_block_all=true) via ${
+            data?.validation_engine.consumer_job || 'ACA consumer job'
+          }${data?.validation_engine.dispatch_mode ? ` (${data.validation_engine.dispatch_mode} dispatch)` : ''}.`
+        : isModal
         ? `On-demand isolated C++17 gVisor sandboxes via ${
             data?.validation_engine.consumer_job || 'ACA consumer job'
           }${data?.validation_engine.dispatch_mode ? ` (${data.validation_engine.dispatch_mode} dispatch)` : ''}.`

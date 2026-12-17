@@ -167,7 +167,8 @@ class ValidationEngineAdapter:
     async def health(self) -> dict:
         if self.cfg.use_mock_validation:
             return await self.mock.health()
-        if self.cfg.execution_provider == "modal":
+        if self.cfg.execution_provider in {"modal", "daytona"}:
+            provider = self.cfg.execution_provider
             trigger_mode = self.cfg.modal_consumer_trigger_mode
             trigger_configured = (
                 (
@@ -182,24 +183,24 @@ class ValidationEngineAdapter:
                 return {
                     "status": "not_configured",
                     "mode": "real",
-                    "execution_provider": "modal",
+                    "execution_provider": provider,
                     "consumer_trigger": trigger_mode,
                     "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
                     "is_simulated": False,
                     "sandbox_ready": False,
-                    "error": f"Modal consumer trigger '{trigger_mode}' is not fully configured.",
+                    "error": f"{provider.capitalize()} consumer trigger '{trigger_mode}' is not fully configured.",
                 }
             return {
                 "status": "ok",
                 "mode": "real",
-                "execution_provider": "modal",
+                "execution_provider": provider,
                 "dispatch_mode": "qstash" if self.cfg.qstash_enabled else "direct",
                 "consumer_trigger": trigger_mode,
                 "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
                 "is_simulated": False,
                 "sandbox_ready": True,
                 "details": {
-                    "provider": "modal",
+                    "provider": provider,
                     "consumer_trigger": trigger_mode,
                     "consumer_job": self.cfg.azure_modal_consumer_job_name or None,
                     "qstash_enabled": self.cfg.qstash_enabled,

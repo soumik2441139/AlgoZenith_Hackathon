@@ -102,7 +102,8 @@ logger = logging.getLogger("codedna.modal_consumer")
 def local_modal_engine():
     """Own a private engine child for the lifetime of this ACA job execution."""
     engine_dir = REPO_ROOT / "validation-engine"
-    env = {**os.environ, "CODEDNA_EXECUTION_PROVIDER": "modal"}
+    provider = os.environ.get("CODEDNA_EXECUTION_PROVIDER", "modal").strip().lower()
+    env = {**os.environ, "CODEDNA_EXECUTION_PROVIDER": provider}
     env.setdefault("CODEDNA_PRODUCT_WALL_SECONDS", "120")
     child = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app",
         "--host", "127.0.0.1", "--port", "8002"], cwd=engine_dir, env=env)

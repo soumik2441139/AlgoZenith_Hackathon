@@ -542,16 +542,21 @@ def _enrich_modal_validation_status(
     db: Session,
     val_health: dict[str, Any],
     db_status: dict[str, Any],
+    *,
+    include_admin_budget: bool = False,
 ) -> dict[str, Any]:
-    """Combine Modal consumer configuration with live ledger/emergency-stop state from the active database."""
+    """Combine cloud consumer configuration (Modal or Daytona) with live ledger/emergency-stop state."""
+    provider = (settings.execution_provider or "modal").strip().lower()
+    provider_label = "Daytona" if provider == "daytona" else "Modal"
     enriched = dict(val_health)
+    enriched["execution_provider"] = provider
     enriched["configured_url"] = (
-        f"modal://{settings.azure_modal_consumer_job_name or 'on-demand-consumer'}"
+        f"{provider}://{settings.azure_modal_consumer_job_name or 'on-demand-consumer'}"
     )
     if db_status.get("status") != "ok":
         enriched["status"] = "unavailable"
         enriched["sandbox_ready"] = False
-        enriched["error"] = "Cannot verify Modal execution readiness because the database is unavailable."
+        enriched["error"] = f"Cannot verify {provider_label} execution readiness because the database is unavailable."
         return enriched
 
     if settings.qstash_enabled and not (settings.qstash_token and settings.qstash_dispatch_url):
@@ -563,6 +568,7 @@ def _enrich_modal_validation_status(
     details = dict(enriched.get("details") or {})
     emergency_stop = False
     monthly_invocations = 0
+    monthly_usd = 0.0
     unresolved_cleanup_failures = 0
 
     try:
@@ -571,9 +577,10 @@ def _enrich_modal_validation_status(
         wl = db.get(WorkerRuntimeLedger, "default")
         if wl is not None:
             emergency_stop = bool(wl.emergency_stop)
-        ex = db.get(ExecutionSpendLedger, "modal")
+        ex = db.get(ExecutionSpendLedger, provider)
         if ex is not None:
             monthly_invocations = int(ex.monthly_invocations or 0)
+            monthly_usd = float(ex.monthly_usd or 0.0)
         unresolved_cleanup_failures = (
             db.query(SandboxCleanupFailure)
             .filter(SandboxCleanupFailure.resolved.is_(False))
@@ -585,11 +592,43 @@ def _enrich_modal_validation_status(
 
     details.update(
         {
+            "provider": provider,
             "emergency_stop": emergency_stop,
             "monthly_invocations": monthly_invocations,
             "unresolved_cleanup_failures": unresolved_cleanup_failures,
         }
     )
+    if include_admin_budget:
+        cap_env = (
+            os.getenv("CODEDNA_DAYTONA_MAX_MONTHLY_USD", "20.00")
+            if provider == "daytona"
+            else os.getenv("CODEDNA_MODAL_MAX_MONTHLY_USD", "0.50")
+        )
+        cap_usd = float(cap_env)
+        remaining_usd = max(0.0, round(cap_usd - monthly_usd, 6))
+        ratio = (monthly_usd / cap_usd) if cap_usd > 0 else 1.0
+        warning_level = (
+            "cap_reached_100pct"
+            if ratio >= 1.0
+            else "critical_95pct"
+            if ratio >= 0.95
+            else "high_90pct"
+            if ratio >= 0.90
+            else "elevated_75pct"
+            if ratio >= 0.75
+            else "notice_50pct"
+            if ratio >= 0.50
+            else "normal"
+        )
+        details["admin_budget"] = {
+            "monthly_cap_usd": round(cap_usd, 4),
+            "consumed_usd": round(monthly_usd, 6),
+            "remaining_usd": remaining_usd,
+            "utilization_pct": round(ratio * 100.0, 2),
+            "warning_level": warning_level,
+            "active_reservations_usd": 0.0,
+            "cleanup_status": "clean" if unresolved_cleanup_failures == 0 else "degraded",
+        }
     enriched["details"] = details
     enriched["emergency_stop"] = emergency_stop
 
@@ -601,20 +640,34 @@ def _enrich_modal_validation_status(
         elif unresolved_cleanup_failures > 0:
             enriched["status"] = "degraded"
             enriched["sandbox_ready"] = True
-            enriched["error"] = f"{unresolved_cleanup_failures} unresolved Modal sandbox cleanup failure(s) recorded."
+            enriched["error"] = f"{unresolved_cleanup_failures} unresolved {provider_label} sandbox cleanup failure(s) recorded."
 
     return enriched
 
 
 @app.get("/api/v1/services/status")
-async def services_status(db: Session = Depends(get_db)):
+async def services_status(request: Request, db: Session = Depends(get_db)):
+    import hmac
+
     ai_adapter, validation_adapter = _get_adapters()
     db_status = _probe_database_status(db)
     ai_health = await ai_adapter.health()
     val_health = await validation_adapter.health()
 
-    if not settings.use_mock_validation and settings.execution_provider == "modal":
-        val_payload = _enrich_modal_validation_status(db, val_health, db_status)
+    reconciler_hdr = (request.headers.get("X-Reconciler-Token") or "").strip()
+    is_admin_caller = bool(
+        settings.worker_reconciler_token
+        and reconciler_hdr
+        and hmac.compare_digest(reconciler_hdr, settings.worker_reconciler_token)
+    )
+
+    if not settings.use_mock_validation and settings.execution_provider in {"modal", "daytona"}:
+        val_payload = _enrich_modal_validation_status(
+            db,
+            val_health,
+            db_status,
+            include_admin_budget=is_admin_caller,
+        )
     else:
         val_payload = {**val_health, "configured_url": settings.validation_engine_url}
 
@@ -1375,7 +1428,7 @@ async def submit_async_validation_job(
             session_id=session.session_id,
             cfg=settings,
             qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
-            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider == "modal" else None,
+            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider in {"modal", "daytona"} else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1454,7 +1507,7 @@ async def submit_async_test_suite_job(
             session_id=session.session_id,
             cfg=settings,
             qstash_dispatcher=_get_qstash_dispatcher() if settings.qstash_enabled else None,
-            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider == "modal" else None,
+            modal_trigger=_get_modal_consumer_trigger() if settings.execution_provider in {"modal", "daytona"} else None,
         )
     except QueueBackpressureError as exc:
         raise HTTPException(status_code=429, detail={"code": "QUEUE_AT_CAPACITY", "message": str(exc)}) from exc
@@ -1658,7 +1711,7 @@ async def worker_reconcile(request: Request, db: Session = Depends(get_db)):
         outbox_flush = _get_qstash_dispatcher().flush_pending_outbox(db, controller=ctrl)
 
     modal_retriggered = False
-    if settings.execution_provider == "modal":
+    if settings.execution_provider in {"modal", "daytona"}:
         queued_modal = db.query(AsyncValidationJob).filter(AsyncValidationJob.status == "queued").first()
         if queued_modal is not None:
             try:
@@ -1729,20 +1782,20 @@ async def qstash_dispatch_webhook(request: Request, db: Session = Depends(get_db
     if job.status in TERMINAL_JOB_STATES or job.status in {"running", "finalizing"}:
         return {"status": "duplicate_ignored", "job_id": job_id, "job_status": job.status}
 
-    if settings.execution_provider == "modal":
+    if settings.execution_provider in {"modal", "daytona"}:
         try:
             trigger_res = _get_modal_consumer_trigger().trigger_consumer(job_id=job_id)
         except ModalConsumerUnavailableError as exc:
-            # Fail closed: never falsely return 202 if no durable Modal consumer accepted handoff (H1)
+            # Fail closed: never falsely return 202 if no durable cloud consumer accepted handoff (H1)
             raise HTTPException(
                 status_code=503,
                 detail={"code": "MODAL_CONSUMER_UNCONFIGURED", "message": str(exc)},
             ) from exc
         return {
-            "status": "accepted_modal_provider",
+            "status": f"accepted_{settings.execution_provider}_provider",
             "job_id": job_id,
             "job_status": job.status,
-            "execution_provider": "modal",
+            "execution_provider": settings.execution_provider,
             "consumer_trigger_mode": trigger_res.trigger_mode,
             "consumer_execution_id": trigger_res.execution_id,
         }

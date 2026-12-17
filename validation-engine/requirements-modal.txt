@@ -3,6 +3,7 @@
 # plus SQLAlchemy/psycopg for shared transactional spending ledgers (H5, H6).
 # Not required for default local Docker execution (CODEDNA_EXECUTION_PROVIDER=docker).
 modal==1.7.0
+daytona[v0-sdk]>=2.15.0,<3
 sqlalchemy>=2.0.0
 psycopg[binary]>=3.2.0
 httpx>=0.28,<1

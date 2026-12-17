@@ -53,6 +53,33 @@ DAYTONA_ESTIMATED_USD_PER_SEC = 0.000020
 DAYTONA_MIN_RESERVE_USD = 0.0015
 DAYTONA_OUTPUT_LIMIT_BYTES = 16384
 DAYTONA_DEFAULT_IMAGE = "gcc:13-bookworm"
+DAYTONA_BUDGET_THRESHOLDS = (
+    (1.00, "cap_reached_100pct"),
+    (0.95, "critical_95pct"),
+    (0.90, "high_90pct"),
+    (0.75, "elevated_75pct"),
+    (0.50, "notice_50pct"),
+)
+
+
+def evaluate_daytona_budget_warning(spent_usd: float, max_monthly_usd: float) -> dict[str, Any]:
+    """Compute exact utilization and warning threshold (50/75/90/95/100%)."""
+    cap = max(0.0, float(max_monthly_usd))
+    spent = max(0.0, float(spent_usd))
+    remaining = max(0.0, round(cap - spent, 6))
+    ratio = (spent / cap) if cap > 0 else 1.0
+    level = "normal"
+    for thresh, label in DAYTONA_BUDGET_THRESHOLDS:
+        if ratio >= thresh:
+            level = label
+            break
+    return {
+        "max_monthly_usd": round(cap, 6),
+        "spent_usd": round(spent, 6),
+        "remaining_usd": remaining,
+        "utilization_pct": round(ratio * 100.0, 2),
+        "warning_level": level,
+    }
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
@@ -271,6 +298,20 @@ class DaytonaExecutionProvider:
     def _reserve_budget(self, estimated_seconds: float) -> float:
         reserve_usd = max(DAYTONA_MIN_RESERVE_USD, round(estimated_seconds * DAYTONA_ESTIMATED_USD_PER_SEC, 6))
         allowed, reason = self._spend_guard.reserve(estimated_usd=reserve_usd)
+        snap = self._spend_guard.snapshot()
+        warn_info = evaluate_daytona_budget_warning(
+            float(snap.get("spent_usd", 0.0)),
+            float(snap.get("max_monthly_usd", 0.50)),
+        )
+        if warn_info["warning_level"] != "normal":
+            _LOG.warning(
+                "Daytona budget threshold alert [%s]: $%.4f / $%.2f (%.1f%% consumed, $%.4f remaining)",
+                warn_info["warning_level"],
+                warn_info["spent_usd"],
+                warn_info["max_monthly_usd"],
+                warn_info["utilization_pct"],
+                warn_info["remaining_usd"],
+            )
         if not allowed:
             raise ProviderUnavailableError(
                 f"Daytona spending cap reached ({reason}).",
@@ -395,12 +436,12 @@ class DaytonaExecutionProvider:
             session.state = SandboxLifecycleState.RUNNING
             self._active_sandboxes[session.sandbox_id] = sb
 
-            # 1. Upload C++17 source and compile once inside isolated sandbox
+            # 1. Upload C++17 source and compile once into read-only binary
             self._upload_bytes(sb, "/tmp/main.cpp", source.encode("utf-8"))
             t_comp = time.monotonic()
             comp_exit, raw_comp_out, raw_comp_err = self._exec_cmd(
                 sb,
-                "g++ -std=c++17 -O2 -pipe -Wall -Wextra -o /tmp/submission /tmp/main.cpp 2>&1",
+                "g++ -std=c++17 -O2 -pipe -Wall -Wextra -o /tmp/submission /tmp/main.cpp 2>&1 && chmod 555 /tmp/submission && rm -f /tmp/main.cpp",
                 timeout=compile_timeout,
             )
             comp_ms = round((time.monotonic() - t_comp) * 1000)
@@ -472,7 +513,7 @@ class DaytonaExecutionProvider:
                 self._upload_bytes(sb, in_path, case.stdin.encode("utf-8"))
                 t_case = time.monotonic()
                 timeout_s = max(1, int(round(run_timeout)))
-                cmd = f"ulimit -f 4096; timeout -k 1 {timeout_s}s /tmp/submission < {in_path}"
+                cmd = f"ulimit -f 4096; timeout -k 1 {timeout_s}s /tmp/submission < {in_path}; rc=$?; rm -f {in_path}; exit $rc"
                 try:
                     exit_code, raw_out, raw_err = self._exec_cmd(sb, cmd, timeout=run_timeout + 3.0)
                     case_ms = round((time.monotonic() - t_case) * 1000)
