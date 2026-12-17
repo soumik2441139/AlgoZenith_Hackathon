@@ -559,7 +559,7 @@ export function VerifyOtpPage() {
             to="/"
             className="border-2 border-light-outline bg-surface px-3 py-1 text-xs font-semibold uppercase transition-colors hover:bg-light-surface-container dark:border-dark-outline dark:hover:bg-dark-surface-container"
           >
-            CONSOLE
+            {verified ? 'CONSOLE' : 'SIGN IN'}
           </Link>
           <button
             type="button"

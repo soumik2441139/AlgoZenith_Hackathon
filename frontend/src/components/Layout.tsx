@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff, LogIn, LogOut, User } from 'lucide-react';
+import { LogIn, LogOut, User } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
-import { OtpCodeInput } from './auth/OtpCodeInput';
 import { saveOtpChallengeMeta } from '../pages/VerifyOtpPage';
+import { AuthGateScreen, type AuthMode } from './auth/AuthGateScreen';
 
 const NAV_ITEMS = [
   { to: '/', label: '01. OVERVIEW', ariaLabel: 'Overview' },
@@ -51,7 +51,7 @@ export function Layout({ children }: { children: ReactNode }) {
       : true
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset_otp' | 'reset_pw'>('login');
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
@@ -196,12 +196,67 @@ export function Layout({ children }: { children: ReactNode }) {
     }
   };
 
-  // Full-bleed standalone views (Landing on /landing or codedna.in apex, & Credential Verification) render without workspace sidebar chrome
+  // Full-bleed standalone views (Landing on /landing or codedna.in apex, Credential Verification, and public status.codedna.in) render without workspace sidebar chrome
   const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
   const isApexLanding =
     location.pathname === '/' && (currentHost === 'codedna.in' || currentHost === 'www.codedna.in');
+  const isStatusSubdomain = currentHost === 'status.codedna.in';
   if (location.pathname === '/landing' || location.pathname === '/verify-email' || isApexLanding) {
     return <>{children}</>;
+  }
+
+  // Strict production authentication gate:
+  // On non-localhost hosts (e.g. app.codedna.in), NO unauthenticated user can ever see
+  // Overview, Workspace, Problem Setter, Mistake Memory, History, Settings, or sidebar tabs.
+  // They see ONLY the full-screen Stitch Auth Gate (Sign In / Register -> OTP Verification).
+  const isProductionHost =
+    Boolean(currentHost) && currentHost !== 'localhost' && currentHost !== '127.0.0.1';
+  const requireStrictAuthGate = isProductionHost && !isStatusSubdomain;
+
+  if (requireStrictAuthGate) {
+    if (!authFetched) {
+      return (
+        <div className="dot-grid-bg flex min-h-screen flex-col items-center justify-center bg-canvas p-6 font-mono text-ink antialiased">
+          <div className="w-full max-w-sm border-2 border-light-outline bg-surface p-6 text-center dark:border-dark-outline">
+            <div className="mb-2 inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-signal-orange">
+              <span className="inline-block h-2 w-2 animate-pulse bg-signal-orange" />
+              AUTH // VERIFYING SESSION
+            </div>
+            <p className="text-xs text-ink-muted">Checking authenticated session state...</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (!authUser?.authenticated) {
+      return (
+        <AuthGateScreen
+          fullScreen
+          authMode={authMode}
+          setAuthMode={setAuthMode}
+          email={email}
+          setEmail={setEmail}
+          displayName={displayName}
+          setDisplayName={setDisplayName}
+          password={password}
+          setPassword={setPassword}
+          showPassword={showPassword}
+          setShowPassword={setShowPassword}
+          resetOtp={resetOtp}
+          setResetOtp={setResetOtp}
+          authNotice={authNotice}
+          authError={authError}
+          authBusy={authBusy}
+          isDark={isDark}
+          toggleTheme={toggleTheme}
+          onSubmit={handleAuthSubmit}
+          onResetErrors={() => {
+            setAuthError(null);
+            setAuthNotice(null);
+          }}
+        />
+      );
+    }
   }
 
   const headerTitle = HEADER_TITLES[location.pathname] || 'CODEDNA.SYS // LAB';
@@ -532,187 +587,41 @@ export function Layout({ children }: { children: ReactNode }) {
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm border-2 border-light-outline bg-light-surface p-5 dark:border-dark-outline dark:bg-dark-surface">
-            <div className="flex items-center justify-between border-b-2 border-light-outline pb-3 dark:border-dark-outline">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
-                {authMode === 'login'
-                  ? '// SIGN IN TO CODEDNA'
-                  : authMode === 'register'
-                  ? '// CREATE CODEDNA ACCOUNT'
-                  : authMode === 'forgot'
-                  ? '// RECOVER PASSWORD'
-                  : authMode === 'reset_otp'
-                  ? '// VERIFY RESET CODE'
-                  : '// SET NEW PASSWORD'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthModalOpen(false);
-                  setPassword('');
-                  setResetOtp('');
-                  setResetToken('');
-                  setResetChallengeId('');
-                  setShowPassword(false);
-                  setAuthError(null);
-                  setAuthNotice(null);
-                }}
-                className="font-mono text-xs uppercase text-ink-muted hover:text-signal-orange"
-              >
-                ESC
-              </button>
-            </div>
-            <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
-              {authMode === 'register' && (
-                <label className="block text-[11px] uppercase text-ink-muted">
-                  Display Name
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    autoComplete="name"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
-                  />
-                </label>
-              )}
-              {(authMode === 'login' || authMode === 'register' || authMode === 'forgot') && (
-                <label className="block text-[11px] uppercase text-ink-muted">
-                  Email
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="mt-1 w-full border-2 border-border-strong bg-canvas px-2.5 py-1.5 text-xs text-ink"
-                  />
-                </label>
-              )}
-              {authMode === 'reset_otp' && (
-                <OtpCodeInput
-                  value={resetOtp}
-                  onChange={setResetOtp}
-                  disabled={authBusy}
-                  hasError={Boolean(authError)}
-                  label="6-digit password reset code"
-                />
-              )}
-              {(authMode === 'login' || authMode === 'register' || authMode === 'reset_pw') && (
-                <label className="block text-[11px] uppercase text-ink-muted">
-                  {authMode === 'reset_pw' ? 'New Password (min 8 chars)' : `Password ${authMode === 'register' ? '(min 8 chars)' : ''}`}
-                  <div className="relative mt-1">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={authMode === 'register' || authMode === 'reset_pw' ? 8 : 1}
-                      autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full border-2 border-border-strong bg-canvas py-1.5 pl-2.5 pr-9 text-xs text-ink"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-signal-orange"
-                    >
-                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                  {(authMode === 'register' || authMode === 'reset_pw') && password.length > 0 && (
-                    <div className="mt-1.5 flex items-center justify-between text-[10px] normal-case">
-                      <span
-                        className={
-                          password.length >= 12 && /[A-Z]/.test(password) && /\d/.test(password)
-                            ? 'text-pass'
-                            : password.length >= 8
-                              ? 'text-signal-orange'
-                              : 'text-fail'
-                        }
-                      >
-                        {password.length < 8
-                          ? `Need ${8 - password.length} more characters`
-                          : password.length >= 12 && /[A-Z]/.test(password) && /\d/.test(password)
-                            ? 'Strong password'
-                            : 'Acceptable — add uppercase & digits for stronger security'}
-                      </span>
-                    </div>
-                  )}
-                </label>
-              )}
-              {authNotice && <p className="text-xs text-pass">{authNotice}</p>}
-              {authError && <p className="text-xs text-fail">{authError}</p>}
-              <button
-                type="submit"
-                disabled={authBusy || (authMode === 'reset_otp' && resetOtp.length !== 6)}
-                className="split-cap-btn flex w-full items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline disabled:opacity-50"
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex w-9 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-on-signal-orange dark:border-dark-outline"
-                >
-                  →
-                </span>
-                <span className="flex flex-1 items-center justify-center bg-light-primary py-2 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-                  {authBusy
-                    ? 'Processing...'
-                    : authMode === 'login'
-                    ? 'Sign In'
-                    : authMode === 'register'
-                    ? 'Create Account'
-                    : authMode === 'forgot'
-                    ? 'Send Reset Code'
-                    : authMode === 'reset_otp'
-                    ? 'Verify Reset Code'
-                    : 'Update Password'}
-                </span>
-              </button>
-            </form>
-            <div className="mt-3 flex flex-col items-center gap-1.5 text-center text-[11px] text-ink-muted">
-              {authMode === 'login' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthError(null);
-                      setAuthNotice(null);
-                      setAuthMode('register');
-                    }}
-                    className="uppercase text-signal-orange hover:underline"
-                  >
-                    Need an account? Register
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthError(null);
-                      setAuthNotice(null);
-                      setAuthMode('forgot');
-                    }}
-                    className="uppercase text-ink-muted hover:text-ink hover:underline"
-                  >
-                    Forgot password?
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthNotice(null);
-                    setAuthMode('login');
-                  }}
-                  className="uppercase text-signal-orange hover:underline"
-                >
-                  Already have an account? Sign in
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+        <AuthGateScreen
+          fullScreen={false}
+          authMode={authMode}
+          setAuthMode={setAuthMode}
+          email={email}
+          setEmail={setEmail}
+          displayName={displayName}
+          setDisplayName={setDisplayName}
+          password={password}
+          setPassword={setPassword}
+          showPassword={showPassword}
+          setShowPassword={setShowPassword}
+          resetOtp={resetOtp}
+          setResetOtp={setResetOtp}
+          authNotice={authNotice}
+          authError={authError}
+          authBusy={authBusy}
+          isDark={isDark}
+          toggleTheme={toggleTheme}
+          onSubmit={handleAuthSubmit}
+          onResetErrors={() => {
+            setAuthError(null);
+            setAuthNotice(null);
+          }}
+          onCloseModal={() => {
+            setAuthModalOpen(false);
+            setPassword('');
+            setResetOtp('');
+            setResetToken('');
+            setResetChallengeId('');
+            setShowPassword(false);
+            setAuthError(null);
+            setAuthNotice(null);
+          }}
+        />
       )}
     </div>
   );

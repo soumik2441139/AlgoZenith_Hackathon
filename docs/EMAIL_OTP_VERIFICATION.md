@@ -150,3 +150,29 @@ All mutating endpoints enforce `verify_csrf_origin(request)` and IP/endpoint rat
 - **Known Limitations:**
   - Single-key decryption during rotation: rotating `EMAIL_OUTBOX_ENCRYPTION_KEY` should happen when pending sensitive outbox rows are drained (OTP TTL is 5 minutes, so draining takes <= 5 minutes).
   - Real PostgreSQL `FOR UPDATE SKIP LOCKED` / partial unique index enforcement is validated via Alembic migration DDL and SQLite multi-threaded concurrency tests locally; live Neon PostgreSQL rehearsal runs during authorized deployment.
+
+
+---
+
+## 6. Production Hardening Baseline (`abbd3e105489` / PR #27)
+
+### Additional Hardening Controls
+- **Zero-DB-Hold Non-Blocking Resend Dispatch:** Every email path (OTP signup/resend, forgot-password, password-reset confirmation, legacy link signup/verify/resend, and outbox reconciliation) executes off the FastAPI event loop via bounded `anyio.CapacityLimiter(EMAIL_DISPATCH_MAX_CONCURRENCY=4)` and commits/releases its DB connection **before** external Resend HTTP I/O.
+- **Event-Driven Sub-Minute OTP Retry (Zero Extra Watchdog Cost):**
+  - Up to 1 bounded fast retry (1.5s) on transient Resend 5xx/429/transport errors when >15s of OTP TTL remains.
+  - Optional delayed QStash retry (`Upstash-Delay: 25s`, opaque `{"delivery_id": ...}` only) to `POST /api/v1/internal/qstash/email-retry` (fail-closed JWT signature + destination `sub` binding) when >30s of OTP TTL remains.
+  - Existing Azure watchdog (`*/5 * * * *`) provides durable fallback reconciliation plus FK-safe 30-day retention pruning (`cleanup_expired_auth_records`).
+- **Atomic Monthly + Daily Email Quotas:**
+  - Daily UTC caps: `EMAIL_GLOBAL_DAILY_LIMIT=90` (`75` non-reset + `15` reserved for password reset).
+  - Monthly UTC caps: `EMAIL_GLOBAL_MONTHLY_LIMIT=2500` (`2200` non-reset + `300` reserved for password reset) via `usage_quotas` (`YYYY-MM` period key), keeping monthly spend safely under Resend's 3,000/month free tier.
+- **Monotonic Webhook State Machine & Purged-Payload Guard:** Out-of-order Resend webhooks never regress terminal states (`delivered`, `bounced`, `complained`, `failed`, `expired`, `canceled`; only `delivered -> complained` is allowed), and purged rows (`payload_purged_at IS NOT NULL`) can never be re-dispatched.
+
+### Security-Preserving Rollback Procedure (Mandatory)
+- **NEVER** set `EMAIL_VERIFICATION_REQUIRED=false` as a normal rollback (that would allow unverified accounts to authenticate).
+- **NEVER** revert to pre-`0010` backend images (e.g. `97cfd7a`) while migration `0010` encrypted outbox rows exist — pre-`0010` code lacks `is_sensitive`/`encrypted_payload` awareness and could attempt to dispatch empty bodies.
+- **Safe Configuration Rollback (on `0010`-compatible image):**
+  ```bash
+  az containerapp update -g codedna-staging-rg -n codedna-staging-backend \
+    --set-env-vars EMAIL_VERIFICATION_REQUIRED=true EMAIL_VERIFICATION_METHOD=link
+  ```
+  Verified properties: pre-existing verified accounts retain access, unverified accounts remain blocked (HTTP 403), `/verify-email?token=...` verifies legacy links and cross-invalidates pending signup OTP challenges, and migration `0010` remains untouched.
