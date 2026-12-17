@@ -44,6 +44,7 @@ export function ProgrammerWorkspacePage() {
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
   const [mistakePrio, setMistakePrio] = useState<boolean>(true);
   const [minimizationEnabled, setMinimizationEnabled] = useState<boolean>(true);
+  const [validationProfile, setValidationProfile] = useState<'fast' | 'thorough'>('thorough');
   const [activeSession, setActiveSession] = useState<ValidationSession | null>(null);
   const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
   const [revealedHintLevel, setRevealedHintLevel] = useState<number>(0);
@@ -84,6 +85,7 @@ export function ProgrammerWorkspacePage() {
         ai_analysis_enabled: aiEnabled,
         mistake_prioritization_enabled: mistakePrio,
         minimization_enabled: minimizationEnabled,
+        validation_profile: validationProfile,
       };
       if (ASYNC_JOBS_ENABLED) {
         setAsyncStatus('Queuing validation job...');
@@ -374,6 +376,19 @@ export function ProgrammerWorkspacePage() {
                   className="rounded border-border-strong accent-ai"
                 />
                 Prioritize strategies from Mistake Memory
+              </label>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <span>Profile</span>
+                <select
+                  aria-label="Validation Profile"
+                  value={validationProfile}
+                  onChange={(e) => setValidationProfile(e.target.value as 'fast' | 'thorough')}
+                  className="rounded border border-border-strong bg-canvas px-2 py-1 font-mono text-[11px] text-ink"
+                >
+                  <option value="fast">FAST (High-Signal)</option>
+                  <option value="thorough">THOROUGH (Full Suite)</option>
+                </select>
               </label>
 
               <div className="flex items-center gap-2">

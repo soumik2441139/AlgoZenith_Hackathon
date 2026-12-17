@@ -167,7 +167,7 @@ def apply_minimization_result(
         "updated_records": updated_records,
     }
     if job.reserved_seconds > 0:
-        controller.release_admission_capacity(db, release_seconds=job.reserved_seconds, now=now)
+        controller.release_reserved_capacity(db, reserved_seconds=job.reserved_seconds, now=now)
         job.reserved_seconds = 0
 
     db.commit()

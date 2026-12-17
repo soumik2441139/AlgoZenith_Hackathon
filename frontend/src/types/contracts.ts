@@ -124,6 +124,7 @@ export interface Explanation {
   inferred_assumption?: string | null;
   suggested_category?: string | null;
   verification_status: string;
+  evidence_diagnosis?: Record<string, unknown> | null;
   data_source: string;
   is_simulated: boolean;
 }

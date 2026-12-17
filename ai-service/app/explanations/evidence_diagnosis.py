@@ -95,15 +95,18 @@ def build_bounded_evidence_prompt(
     cand_exec = exec_by_id.get(ce.candidate_execution_id) if ce else None
     ref_exec = exec_by_id.get(ce.reference_execution_id) if ce else None
 
+    src = getattr(candidate, "source", "") or getattr(candidate, "source_code", "")
     return {
         "ai_mode": ai_mode,
         "problem_id": problem.problem_id,
         "problem_title": problem.title,
-        "constraints": list(problem.constraints[:12]),
+        "input_schema": dict(getattr(problem, "input_schema", {}) or {}),
         "authoritative_verdict": report.verdict.value,
-        "candidate_source_excerpt": candidate.source_code[:MAX_PROMPT_SOURCE_CHARS],
+        "candidate_source_excerpt": src[:MAX_PROMPT_SOURCE_CHARS],
         "failed_testcase": (ce.reduced_test.stdin[:MAX_PROMPT_STDIN_CHARS] if ce else None),
-        "original_testcase": (ce.original_test.stdin[:MAX_PROMPT_STDIN_CHARS] if ce else None),
+        "original_testcase": (
+            (getattr(ce, "original_test", None) or ce.reduced_test).stdin[:MAX_PROMPT_STDIN_CHARS] if ce else None
+        ),
         "expected_output": (ref_exec.stdout[:MAX_PROMPT_OUTPUT_CHARS] if ref_exec else None),
         "actual_output": (cand_exec.stdout[:MAX_PROMPT_OUTPUT_CHARS] if cand_exec else None),
         "compiler_or_runtime_diagnostics": (
@@ -130,7 +133,8 @@ def build_evidence_diagnosis(
     exec_by_id: dict[str, ExecutionResult] = {e.execution_id: e for e in report.executions}
     cand_exec = exec_by_id.get(ce.candidate_execution_id) if ce else None
     ref_exec = exec_by_id.get(ce.reference_execution_id) if ce else None
-    time_c, space_c = _estimate_complexity(candidate.source_code)
+    src = getattr(candidate, "source", "") or getattr(candidate, "source_code", "")
+    time_c, space_c = _estimate_complexity(src)
 
     evidence_refs: list[str] = [f"verdict:{report.verdict.value}"]
     confirmed_facts: list[str] = [f"Validation engine authoritative verdict: {report.verdict.value}."]
@@ -157,9 +161,9 @@ def build_evidence_diagnosis(
         elif "-" in cand_exec.stdout.strip() and not ref_exec.stdout.strip().startswith("-"):
             category = "integer_overflow"
 
-    suspicious_location = _locate_suspicious_line(candidate.source_code, category)
+    suspicious_location = _locate_suspicious_line(src, category)
 
-    if report.verdict == Verdict.NO_FAILURE_FOUND or ce is None:
+    if report.verdict == Verdict.NO_FAILURE_OBSERVED or ce is None:
         return {
             "ai_mode": ai_mode,
             "authoritative_verdict": report.verdict.value,
