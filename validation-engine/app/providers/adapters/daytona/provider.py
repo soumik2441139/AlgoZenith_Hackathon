@@ -668,6 +668,8 @@ class DaytonaExecutionProvider:
 class DaytonaSandboxRunner:
     """`SandboxRunner` compatibility wrapper exposing `DaytonaExecutionProvider` to `Engine`."""
 
+    provider_name = "daytona"
+
     def __init__(self, provider: DaytonaExecutionProvider | None = None) -> None:
         self.provider = provider or DaytonaExecutionProvider()
 

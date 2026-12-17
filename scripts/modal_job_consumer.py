@@ -147,7 +147,14 @@ def verify_modal_engine_ready(
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(data.get("sandbox_ready") is True and data.get("execution_provider") == target_provider)
+        ready = bool(data.get("sandbox_ready") is True and data.get("execution_provider") == target_provider)
+        if not ready:
+            logger.warning(
+                "Validation engine /health not ready for provider=%s: %s",
+                target_provider,
+                {k: data.get(k) for k in ("status", "sandbox_ready", "execution_provider", "cleanup_failures")},
+            )
+        return ready
     except Exception:
         return False
 
