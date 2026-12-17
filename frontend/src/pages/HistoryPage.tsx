@@ -137,7 +137,7 @@ export function HistoryPage() {
       ) : sessions.length === 0 ? (
         <EmptyState
           icon={<History className="h-8 w-8 text-engine" />}
-          title={page > 0 ? 'No more sessions on this page' : 'Your investigation history will appear here.'}
+          title={page > 0 ? 'No more sessions on this page' : 'No validation sessions found'}
           description={
             page > 0
               ? 'Return to the previous page to view earlier validation sessions.'

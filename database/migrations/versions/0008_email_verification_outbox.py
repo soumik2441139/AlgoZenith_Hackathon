@@ -54,7 +54,7 @@ def upgrade() -> None:
             "email_verification_tokens",
             sa.Column("token_id", sa.String(64), primary_key=True),
             sa.Column("user_id", sa.String(64), sa.ForeignKey("user_accounts.user_id"), nullable=False),
-            sa.Column("token_hash", sa.String(128), nullable=False, unique=True),
+            sa.Column("token_hash", sa.String(128), nullable=False),
             sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
             sa.Column("used_at", sa.DateTime(timezone=True), nullable=True),
             sa.Column("invalidated_at", sa.DateTime(timezone=True), nullable=True),
