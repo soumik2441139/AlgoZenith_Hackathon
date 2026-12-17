@@ -147,7 +147,10 @@ def build_sandbox_runner(provider: str | None = None) -> SandboxRunner:
             startup_timeout_seconds=MODAL_STARTUP_DEADLINE_SECONDS,
             remote_io_overhead_seconds=MODAL_REMOTE_IO_OVERHEAD_SECONDS,
         )
-    raise ValueError(f"Unsupported CODEDNA_EXECUTION_PROVIDER: '{selected}'. Expected 'docker' or 'modal'.")
+    if selected == 'daytona':
+        from .providers.adapters.daytona.provider import DaytonaSandboxRunner
+        return DaytonaSandboxRunner()
+    raise ValueError(f"Unsupported CODEDNA_EXECUTION_PROVIDER: '{selected}'. Expected 'docker', 'modal', or 'daytona'.")
 
 
 class DockerRunner:

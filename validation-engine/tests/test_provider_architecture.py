@@ -271,7 +271,10 @@ def test_daytona_adapter_disabled_by_default_and_fails_closed():
         )
 
 
-def test_daytona_adapter_with_credentials_still_fails_closed_until_live_transport_enabled():
+def test_daytona_adapter_with_credentials_and_missing_sdk_fails_closed(monkeypatch):
+    import app.providers.adapters.daytona.provider as daytona_mod
+
+    monkeypatch.setattr(daytona_mod, "_sdk_available", lambda: False)
     provider = DaytonaExecutionProvider(
         api_key="test-key",
         server_url="https://daytona.example.internal",
@@ -290,6 +293,88 @@ def test_daytona_adapter_with_credentials_still_fails_closed_until_live_transpor
             compile_timeout=10.0,
             run_timeout=2.0,
         )
+
+
+def test_daytona_adapter_batch_isolation_cleanup_and_spend_guard(tmp_path):
+    from types import SimpleNamespace
+    from app.providers.adapters.daytona.provider import DaytonaSandboxRunner
+    from app.providers.models import NormalizedExecutionStatus
+
+    captured_create: list[dict] = []
+    captured_exec_envs: list[dict] = []
+    deleted_ids: list[str] = []
+
+    class _FakeFS:
+        def __init__(self):
+            self.files = {}
+
+        def write_bytes(self, path, data):
+            self.files[path] = data
+
+    class _FakeSandbox:
+        def __init__(self, sid):
+            self.id = sid
+            self.fs = _FakeFS()
+
+        def exec(self, command=None, *, argv=None, env=None, **_kwargs):
+            captured_exec_envs.append(dict(env or {}))
+            if argv and argv[0] == "g++":
+                return SimpleNamespace(exit_code=0, stdout="", stderr="")
+            if command and "case_1" in command:
+                return SimpleNamespace(exit_code=124, stdout="", stderr="timeout")
+            return SimpleNamespace(exit_code=0, stdout="42\n", stderr="")
+
+        def delete(self, **_kwargs):
+            deleted_ids.append(self.id)
+
+    class _FakeClient:
+        def __init__(self):
+            self.v2 = self
+
+        def create(self, image, **kwargs):
+            captured_create.append({"image": image, **kwargs})
+            return _FakeSandbox("sb-daytona-test-1")
+
+        def close(self):
+            pass
+
+    provider = DaytonaExecutionProvider(
+        api_key="secret-should-never-leak",
+        server_url="https://app.daytona.io/api",
+        enabled=True,
+        max_monthly_usd=0.50,
+        client_factory=_FakeClient,
+    )
+    assert provider.health().available is True
+    assert provider.health().status == ProviderHealthStatus.HEALTHY
+    assert "secret-should-never-leak" not in provider.health().message
+
+    runner = DaytonaSandboxRunner(provider)
+    report = runner.compile_and_run_batch(
+        source="#include <iostream>\nint main(){std::cout<<42<<std::endl;}",
+        cases=[
+            BatchCaseInput(case_id="t1", stdin="1\n", timeout_seconds=2.0),
+            BatchCaseInput(case_id="t2", stdin="2\n", timeout_seconds=2.0),
+        ],
+        compile_timeout=15.0,
+        run_timeout=2.0,
+        role="candidate",
+    )
+    assert report.compile_result.status == "ok"
+    assert report.case_results[0].status == "ok"
+    assert report.case_results[0].stdout == "42\n"
+    assert report.case_results[1].status == "timeout"
+
+    # Security & isolation invariants
+    assert len(captured_create) == 1
+    assert captured_create[0]["env"] == {}
+    assert captured_create[0]["persistent"] is False
+    net_policy = captured_create[0]["network_policy"]
+    assert getattr(net_policy, "block_all", None) is True or (isinstance(net_policy, dict) and net_policy.get("block_all") is True)
+    assert all(e == {} for e in captured_exec_envs)
+    assert deleted_ids == ["sb-daytona-test-1"]
+    assert provider.cleanup_failures == 0
+    assert provider._spend_guard.snapshot()["spent_usd"] > 0.0
 
 
 # ---------------------------------------------------------------------------
