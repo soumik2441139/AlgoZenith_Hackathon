@@ -160,6 +160,265 @@ html.dark .dot-grid-bg {
   outline-offset: 2px;
 }
 
+/* Stitch v3 — Bento Physics Cells, Corner Reticles, 3D DNA Card & Frosted Glass */
+.bento-physics-cell {
+  position: relative;
+  overflow: hidden;
+}
+.bento-physics-cell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--cell-glow, 0);
+  background: radial-gradient(
+    300px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(234, 88, 12, 0.11),
+    transparent 62%
+  );
+  transition: opacity 200ms ease;
+}
+.bento-reticle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.bento-physics-cell:hover .bento-reticle {
+  opacity: 1;
+}
+.svg-node-group {
+  cursor: pointer;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.svg-node-group:hover rect.node-frame {
+  stroke: #ea580c;
+}
+
+.dna-card-stage {
+  perspective: 1000px;
+}
+.dna-card-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  will-change: transform;
+  overflow: hidden;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dna-card-3d::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--sheen-opacity, 0);
+  background: radial-gradient(
+    280px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(234, 88, 12, 0.22),
+    transparent 65%
+  );
+  transition: opacity 220ms ease;
+}
+
+/* Stitch #37 Auth Sign-In & Verification Background + Frosted Glass */
+.cdna-glass-card {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(16, 16, 16, 0.84) 55%,
+    rgba(234, 88, 12, 0.07) 100%
+  );
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 2px solid rgba(242, 239, 230, 0.35);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.25),
+    0 32px 84px rgba(0, 0, 0, 0.72);
+}
+html:not(.dark) .cdna-glass-card {
+  background: rgba(242, 239, 230, 0.94);
+  border: 2px solid #0a0a0a;
+  box-shadow: 0 24px 64px rgba(10, 10, 10, 0.12);
+}
+
+@keyframes cdna-orb-float-a {
+  0%, 100% { transform: translate(0px, 0px) scale(1); }
+  50% { transform: translate(36px, 24px) scale(1.08); }
+}
+@keyframes cdna-orb-float-b {
+  0%, 100% { transform: translate(0px, 0px) scale(1); }
+  50% { transform: translate(-36px, -24px) scale(1.08); }
+}
+.cdna-orb-a { animation: cdna-orb-float-a 14s ease-in-out infinite; }
+.cdna-orb-b { animation: cdna-orb-float-b 16s ease-in-out infinite; }
+
+/* Stitch Landing Dual-Stream Preloader & Overview Entry Curtains */
+.cdna-glass-curtain-a {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.1) 0%, rgba(16, 16, 16, 0.86) 60%, rgba(234, 88, 12, 0.14) 100%);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border-bottom: 1.5px solid rgba(234, 88, 12, 0.65);
+  transition: transform 820ms cubic-bezier(0.77, 0, 0.175, 1), opacity 600ms ease;
+}
+.cdna-glass-curtain-b {
+  background: linear-gradient(315deg, rgba(255, 255, 255, 0.09) 0%, rgba(16, 16, 16, 0.88) 60%, rgba(242, 239, 230, 0.08) 100%);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border-top: 1.5px solid rgba(242, 239, 230, 0.35);
+  transition: transform 820ms cubic-bezier(0.77, 0, 0.175, 1), opacity 600ms ease;
+}
+.cdna-split-open { pointer-events: none; }
+.cdna-split-open .cdna-glass-curtain-a { transform: translate(-18%, -105%); opacity: 0; }
+.cdna-split-open .cdna-glass-curtain-b { transform: translate(18%, 105%); opacity: 0; }
+.cdna-split-open .cdna-decode-stage { transform: scale(1.06); opacity: 0; filter: blur(10px); }
+.cdna-decode-stage { transition: transform 550ms cubic-bezier(0.16, 1, 0.3, 1), opacity 420ms ease, filter 420ms ease; }
+
+.cdna-glass-shutter-l {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(15, 15, 15, 0.88) 58%, rgba(234, 88, 12, 0.14) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-right: 1.5px solid rgba(234, 88, 12, 0.65);
+  transition: transform 900ms cubic-bezier(0.77, 0, 0.175, 1), opacity 650ms ease;
+}
+.cdna-glass-shutter-r {
+  background: linear-gradient(315deg, rgba(255, 255, 255, 0.08) 0%, rgba(15, 15, 15, 0.9) 58%, rgba(242, 239, 230, 0.08) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-left: 1.5px solid rgba(242, 239, 230, 0.32);
+  transition: transform 900ms cubic-bezier(0.77, 0, 0.175, 1), opacity 650ms ease;
+}
+.cdna-glass-panel {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.1) 0%, rgba(18, 18, 18, 0.74) 55%, rgba(234, 88, 12, 0.08) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(242, 239, 230, 0.24);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.32), inset 0 -1.5px 0 rgba(234, 88, 12, 0.28), 0 32px 84px rgba(0, 0, 0, 0.8);
+}
+.cdna-glass-pill {
+  background: rgba(20, 20, 20, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(242, 239, 230, 0.24);
+}
+.cdna-transition-stage { transition: transform 550ms cubic-bezier(0.16, 1, 0.3, 1), opacity 420ms ease, filter 420ms ease; }
+.cdna-overview-reveal { pointer-events: none; }
+.cdna-overview-reveal .cdna-glass-shutter-l { transform: translateX(-104%); opacity: 0; }
+.cdna-overview-reveal .cdna-glass-shutter-r { transform: translateX(104%); opacity: 0; }
+.cdna-overview-reveal .cdna-transition-stage { transform: scale(1.04); opacity: 0; filter: blur(10px); }
+
+/* Stitch Screen 31 & Preloader Frosted-Glass Shutters / Consoles */
+.cdna-glass-shutter-l {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(15, 15, 15, 0.88) 58%,
+    rgba(234, 88, 12, 0.14) 100%
+  );
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-right: 1.5px solid rgba(234, 88, 12, 0.65);
+  transition:
+    transform 900ms cubic-bezier(0.77, 0, 0.175, 1),
+    opacity 650ms ease;
+}
+
+.cdna-glass-shutter-r {
+  background: linear-gradient(
+    315deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(15, 15, 15, 0.9) 58%,
+    rgba(242, 239, 230, 0.08) 100%
+  );
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-left: 1.5px solid rgba(242, 239, 230, 0.32);
+  transition:
+    transform 900ms cubic-bezier(0.77, 0, 0.175, 1),
+    opacity 650ms ease;
+}
+
+.cdna-glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(18, 18, 18, 0.74) 55%,
+    rgba(234, 88, 12, 0.08) 100%
+  );
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(242, 239, 230, 0.24);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1.5px 0 rgba(234, 88, 12, 0.28),
+    0 32px 84px rgba(0, 0, 0, 0.8);
+}
+
+.cdna-glass-pill {
+  background: rgba(20, 20, 20, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(242, 239, 230, 0.24);
+}
+
+.cdna-transition-stage {
+  transition:
+    transform 550ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 420ms ease,
+    filter 420ms ease;
+}
+
+.cdna-overview-reveal {
+  pointer-events: none;
+}
+.cdna-overview-reveal .cdna-glass-shutter-l {
+  transform: translateX(-104%);
+  opacity: 0;
+}
+.cdna-overview-reveal .cdna-glass-shutter-r {
+  transform: translateX(104%);
+  opacity: 0;
+}
+.cdna-overview-reveal .cdna-transition-stage {
+  transform: scale(1.04);
+  opacity: 0;
+  filter: blur(10px);
+}
+
+.cdna-glyph-cell {
+  transition:
+    transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 400ms ease,
+    border-color 300ms ease,
+    color 300ms ease;
+}
+
+.cdna-split-left,
+.cdna-split-right {
+  transition: transform 650ms cubic-bezier(0.77, 0, 0.175, 1);
+}
+.cdna-curtain-exited .cdna-split-left {
+  transform: translateX(-100%);
+}
+.cdna-curtain-exited .cdna-split-right {
+  transform: translateX(100%);
+}
+
+.cdna-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  .cdna-matrix-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1024px) {
+  .cdna-matrix-grid {
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -95,18 +95,93 @@ export function ValidationInvestigationPage() {
     results.find((r) => r.verdict === 'fail') ||
     results[0];
 
+  const isFailure = session.verdict === 'verified_failure_found';
+  const isPass = session.verdict === 'no_failure_found';
+  const verdictHeadline = isFailure
+    ? 'VERIFIED FAILURE FOUND'
+    : isPass
+      ? 'NO FAILURE FOUND'
+      : (session.verdict || session.workflow_status || 'EVALUATED').replace(/_/g, ' ').toUpperCase();
+  const ceResult = results.find((r) => r.verdict === 'fail') || null;
+  const ceBytes = ceResult ? (ceResult.input_data || '').length : 0;
+
   return (
     <div className="space-y-6">
-      {/* Header & Verdict */}
+      {/* Stitch 04_validation.html — Monumental Brutalist Verdict Banner */}
+      <section
+        className={`flex flex-col items-start justify-between gap-4 border-2 border-light-outline p-5 sm:flex-row sm:items-center sm:p-6 dark:border-dark-outline ${
+          isFailure
+            ? 'bg-light-error-container text-light-on-error-container dark:bg-dark-error-container dark:text-dark-on-error-container'
+            : isPass
+              ? 'bg-light-success-container text-light-on-success-container dark:bg-dark-success-container dark:text-dark-on-success-container'
+              : 'bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="font-mono text-xs uppercase tracking-widest">
+            VERDICT // RUN {session.session_id} // {session.problem_title}
+          </div>
+          <h1 className="font-display text-3xl font-bold uppercase tracking-tight sm:text-4xl">
+            {verdictHeadline}
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="border-2 border-light-outline bg-light-surface px-3 py-1.5 font-mono text-xs uppercase text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface">
+            {results.length} TESTS // {ceBytes > 0 ? `${ceBytes} BYTES // ` : ''}
+            {session.summary_metrics.duration_ms ?? '—'}ms
+          </div>
+          <Link
+            to="/workspace"
+            className="split-cap-btn inline-flex items-stretch border-2 border-light-outline font-mono text-xs font-bold uppercase dark:border-dark-outline"
+          >
+            <span className="flex w-8 items-center justify-center border-r-2 border-light-outline bg-signal-orange text-on-signal-orange dark:border-dark-outline">
+              →
+            </span>
+            <span className="flex items-center bg-light-primary px-3 py-1.5 text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+              RE-CHALLENGE
+            </span>
+          </Link>
+        </div>
+      </section>
+
+      {/* Stitch 04_validation.html — 5-Stage Pipeline Strip */}
+      <section className="grid grid-cols-2 border-2 border-light-outline bg-light-surface md:grid-cols-5 dark:border-dark-outline dark:bg-dark-surface">
+        <div className="border-b-2 border-r-2 border-light-outline p-3 md:border-b-0 dark:border-dark-outline">
+          <div className="font-mono text-xs font-semibold text-pass">01. PREPARE</div>
+          <div className="font-mono text-xs text-ink-muted">C++17 Compiled</div>
+        </div>
+        <div className="border-b-2 border-light-outline p-3 md:border-b-0 md:border-r-2 dark:border-dark-outline">
+          <div className="font-mono text-xs font-semibold text-pass">02. ANALYZE</div>
+          <div className="font-mono text-xs text-ink-muted">
+            {session.ai_analysis?.suspected_weaknesses?.length ?? 0} Hypotheses
+          </div>
+        </div>
+        <div className="border-b-2 border-r-2 border-light-outline bg-light-primary p-3 text-light-on-primary md:border-b-0 dark:border-dark-outline dark:bg-dark-primary dark:text-dark-on-primary">
+          <div className="flex items-center gap-1.5 font-mono text-xs font-bold">
+            <span className="inline-block h-2 w-2 bg-signal-orange" />
+            03. VALIDATE
+          </div>
+          <div className="font-mono text-xs opacity-90">
+            {isFailure ? 'WA Confirmed' : isPass ? 'All Passed' : 'Evaluated'}
+          </div>
+        </div>
+        <div className="border-r-2 border-light-outline p-3 dark:border-dark-outline">
+          <div className="font-mono text-xs font-semibold text-pass">04. EXPLAIN</div>
+          <div className="font-mono text-xs text-ink-muted">
+            {ceResult ? 'Delta Shrunk' : 'Evidence Ready'}
+          </div>
+        </div>
+        <div className="p-3">
+          <div className="font-mono text-xs font-semibold text-pass">05. PERSIST</div>
+          <div className="font-mono text-xs text-ink-muted">Graph Linked</div>
+        </div>
+      </section>
+
+      {/* Header & Detailed Integrity Telemetry */}
       <Surface className="space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-border-strong pb-3">
-          <div>
-            <div className="text-[11px] font-semibold uppercase text-signal-orange">
-              // VALIDATION_INVESTIGATION // {session.session_id}
-            </div>
-            <h2 className="mt-1 font-display text-2xl font-bold uppercase text-ink">
-              {session.problem_title}
-            </h2>
+          <div className="text-[11px] font-semibold uppercase text-signal-orange">
+            // EXECUTION_EVIDENCE // {session.session_id}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <VerdictBadge verdict={session.verdict} />

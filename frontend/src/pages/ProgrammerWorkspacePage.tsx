@@ -29,6 +29,7 @@ import { ExecutionTimingBar } from '../components/validation/ExecutionTimingBar'
 import { CounterexampleReductionCard } from '../components/validation/CounterexampleReductionCard';
 import { OutputDiffView } from '../components/validation/OutputDiffView';
 import { ComputationalPipeline } from '../components/validation/ComputationalPipeline';
+import { MousePhysicsField } from '../components/effects/MousePhysicsField';
 
 export function ProgrammerWorkspacePage() {
   const queryClient = useQueryClient();
@@ -193,7 +194,8 @@ export function ProgrammerWorkspacePage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="relative space-y-4">
+      <MousePhysicsField />
       {/* Cursor-inspired 3-pane IDE layout: Left Problem Spec | Center Monaco Editor | Right Tabbed Intelligence */}
       <div className="grid gap-3 xl:grid-cols-12">
         {/* LEFT PANE: Problem Specification */}
@@ -957,6 +959,39 @@ export function ProgrammerWorkspacePage() {
           </div>
         </div>
       )}
+
+      {/* Stitch 03_programmer.html — Brutalist Execution Console Footer Strip */}
+      <footer className="bento-physics-cell relative z-10 border-2 border-light-outline bg-light-primary p-4 text-light-on-primary dark:border-dark-outline dark:bg-dark-surface-container dark:text-dark-on-surface">
+        <span className="bento-reticle left-1.5 top-1.5 border-l-2 border-t-2 border-signal-orange" />
+        <span className="bento-reticle bottom-1.5 right-1.5 border-b-2 border-r-2 border-signal-orange" />
+        <div className="mb-2 flex items-center justify-between border-b border-light-outline-variant pb-1.5 dark:border-dark-outline-variant">
+          <span className="font-mono text-xs uppercase tracking-wider">
+            EXECUTION CONSOLE // COUNTEREXAMPLE
+          </span>
+          <span className="font-mono text-xs font-bold uppercase text-signal-orange">
+            {activeSession
+              ? activeSession.verdict === 'verified_failure_found'
+                ? 'EXIT CODE 1 // FAILURE VERIFIED'
+                : activeSession.verdict === 'no_failure_found'
+                  ? 'EXIT CODE 0 // ALL PASSED'
+                  : (activeSession.verdict || activeSession.workflow_status || 'COMPLETED').toUpperCase()
+              : 'STANDBY // C++17 SANDBOX'}
+          </span>
+        </div>
+        <div className="font-mono text-xs opacity-90">
+          {(() => {
+            const ce = activeSession?.results?.find((r) => r.verdict === 'fail');
+            if (ce) {
+              const sizeB = (ce.input_data || '').length;
+              return `> Counterexample verified (${sizeB} B): expected "${(ce.expected_output || '').trim()}" vs candidate "${(ce.actual_output || '').trim()}"`;
+            }
+            if (activeSession) {
+              return `> Completed ${activeSession.summary_metrics.tests_executed ?? 0} isolated C++17 test cases in ${activeSession.summary_metrics.duration_ms ?? '—'}ms.`;
+            }
+            return '> Ready. Click "Challenge Solution" to compile with g++ -std=c++17 and run adversarial stress vectors.';
+          })()}
+        </div>
+      </footer>
     </div>
   );
 }

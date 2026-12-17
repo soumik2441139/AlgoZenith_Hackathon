@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Check, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api, formatErrorForDisplay } from '../services/api';
 import { OtpCodeInput } from '../components/auth/OtpCodeInput';
+import { AuthSecurityBackdrop } from '../components/auth/AuthSecurityBackdrop';
+import { queueProfileOverviewTransition } from '../components/preloaders/ProfileToOverviewTransition';
 
 export interface OtpChallengeState {
   challengeId: string;
@@ -485,6 +487,7 @@ export function VerifyOtpPage() {
     try {
       await api.authVerifyOtp({ challenge_id: challenge.challengeId, otp });
       clearOtpChallengeMeta();
+      queueProfileOverviewTransition(challenge.emailMasked);
       setVerified(true);
       await queryClient.invalidateQueries();
     } catch (err) {
@@ -541,9 +544,11 @@ export function VerifyOtpPage() {
           : `ENTERING SIGNATURE: ${otp.length} / 6`;
 
   return (
-    <div className="dot-grid-bg flex min-h-screen flex-col bg-canvas text-ink font-mono antialiased">
+    <div className="relative flex min-h-screen flex-col overflow-x-hidden bg-canvas font-mono text-ink antialiased">
+      <AuthSecurityBackdrop />
+
       {/* TOP BAR (Stitch Credential Verification Mono) */}
-      <header className="flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-surface px-6 dark:border-dark-outline">
+      <header className="relative z-10 flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-surface/90 px-6 backdrop-blur-md dark:border-dark-outline">
         <div className="flex items-center gap-3">
           <Link to="/" className="flex items-center gap-2">
             <span className="inline-block h-3.5 w-3.5 border-2 border-light-outline bg-signal-orange dark:border-dark-outline" />
@@ -573,8 +578,12 @@ export function VerifyOtpPage() {
       </header>
 
       {/* CENTERED AUTH STAGE */}
-      <main className="flex flex-1 items-center justify-center p-4 sm:p-6">
-        <section className="relative w-full max-w-md border-2 border-light-outline bg-surface dark:border-dark-outline">
+      <main className="relative z-10 flex flex-1 items-center justify-center p-4 sm:p-6">
+        <section className="cdna-glass-card relative w-full max-w-md overflow-hidden">
+          <span className="pointer-events-none absolute left-2 top-2 z-20 h-2.5 w-2.5 border-l-2 border-t-2 border-signal-orange" />
+          <span className="pointer-events-none absolute right-2 top-2 z-20 h-2.5 w-2.5 border-r-2 border-t-2 border-light-outline/40 dark:border-light-background/50" />
+          <span className="pointer-events-none absolute bottom-2 left-2 z-20 h-2.5 w-2.5 border-b-2 border-l-2 border-light-outline/40 dark:border-light-background/50" />
+          <span className="pointer-events-none absolute bottom-2 right-2 z-20 h-2.5 w-2.5 border-b-2 border-r-2 border-signal-orange" />
           {/* Card Header Strip */}
           <div className="flex items-center justify-between border-b-2 border-light-outline bg-light-surface-container-low px-4 py-2 dark:border-dark-outline dark:bg-dark-surface-container">
             <div className="flex items-center gap-2">

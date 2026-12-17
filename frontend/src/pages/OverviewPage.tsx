@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, XCircle } from 'lucide-react';
@@ -11,8 +12,45 @@ import {
 } from 'recharts';
 import { api, formatErrorForDisplay } from '../services/api';
 import { EmptyState, formatCategory, SimulatedBadge, VerdictBadge } from '../components/Badges';
+import { MousePhysicsField } from '../components/effects/MousePhysicsField';
+import {
+  consumeProfileOverviewTransition,
+  PROFILE_TRANSITION_EVENT,
+  ProfileToOverviewTransition,
+  type ProfileTransitionPayload,
+} from '../components/preloaders/ProfileToOverviewTransition';
 
 export function OverviewPage() {
+  const [transitionHandle, setTransitionHandle] = useState<string | null>(() => {
+    const pending = consumeProfileOverviewTransition();
+    return pending ? pending.operatorHandle : null;
+  });
+
+  useEffect(() => {
+    const onTransition = (evt: Event) => {
+      const detail = (evt as CustomEvent<ProfileTransitionPayload>).detail;
+      consumeProfileOverviewTransition();
+      setTransitionHandle(detail?.operatorHandle || '@DEV_01');
+    };
+    window.addEventListener(PROFILE_TRANSITION_EVENT, onTransition);
+    return () => window.removeEventListener(PROFILE_TRANSITION_EVENT, onTransition);
+  }, []);
+
+  const handleTransitionDone = useCallback(() => {
+    setTransitionHandle(null);
+  }, []);
+
+  const handleBentoMove = (e: MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${(((e.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
+    e.currentTarget.style.setProperty('--my', `${(((e.clientY - rect.top) / rect.height) * 100).toFixed(1)}%`);
+    e.currentTarget.style.setProperty('--cell-glow', '1');
+  };
+
+  const handleBentoLeave = (e: MouseEvent<HTMLDivElement>) => {
+    e.currentTarget.style.setProperty('--cell-glow', '0');
+  };
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-summary'],
     queryFn: api.getDashboardSummary,
@@ -21,6 +59,11 @@ export function OverviewPage() {
     queryKey: ['services-status'],
     queryFn: api.getServicesStatus,
     retry: 1,
+  });
+  const { data: authUser } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: api.authMe,
+    retry: false,
   });
 
   if (isLoading) {
@@ -59,14 +102,38 @@ export function OverviewPage() {
   }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-light-outline bg-light-surface px-4 py-2.5 text-xs dark:border-dark-outline dark:bg-dark-surface">
+    <div className="relative space-y-6">
+      <MousePhysicsField />
+      {transitionHandle && (
+        <ProfileToOverviewTransition
+          operatorHandle={transitionHandle}
+          onComplete={handleTransitionDone}
+        />
+      )}
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-2 border-light-outline bg-light-surface px-4 py-2.5 text-xs dark:border-dark-outline dark:bg-dark-surface">
         <span className="font-mono font-semibold text-ink">
-          Don't let AI solve your problem. Let it challenge your solution.
+          Don&apos;t let AI solve your problem. Let it challenge your solution.
         </span>
-        <span className="font-mono text-[11px] uppercase text-signal-orange">
-          // ADVERSARIAL C++17 LAB
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-[11px] uppercase text-signal-orange">
+            // ADVERSARIAL C++17 LAB
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const raw = authUser?.authenticated
+                ? authUser.display_name || authUser.email || '@DEV_01'
+                : '@DEV_01';
+              const normalized = raw.startsWith('@')
+                ? raw.toUpperCase()
+                : `@${raw.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 14).toUpperCase() || 'DEV_01'}`;
+              setTransitionHandle(normalized);
+            }}
+            className="hidden border border-border-strong bg-elevated px-2 py-0.5 font-mono text-[10px] uppercase text-ink-muted transition-colors hover:border-signal-orange hover:text-signal-orange sm:inline-flex"
+          >
+            REPLAY INTRO
+          </button>
+        </div>
       </div>
 
       {/* Mobile Quick CTA (Stitch 04_overview.html) */}
@@ -82,9 +149,15 @@ export function OverviewPage() {
         </span>
       </Link>
 
-      {/* 2x2 ZERO-GAP BRUTALIST TELEMETRY BENTO (EXACT STITCH 04_overview.html mobile + desktop) */}
-      <div className="grid grid-cols-2 border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface lg:grid-cols-4">
-        <div className="border-b-2 border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0">
+      {/* 2x2 ZERO-GAP BRUTALIST TELEMETRY BENTO (UPDATED STITCH 02_overview.html WITH BENTO PHYSICS) */}
+      <div className="relative z-10 grid grid-cols-2 border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface lg:grid-cols-4">
+        <div
+          onMouseMove={handleBentoMove}
+          onMouseLeave={handleBentoLeave}
+          className="bento-physics-cell border-b-2 border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0"
+        >
+          <span className="bento-reticle left-1.5 top-1.5 border-l-2 border-t-2 border-signal-orange" />
+          <span className="bento-reticle bottom-1.5 right-1.5 border-b-2 border-r-2 border-signal-orange" />
           <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             Validation Sessions
           </div>
@@ -96,7 +169,13 @@ export function OverviewPage() {
           </div>
         </div>
 
-        <div className="border-b-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0 lg:border-r-2">
+        <div
+          onMouseMove={handleBentoMove}
+          onMouseLeave={handleBentoLeave}
+          className="bento-physics-cell border-b-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline lg:border-b-0 lg:border-r-2"
+        >
+          <span className="bento-reticle left-1.5 top-1.5 border-l-2 border-t-2 border-signal-orange" />
+          <span className="bento-reticle bottom-1.5 right-1.5 border-b-2 border-r-2 border-signal-orange" />
           <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             COUNTEREXAMPLES
           </div>
@@ -108,7 +187,13 @@ export function OverviewPage() {
           </div>
         </div>
 
-        <div className="border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline">
+        <div
+          onMouseMove={handleBentoMove}
+          onMouseLeave={handleBentoLeave}
+          className="bento-physics-cell border-r-2 border-light-outline p-3 sm:p-4 dark:border-dark-outline"
+        >
+          <span className="bento-reticle left-1.5 top-1.5 border-l-2 border-t-2 border-signal-orange" />
+          <span className="bento-reticle bottom-1.5 right-1.5 border-b-2 border-r-2 border-signal-orange" />
           <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             TESTS EXECUTED
           </div>

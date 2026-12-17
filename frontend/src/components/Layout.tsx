@@ -6,6 +6,7 @@ import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
 import { saveOtpChallengeMeta } from '../pages/VerifyOtpPage';
 import { AuthGateScreen, type AuthMode } from './auth/AuthGateScreen';
+import { queueProfileOverviewTransition } from './preloaders/ProfileToOverviewTransition';
 
 const NAV_ITEMS = [
   { to: '/', label: '01. OVERVIEW', ariaLabel: 'Overview' },
@@ -172,6 +173,9 @@ export function Layout({ children }: { children: ReactNode }) {
       }
       setAuthModalOpen(false);
       setPassword('');
+      if (authMode === 'login' || authMode === 'register') {
+        queueProfileOverviewTransition(displayName || email);
+      }
       queryClient.invalidateQueries();
     } catch (err) {
       setAuthError(formatErrorForDisplay(err));

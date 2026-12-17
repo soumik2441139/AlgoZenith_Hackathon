@@ -1,6 +1,7 @@
 import type { FormEvent } from 'react';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { OtpCodeInput } from './OtpCodeInput';
+import { AuthSecurityBackdrop } from './AuthSecurityBackdrop';
 
 export type AuthMode = 'login' | 'register' | 'forgot' | 'reset_otp' | 'reset_pw';
 
@@ -86,7 +87,12 @@ export function AuthGateScreen({
   };
 
   const card = (
-    <section className="w-full max-w-md border-2 border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface">
+    <section className="cdna-glass-card relative w-full max-w-md overflow-hidden">
+      {/* Stitch #37 Corner Reticles */}
+      <span className="pointer-events-none absolute left-2 top-2 z-20 h-2.5 w-2.5 border-l-2 border-t-2 border-signal-orange" />
+      <span className="pointer-events-none absolute right-2 top-2 z-20 h-2.5 w-2.5 border-r-2 border-t-2 border-light-outline/40 dark:border-light-background/50" />
+      <span className="pointer-events-none absolute bottom-2 left-2 z-20 h-2.5 w-2.5 border-b-2 border-l-2 border-light-outline/40 dark:border-light-background/50" />
+      <span className="pointer-events-none absolute bottom-2 right-2 z-20 h-2.5 w-2.5 border-b-2 border-r-2 border-signal-orange" />
       {/* Card Header Strip (Stitch AUTH // SESSION GATE) */}
       <div className="flex items-center justify-between border-b-2 border-light-outline bg-light-surface-container-low px-4 py-2.5 dark:border-dark-outline dark:bg-dark-surface-container">
         <div className="flex items-center gap-2">
@@ -338,9 +344,11 @@ export function AuthGateScreen({
   }
 
   return (
-    <div className="dot-grid-bg flex min-h-screen flex-col bg-canvas font-mono text-ink antialiased">
+    <div className="relative flex min-h-screen flex-col overflow-x-hidden bg-canvas font-mono text-ink antialiased">
+      <AuthSecurityBackdrop />
+
       {/* Top Bar matching Stitch Sign In & Credential Verification Mono */}
-      <header className="flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-surface px-4 sm:px-6 dark:border-dark-outline">
+      <header className="relative z-10 flex h-14 items-center justify-between gap-3 border-b-2 border-light-outline bg-surface/90 px-4 backdrop-blur-md sm:px-6 dark:border-dark-outline">
         <div className="flex items-center gap-3">
           <a href={landingHref} className="flex items-center gap-2">
             <span className="inline-block h-3.5 w-3.5 border-2 border-light-outline bg-signal-orange dark:border-dark-outline" />
@@ -370,10 +378,10 @@ export function AuthGateScreen({
       </header>
 
       {/* Centered Auth Stage (zero sidebar or dashboard behind it) */}
-      <main className="flex flex-1 items-center justify-center p-4 sm:p-6">{card}</main>
+      <main className="relative z-10 flex flex-1 items-center justify-center p-4 sm:p-6">{card}</main>
 
       {/* Subtle Footer Strip */}
-      <footer className="flex items-center justify-between border-t-2 border-light-outline bg-surface px-4 py-2 text-[10px] uppercase tracking-wider text-ink-muted sm:px-6 dark:border-dark-outline">
+      <footer className="relative z-10 flex items-center justify-between border-t-2 border-light-outline bg-surface/90 px-4 py-2 text-[10px] uppercase tracking-wider text-ink-muted backdrop-blur-md sm:px-6 dark:border-dark-outline">
         <span>CODEDNA ADVERSARIAL LAB</span>
         <span>06-KEY OTP PROTECTED</span>
       </footer>
