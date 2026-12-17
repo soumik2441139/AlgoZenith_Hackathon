@@ -130,6 +130,8 @@ def test_build_sandbox_runner_selects_daytona_and_reports_health(monkeypatch: py
     monkeypatch.setenv("CODEDNA_DAYTONA_MAX_MONTHLY_USD", "20.00")
     monkeypatch.setenv("CODEDNA_DAYTONA_SPEND_LEDGER_PATH", str(tmp_path / "daytona_spend.json"))
     monkeypatch.delenv("CODEDNA_DAYTONA_SPEND_DATABASE_URL", raising=False)
+    # Works identically in CI jobs that do not install optional cloud SDK packages
+    monkeypatch.setattr(DaytonaExecutionProvider, "_has_transport", lambda self: True)
 
     runner = build_sandbox_runner("daytona")
     assert isinstance(runner, DaytonaSandboxRunner)

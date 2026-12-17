@@ -155,12 +155,12 @@ def _compile_timeout_cap_seconds() -> int:
     """Resolve compile timeout ceiling from provider capabilities rather than hardcoded names."""
     selected = os.environ.get("CODEDNA_EXECUTION_PROVIDER", "docker").strip().lower() or "docker"
     try:
-        from .providers.bootstrap import create_default_provider_registry
+        from .providers.registry import build_default_provider_manager
 
-        registry = create_default_provider_registry()
-        provider = registry.get(selected)
-        # Remote cloud providers incur cold-start/image overhead during compile; local Docker does not.
-        return 30 if provider.runtime_type != "docker" else 15
+        manager = build_default_provider_manager()
+        provider = manager.registry.get(selected)
+        # Remote metered cloud providers incur cold-start/image overhead during compile; local Docker does not.
+        return 30 if provider.get_capabilities().cost_estimation else 15
     except Exception:
         return 15
 
