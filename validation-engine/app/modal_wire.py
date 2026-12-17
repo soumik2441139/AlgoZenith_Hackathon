@@ -297,6 +297,10 @@ if elf_valid:
                 'duration_ms': 0,
             })
             continue
+        try:
+            os.unlink('/sandbox/submission')
+        except OSError:
+            pass
         r_out, r_err, r_rc, r_to, r_ovf, r_ms = _run_child(
             'run',
             art_prefix + inp,
