@@ -89,6 +89,7 @@ def main() -> int:
             "VALIDATION_ENGINE_URL": "http://127.0.0.1:18002",
             "SERVICE_TIMEOUT_SECONDS": "150",
             "COOKIE_SECURE": "false",
+            "ALLOW_ANONYMOUS_DEMO": "true",  # isolated legacy local fixture only
             "RATE_LIMIT_ENABLED": "false",
             "PYTHONPATH": str(REPO_ROOT),
         }

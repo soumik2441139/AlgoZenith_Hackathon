@@ -37,7 +37,10 @@ class Settings:
     session_ttl_hours: int = field(default_factory=lambda: int(os.getenv("SESSION_TTL_HOURS", "72")))
     anon_session_ttl_hours: int = field(default_factory=lambda: int(os.getenv("ANON_SESSION_TTL_HOURS", "24")))
     cookie_secure: bool = field(default_factory=lambda: _parse_bool(os.getenv("COOKIE_SECURE"), False))
-    allow_anonymous_demo: bool = field(default_factory=lambda: _parse_bool(os.getenv("ALLOW_ANONYMOUS_DEMO"), True))
+    # Anonymous demo sessions are OFF by default. They can only be enabled explicitly for isolated
+    # local development/CI (ALLOW_ANONYMOUS_DEMO=true) and are force-disabled whenever
+    # COOKIE_SECURE=true (production) — see backend.app.auth.security.anonymous_demo_permitted().
+    allow_anonymous_demo: bool = field(default_factory=lambda: _parse_bool(os.getenv("ALLOW_ANONYMOUS_DEMO"), False))
     rate_limit_enabled: bool = field(default_factory=lambda: _parse_bool(os.getenv("RATE_LIMIT_ENABLED"), True))
     max_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_DAILY_VALIDATIONS", "200")))
     max_user_daily_validations: int = field(default_factory=lambda: int(os.getenv("MAX_USER_DAILY_VALIDATIONS", "40")))

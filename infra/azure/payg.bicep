@@ -277,6 +277,9 @@ resource backendApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'USE_MOCK_AI', value: 'false' }
             { name: 'USE_MOCK_VALIDATION', value: 'false' }
             { name: 'COOKIE_SECURE', value: 'true' }
+            { name: 'CODEDNA_ENVIRONMENT', value: 'production' }
+            { name: 'ALLOW_ANONYMOUS_DEMO', value: 'false' }
+            { name: 'EMAIL_VERIFICATION_REQUIRED', value: 'true' }
             { name: 'AI_SERVICE_URL', value: 'http://${aiApp.properties.configuration.ingress.fqdn}' }
             { name: 'CORS_ORIGINS', value: 'https://${staticWebApp.properties.defaultHostname}' }
             { name: 'DATABASE_URL', secretRef: 'database-url' }

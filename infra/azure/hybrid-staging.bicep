@@ -35,7 +35,7 @@ param resendFromEmail string = ''
 @secure()
 param resendWebhookSecret string = ''
 param appPublicUrl string = ''
-param emailVerificationRequired string = 'false'
+param emailVerificationRequired string = 'true'
 param emailVerificationTokenTtlSeconds string = '3600'
 param sandboxImage string
 param modalMonthlyUsd string = '0.50'
@@ -97,6 +97,7 @@ resource ai 'Microsoft.App/containerApps@2024-03-01' = {
           { name: 'AI_BUDGET_DATABASE_URL', secretRef: 'database-url' }
           empty(sentryDsn) ? { name: 'SENTRY_DSN', value: '' } : { name: 'SENTRY_DSN', secretRef: 'sentry-dsn' }
           { name: 'SENTRY_ENVIRONMENT', value: sentryEnvironment }
+          { name: 'CODEDNA_ENVIRONMENT', value: 'staging' }
           { name: 'SENTRY_RELEASE', value: sentryRelease }
           { name: 'SENTRY_TRACES_SAMPLE_RATE', value: sentryTracesSampleRate }
         ]
@@ -161,6 +162,7 @@ resource backend 'Microsoft.App/containerApps@2024-03-01' = {
           empty(resendWebhookSecret) ? { name: 'RESEND_WEBHOOK_SECRET', value: '' } : { name: 'RESEND_WEBHOOK_SECRET', secretRef: 'resend-webhook-secret' }
           { name: 'APP_PUBLIC_URL', value: empty(appPublicUrl) ? 'https://codedna-staging-frontend.${environment.properties.defaultDomain}' : appPublicUrl }
           { name: 'EMAIL_VERIFICATION_REQUIRED', value: emailVerificationRequired }
+          { name: 'ALLOW_ANONYMOUS_DEMO', value: 'false' }
           { name: 'EMAIL_VERIFICATION_TOKEN_TTL_SECONDS', value: emailVerificationTokenTtlSeconds }
           { name: 'COOKIE_SECURE', value: 'true' }
           { name: 'CORS_ORIGINS', value: 'https://codedna-staging-frontend.${environment.properties.defaultDomain}' }

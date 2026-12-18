@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LogIn, LogOut, User } from 'lucide-react';
@@ -6,7 +6,15 @@ import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
 import { saveOtpChallengeMeta } from '../pages/VerifyOtpPage';
 import { AuthGateScreen, type AuthMode } from './auth/AuthGateScreen';
-import { queueProfileOverviewTransition } from './preloaders/ProfileToOverviewTransition';
+import {
+  clearProfileOverviewTransition,
+  pendingProfileOverviewTransition,
+  PROFILE_TRANSITION_EVENT,
+  ProfileToOverviewTransition,
+  queueProfileOverviewTransition,
+  type ProfileTransitionPayload,
+} from './preloaders/ProfileToOverviewTransition';
+import { safeNextPath } from '../auth/safeNext';
 
 const NAV_ITEMS = [
   { to: '/', label: '01. OVERVIEW', ariaLabel: 'Overview' },
@@ -33,18 +41,111 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [transitionPayload, setTransitionPayload] = useState<ProfileTransitionPayload | null>(null);
+  const transitionFinishing = useRef(false);
 
+  const { data: authUser, isFetched: authFetched } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: async () => {
+      try {
+        return await api.authMe();
+      } catch {
+        // A revoked session or unavailable auth service must never preserve cached access.
+        return { authenticated: false, is_anonymous: false, user_id: null, email: null, display_name: null };
+      }
+    },
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchOnMount: 'always',
+    refetchInterval: 60_000,
+  });
   const { data: status } = useQuery({
     queryKey: ['services-status'],
     queryFn: api.getServicesStatus,
+    enabled: Boolean(authUser?.authenticated),
     refetchInterval: 15000,
     retry: 1,
   });
-  const { data: authUser, isFetched: authFetched } = useQuery({
-    queryKey: ['auth-me'],
-    queryFn: api.authMe,
-    retry: false,
-  });
+
+  const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const isApexLanding = location.pathname === '/' && (host === 'codedna.in' || host === 'www.codedna.in');
+  const isPublicStatus = location.pathname === '/' && host === 'status.codedna.in';
+  const isLocalDemo = (host === 'localhost' || host === '127.0.0.1') &&
+    import.meta.env.VITE_ALLOW_ANONYMOUS_DEMO === 'true';
+  const isAuthRoute = ['/login', '/register', '/forgot-password'].includes(location.pathname);
+  const isPublicRoute = location.pathname === '/landing' || location.pathname === '/verify-email' ||
+    isApexLanding || isPublicStatus;
+  const requestedNext = safeNextPath(new URLSearchParams(location.search).get('next'));
+
+  useEffect(() => {
+    const recheck = () => { void queryClient.invalidateQueries({ queryKey: ['auth-me'] }); };
+    window.addEventListener('codedna:auth-invalid', recheck);
+    return () => window.removeEventListener('codedna:auth-invalid', recheck);
+  }, [queryClient]);
+
+  useEffect(() => {
+    const onQueued = (event: Event) => {
+      setTransitionPayload((event as CustomEvent<ProfileTransitionPayload>).detail);
+    };
+    window.addEventListener(PROFILE_TRANSITION_EVENT, onQueued);
+    return () => window.removeEventListener(PROFILE_TRANSITION_EVENT, onQueued);
+  }, []);
+
+  const finishTransition = useCallback(async () => {
+    if (transitionFinishing.current) return;
+    transitionFinishing.current = true;
+    try {
+      // Skip and timer completion both require a fresh, authoritative session check.
+      const verified = await api.authMe();
+      if (!verified.authenticated) throw new Error('Session is no longer authenticated');
+      queryClient.setQueryData(['auth-me'], verified);
+    } catch {
+      queryClient.setQueryData(['auth-me'], {
+        authenticated: false, is_anonymous: false, user_id: null, email: null, display_name: null,
+      });
+    } finally {
+      clearProfileOverviewTransition();
+      setTransitionPayload(null);
+      transitionFinishing.current = false;
+    }
+  }, [queryClient]);
+
+  useEffect(() => {
+    if (authFetched && !authUser?.authenticated && !isLocalDemo) {
+      queryClient.removeQueries({ predicate: (q) => !['auth-me', 'public-health'].includes(String(q.queryKey[0])) });
+    }
+  }, [authFetched, authUser?.authenticated, isLocalDemo, queryClient]);
+
+  useEffect(() => {
+    if (location.pathname === '/register') setAuthMode('register');
+    else if (location.pathname === '/login') setAuthMode('login');
+    else if (location.pathname === '/forgot-password') setAuthMode('forgot');
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!authFetched) return;
+    if (isAuthRoute) {
+      if (authUser?.authenticated) navigate(requestedNext, { replace: true });
+      return;
+    }
+    if (!isPublicRoute && !isLocalDemo && !authUser?.authenticated) {
+      const params = new URLSearchParams(location.search);
+      params.delete('auth');
+      const search = params.toString();
+      const target = safeNextPath(`${location.pathname}${search ? `?${search}` : ''}`);
+      navigate(`/login?next=${encodeURIComponent(target)}`, { replace: true });
+    }
+  }, [authFetched, authUser?.authenticated, isAuthRoute, isPublicRoute, isLocalDemo,
+      location.pathname, location.search, navigate, requestedNext]);
+
+  const setGateMode = (mode: AuthMode) => {
+    setAuthMode(mode);
+    if (isAuthRoute && (mode === 'login' || mode === 'register' || mode === 'forgot')) {
+      const path = mode === 'forgot' ? '/forgot-password' : `/${mode}`;
+      navigate(`${path}?next=${encodeURIComponent(requestedNext)}`);
+    }
+  };
 
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined'
@@ -136,7 +237,7 @@ export function Layout({ children }: { children: ReactNode }) {
           saveOtpChallengeMeta(challengeState);
           setAuthModalOpen(false);
           setPassword('');
-          navigate('/verify-email', { state: challengeState });
+          navigate(`/verify-email?next=${encodeURIComponent(requestedNext)}`, { state: challengeState });
           return;
         }
         if (res.verification_required && res.verification_method === 'email_link') {
@@ -176,7 +277,10 @@ export function Layout({ children }: { children: ReactNode }) {
       if (authMode === 'login' || authMode === 'register') {
         queueProfileOverviewTransition(displayName || email);
       }
-      queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
+      if (isAuthRoute && (authMode === 'login' || authMode === 'register')) {
+        navigate(requestedNext, { replace: true });
+      }
     } catch (err) {
       setAuthError(formatErrorForDisplay(err));
     } finally {
@@ -187,25 +291,23 @@ export function Layout({ children }: { children: ReactNode }) {
   const handleLogout = async () => {
     try {
       await api.authLogout();
-    } finally {
       queryClient.setQueryData(['auth-me'], {
         authenticated: false,
-        is_anonymous: true,
+        is_anonymous: false,
         user_id: null,
         email: null,
-        display_name: 'Anonymous Demo Session',
+        display_name: null,
       });
-      await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
+      queryClient.removeQueries({ predicate: (q) => !['auth-me', 'public-health'].includes(String(q.queryKey[0])) });
+      navigate('/login?next=%2F', { replace: true });
+    } catch (err) {
+      setAuthError(formatErrorForDisplay(err));
       await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
     }
   };
 
   // Full-bleed standalone views (Landing on /landing or codedna.in apex, Credential Verification, and public status.codedna.in) render without workspace sidebar chrome
-  const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
-  const isApexLanding =
-    location.pathname === '/' && (currentHost === 'codedna.in' || currentHost === 'www.codedna.in');
-  const isStatusSubdomain = currentHost === 'status.codedna.in';
-  if (location.pathname === '/landing' || location.pathname === '/verify-email' || isApexLanding) {
+  if (isPublicRoute) {
     return <>{children}</>;
   }
 
@@ -213,9 +315,7 @@ export function Layout({ children }: { children: ReactNode }) {
   // On non-localhost hosts (e.g. app.codedna.in), NO unauthenticated user can ever see
   // Overview, Workspace, Problem Setter, Mistake Memory, History, Settings, or sidebar tabs.
   // They see ONLY the full-screen Stitch Auth Gate (Sign In / Register -> OTP Verification).
-  const isProductionHost =
-    Boolean(currentHost) && currentHost !== 'localhost' && currentHost !== '127.0.0.1';
-  const requireStrictAuthGate = isProductionHost && !isStatusSubdomain;
+  const requireStrictAuthGate = !isLocalDemo || isAuthRoute;
 
   if (requireStrictAuthGate) {
     if (!authFetched) {
@@ -237,7 +337,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <AuthGateScreen
           fullScreen
           authMode={authMode}
-          setAuthMode={setAuthMode}
+          setAuthMode={setGateMode}
           email={email}
           setEmail={setEmail}
           displayName={displayName}
@@ -261,6 +361,19 @@ export function Layout({ children }: { children: ReactNode }) {
         />
       );
     }
+  }
+
+  // This branch is outside the product shell. No header, sidebar, or route component mounts.
+  const pendingTransition = authUser?.authenticated
+    ? transitionPayload ?? pendingProfileOverviewTransition()
+    : null;
+  if (pendingTransition) {
+    return (
+      <ProfileToOverviewTransition
+        operatorHandle={pendingTransition.operatorHandle}
+        onComplete={finishTransition}
+      />
+    );
   }
 
   const headerTitle = HEADER_TITLES[location.pathname] || 'CODEDNA.SYS // LAB';

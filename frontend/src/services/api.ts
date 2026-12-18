@@ -172,6 +172,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     });
   }
   if (!res.ok) {
+    if (typeof window !== 'undefined' && (res.status === 401 || res.status === 403) && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new Event('codedna:auth-invalid'));
+    }
     let errBody: unknown = null;
     try {
       errBody = await res.json();
