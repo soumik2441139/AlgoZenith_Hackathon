@@ -47,6 +47,7 @@ async function signIn(page: Page, destination = '/history', pauseBeforeSubmit = 
   await page.getByRole('button', { name: 'Sign In' }).click();
 }
 
+test.describe('strict product authentication post-login preloader', () => {
 for (const viewport of viewports) {
   test(`isolated preloader at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
@@ -109,4 +110,5 @@ test('reduced motion finishes without a delayed product mount', async ({ page })
   await signIn(page, '/history');
   await expect(page.locator('.fullscreen-preloader')).toHaveCount(0);
   await expect(page.getByText('VALIDATION HISTORY // AUDIT LOG')).toBeVisible();
+});
 });
