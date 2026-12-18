@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LogIn, LogOut, User } from 'lucide-react';
@@ -6,7 +6,14 @@ import { api, formatErrorForDisplay } from '../services/api';
 import { CommandPalette } from './layout/CommandPalette';
 import { saveOtpChallengeMeta } from '../pages/VerifyOtpPage';
 import { AuthGateScreen, type AuthMode } from './auth/AuthGateScreen';
-import { queueProfileOverviewTransition } from './preloaders/ProfileToOverviewTransition';
+import {
+  clearProfileOverviewTransition,
+  pendingProfileOverviewTransition,
+  PROFILE_TRANSITION_EVENT,
+  ProfileToOverviewTransition,
+  queueProfileOverviewTransition,
+  type ProfileTransitionPayload,
+} from './preloaders/ProfileToOverviewTransition';
 import { safeNextPath } from '../auth/safeNext';
 
 const NAV_ITEMS = [
@@ -34,6 +41,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [transitionPayload, setTransitionPayload] = useState<ProfileTransitionPayload | null>(null);
+  const transitionFinishing = useRef(false);
 
   const { data: authUser, isFetched: authFetched } = useQuery({
     queryKey: ['auth-me'],
@@ -73,6 +82,33 @@ export function Layout({ children }: { children: ReactNode }) {
     const recheck = () => { void queryClient.invalidateQueries({ queryKey: ['auth-me'] }); };
     window.addEventListener('codedna:auth-invalid', recheck);
     return () => window.removeEventListener('codedna:auth-invalid', recheck);
+  }, [queryClient]);
+
+  useEffect(() => {
+    const onQueued = (event: Event) => {
+      setTransitionPayload((event as CustomEvent<ProfileTransitionPayload>).detail);
+    };
+    window.addEventListener(PROFILE_TRANSITION_EVENT, onQueued);
+    return () => window.removeEventListener(PROFILE_TRANSITION_EVENT, onQueued);
+  }, []);
+
+  const finishTransition = useCallback(async () => {
+    if (transitionFinishing.current) return;
+    transitionFinishing.current = true;
+    try {
+      // Skip and timer completion both require a fresh, authoritative session check.
+      const verified = await api.authMe();
+      if (!verified.authenticated) throw new Error('Session is no longer authenticated');
+      queryClient.setQueryData(['auth-me'], verified);
+    } catch {
+      queryClient.setQueryData(['auth-me'], {
+        authenticated: false, is_anonymous: false, user_id: null, email: null, display_name: null,
+      });
+    } finally {
+      clearProfileOverviewTransition();
+      setTransitionPayload(null);
+      transitionFinishing.current = false;
+    }
   }, [queryClient]);
 
   useEffect(() => {
@@ -325,6 +361,19 @@ export function Layout({ children }: { children: ReactNode }) {
         />
       );
     }
+  }
+
+  // This branch is outside the product shell. No header, sidebar, or route component mounts.
+  const pendingTransition = authUser?.authenticated
+    ? transitionPayload ?? pendingProfileOverviewTransition()
+    : null;
+  if (pendingTransition) {
+    return (
+      <ProfileToOverviewTransition
+        operatorHandle={pendingTransition.operatorHandle}
+        onComplete={finishTransition}
+      />
+    );
   }
 
   const headerTitle = HEADER_TITLES[location.pathname] || 'CODEDNA.SYS // LAB';

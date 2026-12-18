@@ -28,11 +28,10 @@ export function queueProfileOverviewTransition(operatorHandle?: string | null): 
   }
 }
 
-export function consumeProfileOverviewTransition(): ProfileTransitionPayload | null {
+export function pendingProfileOverviewTransition(): ProfileTransitionPayload | null {
   try {
     const raw = window.sessionStorage.getItem(TRANSITION_STORAGE_KEY);
     if (!raw) return null;
-    window.sessionStorage.removeItem(TRANSITION_STORAGE_KEY);
     const parsed = JSON.parse(raw) as Partial<ProfileTransitionPayload>;
     if (typeof parsed.queuedAt === 'number' && Date.now() - parsed.queuedAt > 30_000) {
       return null;
@@ -47,6 +46,10 @@ export function consumeProfileOverviewTransition(): ProfileTransitionPayload | n
   } catch {
     return null;
   }
+}
+
+export function clearProfileOverviewTransition(): void {
+  try { window.sessionStorage.removeItem(TRANSITION_STORAGE_KEY); } catch { /* storage unavailable */ }
 }
 
 function scrambleText(target: string, progress: number): string {
@@ -127,7 +130,7 @@ export function ProfileToOverviewTransition({
     <div
       role="status"
       aria-live="polite"
-      className={`fixed inset-0 z-50 flex items-center justify-center overflow-hidden select-none ${
+      className={`fullscreen-preloader fixed inset-0 z-50 flex items-center justify-center overflow-hidden select-none ${
         revealing ? 'cdna-overview-reveal' : ''
       }`}
     >

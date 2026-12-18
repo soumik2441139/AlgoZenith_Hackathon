@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, XCircle } from 'lucide-react';
@@ -13,33 +13,9 @@ import {
 import { api, formatErrorForDisplay } from '../services/api';
 import { EmptyState, formatCategory, SimulatedBadge, VerdictBadge } from '../components/Badges';
 import { MousePhysicsField } from '../components/effects/MousePhysicsField';
-import {
-  consumeProfileOverviewTransition,
-  PROFILE_TRANSITION_EVENT,
-  ProfileToOverviewTransition,
-  type ProfileTransitionPayload,
-} from '../components/preloaders/ProfileToOverviewTransition';
+import { queueProfileOverviewTransition } from '../components/preloaders/ProfileToOverviewTransition';
 
 export function OverviewPage() {
-  const [transitionHandle, setTransitionHandle] = useState<string | null>(() => {
-    const pending = consumeProfileOverviewTransition();
-    return pending ? pending.operatorHandle : null;
-  });
-
-  useEffect(() => {
-    const onTransition = (evt: Event) => {
-      const detail = (evt as CustomEvent<ProfileTransitionPayload>).detail;
-      consumeProfileOverviewTransition();
-      setTransitionHandle(detail?.operatorHandle || '@DEV_01');
-    };
-    window.addEventListener(PROFILE_TRANSITION_EVENT, onTransition);
-    return () => window.removeEventListener(PROFILE_TRANSITION_EVENT, onTransition);
-  }, []);
-
-  const handleTransitionDone = useCallback(() => {
-    setTransitionHandle(null);
-  }, []);
-
   const handleBentoMove = (e: MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     e.currentTarget.style.setProperty('--mx', `${(((e.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
@@ -104,12 +80,6 @@ export function OverviewPage() {
   return (
     <div className="relative space-y-6">
       <MousePhysicsField />
-      {transitionHandle && (
-        <ProfileToOverviewTransition
-          operatorHandle={transitionHandle}
-          onComplete={handleTransitionDone}
-        />
-      )}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-2 border-light-outline bg-light-surface px-4 py-2.5 text-xs dark:border-dark-outline dark:bg-dark-surface">
         <span className="font-mono font-semibold text-ink">
           Don&apos;t let AI solve your problem. Let it challenge your solution.
@@ -127,7 +97,7 @@ export function OverviewPage() {
               const normalized = raw.startsWith('@')
                 ? raw.toUpperCase()
                 : `@${raw.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 14).toUpperCase() || 'DEV_01'}`;
-              setTransitionHandle(normalized);
+              queueProfileOverviewTransition(normalized);
             }}
             className="hidden border border-border-strong bg-elevated px-2 py-0.5 font-mono text-[10px] uppercase text-ink-muted transition-colors hover:border-signal-orange hover:text-signal-orange sm:inline-flex"
           >

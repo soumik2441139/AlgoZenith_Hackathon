@@ -49,7 +49,11 @@ test.describe('strict product authentication (non-demo build)', () => {
     await page.getByLabel('Email').fill('strict@example.invalid');
     await page.getByLabel(/Password/).fill('TestPassword123!');
     await page.getByRole('button', { name: 'Sign In' }).click();
+    await expect(page.locator('.fullscreen-preloader')).toBeVisible();
+    await expect(page.locator('nav[aria-label="Main navigation"]')).toHaveCount(0);
     await expect(page).toHaveURL(/\/history$/);
+    await page.getByRole('button', { name: 'SKIP [ESC]' }).click();
+    await expect(page.locator('.fullscreen-preloader')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Programmer Workspace' })).toBeVisible();
 
     await page.locator('button[title="Sign out"]').click();

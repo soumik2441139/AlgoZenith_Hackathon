@@ -286,16 +286,19 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/api/v1/health | grep -q '"status":"ok"'
-          curl -fsS http://127.0.0.1:8080/api/v1/services/status | grep -Eq '"ai_service":\{"status":"(ok|disabled)"'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/services/status)" = 401
           AUTH_BODY='{"email":"ci-proxy@example.test","display_name":"Proxy CI","password":"LocalTestOnly123!"}'
           AUTH_HEADERS=$(mktemp)
+          AUTH_COOKIES=$(mktemp)
           AUTH_STATUS=$(curl -sS -o /dev/null -D "$AUTH_HEADERS" -w '%{http_code}' \
+            -c "$AUTH_COOKIES" \
             -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' \
             --data "$AUTH_BODY" http://127.0.0.1:8080/api/v1/auth/register)
           test "$AUTH_STATUS" = 201
           grep -iq 'Set-Cookie: codedna_session=' "$AUTH_HEADERS"
           grep -iq 'httponly' "$AUTH_HEADERS"
           grep -iq 'samesite=lax' "$AUTH_HEADERS"
+          curl -fsS -b "$AUTH_COOKIES" http://127.0.0.1:8080/api/v1/services/status | grep -Eq '"ai_service":\{"status":"(ok|disabled)"'
           REJECT_STATUS=$(curl -sS -o /dev/null -w '%{http_code}' \
             -H 'Origin: https://untrusted.example' -H 'Content-Type: application/json' \
             --data "$AUTH_BODY" http://127.0.0.1:8080/api/v1/auth/register)
